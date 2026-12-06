@@ -1021,6 +1021,7 @@ The scripts in `tools/` do this.
 | `W SSID\|PASSWORD` | join Wi-Fi and remember it; `W ` reconnects |
 | `T x y` / `P x y` / `Z x0 y0 x1 y1` | tap / hold / drag |
 | `F` then `Y` within 10 s | erase the SD card (one FAT32 partition) and restart |
+| `K` | for 10 s, print every change on the inputs of the two PI4IOE5V6408 expanders (Power button diagnostic) |
 
 ```powershell
 python tools\serial_log.py COM10 60                       # print status every 5 s and every stroke
@@ -1040,7 +1041,9 @@ python tools\screenshot.py COM10 shots\main.png           # needs Pillow
 ```
 
 Status lines on the serial port report IMU rate and overruns, GPS, heart rate,
-camera fps, loaded map, track points, heap and PSRAM, uptime and reset reason.
+camera fps, loaded map, track points, heap and PSRAM, uptime and reset reason
+(`rst POWERON(1)`, `EXT(2)`, `SW(3)`, `WDT(7)`, `USB(11)` and so on). The boot line and
+Settings → SYSTEM (Build row, `start:`) show the same reason.
 
 ## Offline maps
 
