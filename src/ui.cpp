@@ -61,7 +61,7 @@ constexpr int ROW_H = 67;
 constexpr int PLOT_POINTS = 600;   // 6 s at 100 Hz
 constexpr float PLOT_RANGE_G = 0.6f;
 
-// The NEXT button cycles through the first CYCLE screens. Maps opens from the Map
+// The arrow buttons step through the first CYCLE screens (hold: back to Main). Maps opens from the Map
 // screen; GPS diagnostics opens from the top bar; the target and segment lists
 // open from the map. None of those is part of the cycle.
 // Screens from Sessions on draw their own content area (sessions_ui, maps_ui).
@@ -432,6 +432,27 @@ void drawButton(int idx, const char* label, bool enabled, bool lit = false) {
     fb::push(c, idx * BTN_W, BTN_Y);
 }
 
+// The fifth button on the screens of the cycle: a left and a right arrow. Tap the left half for the
+// previous screen and the right half for the next one; hold either to go back to the metrics screen.
+void drawNavButton() {
+    if (!changed(btnCache[4], "nav")) return;
+    M5Canvas& c = btnC;
+    c.fillSprite(th->bg);
+    const int half = BTN_W / 2;
+    const int top = 8, h = BTN_H - 16;
+    const int cy = BTN_H / 2;
+    for (int side = 0; side < 2; side++) {
+        int x0 = side == 0 ? 8 : half + 4;
+        int w = half - 12;
+        c.fillRoundRect(x0, top, w, h, 18, th->btn);
+        c.drawRoundRect(x0, top, w, h, 18, th->dim);
+        int cx = x0 + w / 2;
+        int dir = side == 0 ? -1 : 1;
+        c.fillTriangle(cx + dir * 22, cy, cx - dir * 16, cy - 30, cx - dir * 16, cy + 30, th->btnText);
+    }
+    fb::push(c, 4 * BTN_W, BTN_Y);
+}
+
 void drawRow(int idx, int y, const char* left, const char* right, uint16_t color, bool large = false) {
     char key[120];
     snprintf(key, sizeof(key), "%c%s|%s", large ? 'L' : 's', left, right);
@@ -601,15 +622,7 @@ void drawButtons(const metrics::View& v) {
         drawButton(4, "BACK", true);
         return;
     }
-    const char* next = screen == Screen::Main         ? "MAP"
-                       : screen == Screen::Map        ? "EFFICIENCY"
-                       : screen == Screen::Efficiency ? "STROKE"
-                       : screen == Screen::Stroke     ? (crewAvailable() ? i18n::tr(i18n::CrewTitle) : "PLOT")
-                       : screen == Screen::Crew       ? "PLOT"
-                       : screen == Screen::Plot       ? "SETTINGS"
-                       : screen == Screen::Settings   ? "SESSIONS"
-                                                      : "METRICS";
-    drawButton(4, next, true);
+    drawNavButton();
 }
 
 // ---- main metrics screen ---------------------------------------------------
@@ -4605,7 +4618,11 @@ void onTap(int x, int y) {
                     forceRedraw = true;
                 }
                 break;
-            case 4: nextScreen(); break;
+            case 4:
+                // Arrows on the screens of the cycle; BACK on the screens outside it.
+                if ((int)screen < CYCLE && x % BTN_W < BTN_W / 2) prevScreen();
+                else nextScreen();
+                break;
         }
         return;
     }
@@ -4644,6 +4661,7 @@ void onHold(int x, int y) {
     }
     if (idx == 0) metrics::stop();
     if (idx == 2) metrics::reset();
+    if (idx == 4 && (int)screen < CYCLE) goToScreen(Screen::Main);
     if (idx == 3 && screen == Screen::Efficiency) {
         efficiency::reset();
         forceRedraw = true;

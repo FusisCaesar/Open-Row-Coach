@@ -171,7 +171,9 @@ diagnostics, the target list, the segment list and the oar seat list are not par
 Bottom buttons: **START** starts a session, **LAP** splits a lap, **hold STOP**
 (~0.8 s) ends it, **hold RESET** clears it (only while stopped). The fourth
 button is **PIP** on Main, map orientation on Map, and **hold CLEAR** on
-Efficiency. The fifth button is the next screen.
+Efficiency. The fifth button is two arrows: tap the left one for the previous
+screen and the right one for the next screen, hold either to go back to Main
+(the metrics screen). Screens outside the cycle show BACK there instead.
 
 Stroke rate and split run before START. Distance, time, averages, the GPS track
 and logging run only during a session. Without a card the session still runs on
