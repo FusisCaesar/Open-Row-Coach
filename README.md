@@ -682,8 +682,11 @@ Below that, one line each for:
   next to plenty of free memory means the heap is fragmented), and the lowest free amount
   since the tablet started. Bluetooth and every task live here.
 - **PSRAM**: free of total. Screen buffers, maps and tracks.
-- **SD card** present or not, how many log lines were dropped, and the build
-  (`hardware` or `SIMULATION`) with the time since the tablet started.
+- **SD card** present or not, how many log lines were dropped, and the build: the
+  git short commit and the date and time of the build (for example `d538277 6 Apr
+  09:12`), `SIM` on a simulation build, and the time since the tablet started. A
+  `+` after the commit means it was built with local changes that were not
+  committed.
 
 ![Settings screen](shots/settings.png)
 

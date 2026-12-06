@@ -1735,17 +1735,21 @@ void drawSettings() {
     snprintf(drops, sizeof(drops), "%lu", (unsigned long)logger::dropped());
     drawRow(12, y + 4 * ROW_H, "Log drops", drops, th->fg, true);
 
-    char build[64], up[24];
+    // FW_BUILD is the git short commit and build time, put in by version.py when PlatformIO builds.
+#ifndef FW_BUILD
+#define FW_BUILD "unknown"
+#endif
+    char build[96], up[24];
     uint32_t h = si.uptimeS / 3600, m = si.uptimeS / 60 % 60;
     if (h) snprintf(up, sizeof(up), "%lu h %02lu min", (unsigned long)h, (unsigned long)m);
     else snprintf(up, sizeof(up), "%lu min %02lu s", (unsigned long)m, (unsigned long)(si.uptimeS % 60));
     snprintf(build, sizeof(build),
 #if SIM_MODE
-             "SIMULATION     up %s     start: %s",
+             "%s     SIM     up %s     start: %s",
 #else
-             "hardware     up %s     start: %s",
+             "%s     up %s     start: %s",
 #endif
-             up, sysinfo::resetReason());
+             FW_BUILD, up, sysinfo::resetReason());
     drawRow(13, y + 5 * ROW_H, "Build", build, th->fg, true);
 }
 
