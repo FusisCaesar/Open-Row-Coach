@@ -134,6 +134,9 @@ struct RaceResult {
     float avgHr = 0;
     int maxHr = 0;
 } race;
+// The pull-down overview (swipe down from the top bar): screens and a few quick settings on top of the screen.
+bool menuOpen = false;
+bool modalOpen() { return race.open || menuOpen; }
 uint32_t lastFrame = 0;
 uint32_t lastPlot = 0;
 uint32_t lastEff = 0, effVersion = 0;
@@ -582,6 +585,14 @@ void drawButtons(const metrics::View& v) {
         drawButton(2, "", false);
         drawButton(3, "", false);
         drawButton(4, "DONE", true);
+        return;
+    }
+    if (menuOpen) {
+        drawButton(0, "", false);
+        drawButton(1, "", false);
+        drawButton(2, "", false);
+        drawButton(3, "", false);
+        drawButton(4, "CLOSE", true);
         return;
     }
     if (screen == Screen::Maps) {
@@ -2110,7 +2121,7 @@ bool placeButtonHit(int px, int py, bool save) {
 }
 
 void pushMap(M5Canvas* cv, int sx, int sy) {
-    if (race.open) return;
+    if (modalOpen()) return;
     cv->setFont(&fonts::FreeSansBold12pt7b);
     cv->setTextSize(1);
     cv->setTextDatum(middle_center);
@@ -3560,6 +3571,8 @@ void finishRace() {
     if (session >= 0) snprintf(race.saved, sizeof(race.saved), "S%04d", session);
     else snprintf(race.saved, sizeof(race.saved), "NO CARD");
     race.open = true;
+    menuOpen = false;
+    powerArmedRow = -1;
     forceRedraw = true;
     Serial.printf("[race] finish %s  %.1f s  %.0f m  session %d\n", race.name, race.elapsed, race.distance, session);
 }
@@ -4417,6 +4430,237 @@ void goToScreen(Screen target) {
     setScreen(target);
 }
 
+// ---- pull-down overview menu -------------------------------------------------
+// Swipe down from the top bar: a tile per screen of the cycle, then quick settings (theme, brightness, the
+// heart rate sensor, the Shelly button, restart, power off). Swipe up, the top bar or CLOSE closes it.
+
+constexpr int MENU_SWIPE_PX = 80;
+constexpr int MENU_GAP = 16;
+constexpr int MENU_TILE_W = (W - 5 * MENU_GAP) / 4, MENU_TILE_H = 140;
+constexpr int MENU_Q_W = (W - 4 * MENU_GAP) / 3, MENU_Q_H = 100;
+constexpr int MENU_Q_Y = 2 * MENU_GAP + 2 * MENU_TILE_H + MENU_GAP + 8;
+constexpr int MENU_STEP_W = 110;  // the - and + areas of the brightness cell
+enum MenuCell { MC_THEME, MC_BRIGHT, MC_HR, MC_REMOTE, MC_RESTART, MC_POWER, MC_COUNT };
+Cache menuCache;
+bool menuSwipe = false;  // the touch in progress is a menu swipe
+bool swallowTap = false;  // ... and its release must not count as a tap
+
+const char* menuScreenName(Screen sc) {
+    switch (sc) {
+        case Screen::Main: return "METRICS";
+        case Screen::Map: return "MAP";
+        case Screen::Efficiency: return "EFFICIENCY";
+        case Screen::Stroke: return "STROKE";
+        case Screen::Crew: return i18n::tr(i18n::CrewTitle);
+        case Screen::Plot: return "PLOT";
+        case Screen::Settings: return "SETTINGS";
+        case Screen::Sessions: return "SESSIONS";
+        default: return "";
+    }
+}
+
+// The screens shown, in cycle order. Crew only with an oar sensor paired, as with the arrows.
+int menuTiles(Screen* out) {
+    int n = 0;
+    for (int i = 0; i < CYCLE; i++) {
+        Screen sc = (Screen)i;
+        if (sc == Screen::Crew && !crewAvailable()) continue;
+        out[n++] = sc;
+    }
+    return n;
+}
+
+void menuTileRect(int k, int& x, int& y) {
+    x = MENU_GAP + (k % 4) * (MENU_TILE_W + MENU_GAP);
+    y = MENU_GAP + (k / 4) * (MENU_TILE_H + MENU_GAP);
+}
+
+void menuCellRect(int j, int& x, int& y) {
+    x = MENU_GAP + (j % 3) * (MENU_Q_W + MENU_GAP);
+    y = MENU_Q_Y + (j / 3) * (MENU_Q_H + MENU_GAP);
+}
+
+void openMenu() {
+    if (race.open || menuOpen) return;
+    menuOpen = true;
+    dragging = false;
+    dragKind = DragKind::None;
+    powerArmedRow = -1;
+    forceRedraw = true;
+}
+
+void closeMenu() {
+    if (!menuOpen) return;
+    menuOpen = false;
+    powerArmedRow = -1;
+    mapRedrawPending = true;
+    clearScreen();
+}
+
+void drawMenu() {
+    const Settings& s = settings::get();
+    char hrName[24] = "", remName[24] = "";
+    if (hr::hasSaved()) snprintf(hrName, sizeof(hrName), "%s", hr::get().name);
+    if (remote::hasSaved()) remote::name(remName, sizeof(remName));
+    char key[120];
+    snprintf(key, sizeof(key), "menu|%d|%d|%d|%d|%d|%d|%s|%d|%d|%s|%d%d", (int)screen, crewAvailable(), s.dayTheme,
+             s.brightness, hr::pairing(), hr::hasSaved(), hrName, remote::pairing(), remote::hasSaved(), remName,
+             powerArmed(S_RESTART), powerArmed(S_POWEROFF));
+    if (!changed(menuCache, key)) return;
+
+    M5Canvas& c = wifiC;
+    c.fillSprite(th->bg);
+    c.setTextSize(1);
+
+    Screen tiles[CYCLE];
+    int n = menuTiles(tiles);
+    for (int k = 0; k < n; k++) {
+        int x, y;
+        menuTileRect(k, x, y);
+        bool cur = tiles[k] == screen;
+        c.fillRoundRect(x, y, MENU_TILE_W, MENU_TILE_H, 18, cur ? th->accent : th->btn);
+        c.drawRoundRect(x, y, MENU_TILE_W, MENU_TILE_H, 18, th->dim);
+        const char* name = menuScreenName(tiles[k]);
+        c.setFont(&fonts::FreeSansBold24pt7b);
+        if (c.textWidth(name) > MENU_TILE_W - 24) c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(cur ? th->bg : th->btnText);
+        c.setTextDatum(middle_center);
+        c.drawString(name, x + MENU_TILE_W / 2, y + MENU_TILE_H / 2);
+    }
+
+    // Two lines per quick cell: a small title, then the value or the action.
+    auto cell = [&](int j, const char* title, const char* value, uint16_t fill, uint16_t color) {
+        int x, y;
+        menuCellRect(j, x, y);
+        c.fillRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, fill);
+        c.drawRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, th->dim);
+        c.setClipRect(x + 8, y, MENU_Q_W - 16, MENU_Q_H);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextColor(color == th->btnText ? th->label : color);
+        c.setTextDatum(top_left);
+        c.drawString(title, x + 20, y + 12);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(color);
+        c.setTextDatum(middle_left);
+        c.drawString(value, x + 20, y + 66);
+        c.clearClipRect();
+    };
+
+    cell(MC_THEME, "THEME", s.dayTheme ? "DAY" : "NIGHT", th->btn, th->btnText);
+
+    {  // brightness: - value +
+        int x, y;
+        menuCellRect(MC_BRIGHT, x, y);
+        c.fillRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, th->btn);
+        c.drawRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextColor(th->label);
+        c.setTextDatum(top_center);
+        c.drawString("BRIGHTNESS", x + MENU_Q_W / 2, y + 12);
+        char pct[8];
+        snprintf(pct, sizeof(pct), "%d%%", s.brightness * 100 / 255);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(th->btnText);
+        c.setTextDatum(middle_center);
+        c.drawString(pct, x + MENU_Q_W / 2, y + 66);
+        for (int side = 0; side < 2; side++) {
+            int bx = side == 0 ? x + 10 : x + MENU_Q_W - 10 - (MENU_STEP_W - 20);
+            c.fillRoundRect(bx, y + 10, MENU_STEP_W - 20, MENU_Q_H - 20, 14, th->bg);
+            c.drawRoundRect(bx, y + 10, MENU_STEP_W - 20, MENU_Q_H - 20, 14, th->dim);
+            c.setFont(&fonts::FreeSansBold24pt7b);
+            c.setTextColor(th->btnText);
+            c.drawString(side == 0 ? "-" : "+", bx + (MENU_STEP_W - 20) / 2, y + MENU_Q_H / 2);
+        }
+    }
+
+    char title[48];
+    snprintf(title, sizeof(title), "HEART RATE: %s",
+             hr::pairing() ? "scanning" : hr::hasSaved() ? hrName : "not paired");
+    cell(MC_HR, title, hr::pairing() ? "..." : hr::hasSaved() ? "FORGET" : "PAIR", th->btn, th->btnText);
+
+    snprintf(title, sizeof(title), "SHELLY BUTTON: %s",
+             remote::pairing() ? "press it" : remote::hasSaved() ? remName : "not paired");
+    cell(MC_REMOTE, title, remote::pairing() ? "..." : remote::hasSaved() ? "FORGET" : "PAIR", th->btn, th->btnText);
+
+    bool ra = powerArmed(S_RESTART), pa = powerArmed(S_POWEROFF);
+    cell(MC_RESTART, "RESTART", ra ? "CONFIRM" : "TAP TWICE", ra ? th->warn : th->btn, ra ? th->bg : th->btnText);
+    cell(MC_POWER, "POWER OFF", pa ? "CONFIRM" : "TAP TWICE", pa ? th->warn : th->btn, pa ? th->bg : th->btnText);
+
+    fb::push(c, 0, BAR_H);
+}
+
+void onMenuTap(int x, int y) {
+    if (y >= BTN_Y) {
+        if (x / BTN_W == 4) closeMenu();
+        return;
+    }
+    if (y < BAR_H) {
+        closeMenu();
+        return;
+    }
+    int cy = y - BAR_H;
+
+    Screen tiles[CYCLE];
+    int n = menuTiles(tiles);
+    for (int k = 0; k < n; k++) {
+        int tx, ty;
+        menuTileRect(k, tx, ty);
+        if (x >= tx && x < tx + MENU_TILE_W && cy >= ty && cy < ty + MENU_TILE_H) {
+            closeMenu();
+            goToScreen(tiles[k]);
+            return;
+        }
+    }
+
+    Settings& s = settings::get();
+    for (int j = 0; j < MC_COUNT; j++) {
+        int qx, qy;
+        menuCellRect(j, qx, qy);
+        if (x < qx || x >= qx + MENU_Q_W || cy < qy || cy >= qy + MENU_Q_H) continue;
+        int row = j == MC_RESTART ? S_RESTART : j == MC_POWER ? S_POWEROFF : -1;
+        if (j != MC_RESTART && j != MC_POWER) powerArmedRow = -1;
+        switch (j) {
+            case MC_THEME:
+                s.dayTheme = !s.dayTheme;
+                settings::save();
+                applySettings(true);
+                break;
+            case MC_BRIGHT:
+                if (x < qx + MENU_STEP_W) s.brightness = (uint8_t)max(20, s.brightness - 25);
+                else if (x >= qx + MENU_Q_W - MENU_STEP_W) s.brightness = (uint8_t)min(255, s.brightness + 25);
+                else return;
+                settings::save();
+                applySettings(false);
+                break;
+            case MC_HR:
+                if (!hr::pairing()) {
+                    if (hr::hasSaved()) hr::forget();
+                    else hr::startPairing();
+                }
+                break;
+            case MC_REMOTE:
+                if (!remote::pairing()) {
+                    if (remote::hasSaved()) remote::forget();
+                    else remote::startPairing();
+                }
+                break;
+            case MC_RESTART:
+            case MC_POWER:
+                if (powerArmed(row)) {
+                    powerArmedRow = -1;
+                    shutdownDevice(row == S_POWEROFF);
+                } else {
+                    powerArmedRow = row;
+                    powerArmedUntil = millis() + POWER_CONFIRM_MS;
+                }
+                break;
+        }
+        forceRedraw = true;
+        return;
+    }
+    closeMenu();  // empty space
+}
+
 // The Shelly BLU button: click patterns while rowing.
 void handleRemote(remote::Event e) {
     using remote::Event;
@@ -4425,6 +4669,7 @@ void handleRemote(remote::Event e) {
         dismissRace();
         return;
     }
+    if (menuOpen) closeMenu();
     switch (e) {
         case Event::Single: nextScreen(); break;
         case Event::Double: prevScreen(); break;
@@ -4511,6 +4756,10 @@ void onTap(int x, int y) {
     using metrics::State;
     if (race.open) {
         if (y >= BTN_Y && x / BTN_W == 4) dismissRace();
+        return;
+    }
+    if (menuOpen) {
+        onMenuTap(x, y);
         return;
     }
     // Centre of the top bar is the GPS status. Tap it for diagnostics.
@@ -4643,7 +4892,7 @@ void onTap(int x, int y) {
 }
 
 void onHold(int x, int y) {
-    if (race.open) return;
+    if (modalOpen()) return;
     if (mapFullShown() && y >= FULL_CAM_Y && y < BTN_Y && !mapControlHit(x, y)) {
         if (segPlacing && screen == Screen::Map) addSegmentPoint(x, y);
         else addTargetAt(x, y - FULL_CAM_Y);
@@ -4817,6 +5066,23 @@ void dragEnd(int x, int y) {
 
 void handleDrag(const m5::touch_detail_t& t) {
     if (race.open) return;
+    // A swipe down from the top bar opens the overview; a swipe up closes it.
+    if (t.isPressed()) {
+        bool vertical = abs(t.distanceY()) > abs(t.distanceX());
+        if (!menuSwipe && vertical) {
+            if (menuOpen && t.distanceY() < -MENU_SWIPE_PX) {
+                menuSwipe = swallowTap = true;
+                closeMenu();
+            } else if (!menuOpen && !dragging && t.base_y < BAR_H && t.distanceY() > MENU_SWIPE_PX) {
+                menuSwipe = swallowTap = true;
+                openMenu();
+            }
+        }
+    } else {
+        menuSwipe = false;
+    }
+    if (menuOpen || menuSwipe) return;
+    if (t.isPressed() && !dragging && t.base_y < BAR_H) return;  // a swipe from the top bar scrolls nothing
     bool wifiList = screen == Screen::Settings && settingsTab == TAB_WIFI && !wifiEditing;
     bool tgtList = screen == Screen::Targets;
     bool segList = screen == Screen::Segments;
@@ -4897,6 +5163,7 @@ void command(char c) {
         if (c == 'N') dismissRace();
         return;
     }
+    if (menuOpen) closeMenu();
     switch (c) {
         case 'N': nextScreen(); break;
         case 'M':
@@ -4967,7 +5234,9 @@ void loop() {
 
     auto t = M5.Touch.getDetail();
     handleDrag(t);
-    if (t.wasClicked() && !dragging) onTap(t.x, t.y);
+    if (swallowTap) {
+        if (!t.isPressed()) swallowTap = false;  // the release of a menu swipe is not a tap
+    } else if (t.wasClicked() && !dragging) onTap(t.x, t.y);
     else if (t.wasHold() && !dragging) onHold(t.x, t.y);
 
     // A finished download: rescan the card and show the new map.
@@ -5029,10 +5298,10 @@ void loop() {
     }
     track::update();
 
-    if (!race.open) drawCamera();
+    if (!modalOpen()) drawCamera();
     drawMapContent();
-    if (!race.open && screen == Screen::Maps) mapsui::draw(forceRedraw);
-    if (!race.open && screen == Screen::Sessions) sessionsui::draw(forceRedraw);
+    if (!modalOpen() && screen == Screen::Maps) mapsui::draw(forceRedraw);
+    if (!modalOpen() && screen == Screen::Sessions) sessionsui::draw(forceRedraw);
 
     // A selected segment starts the piece on its start line and stops it on the finish line.
     {
@@ -5053,7 +5322,7 @@ void loop() {
 
     metrics::View v = metrics::view();
     drawTopBar(v);
-    if (!race.open) {
+    if (!modalOpen()) {
         switch (screen) {
             case Screen::Main: drawMain(v); break;
             case Screen::Map: drawTopTiles(v); break;
@@ -5071,6 +5340,7 @@ void loop() {
         }
     }
     drawButtons(v);
+    if (menuOpen) drawMenu();
     if (race.open) drawRaceModal();
     forceRedraw = false;
 }

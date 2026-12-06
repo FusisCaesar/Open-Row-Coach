@@ -175,6 +175,14 @@ Efficiency. The fifth button is two arrows: tap the left one for the previous
 screen and the right one for the next screen, hold either to go back to Main
 (the metrics screen). Screens outside the cycle show BACK there instead.
 
+**Overview menu.** Swipe down from the top bar (about 2 cm) to open it. The top
+half has a tile for each screen of the cycle (Crew only with an oar sensor
+paired); tap one to go there. The bottom half has quick settings: **Theme**
+(day / night), **Brightness** (`-` and `+`), **Heart rate** and **Shelly button**
+(PAIR, or FORGET once paired) and **Restart** and **Power off** (tap twice, the
+second tap within a few seconds confirms, as in Settings). Close it by swiping up,
+tapping the top bar, an empty spot or CLOSE.
+
 Stroke rate and split run before START. Distance, time, averages, the GPS track
 and logging run only during a session. Without a card the session still runs on
 screen (`RUNNING (no SD)`); the Plot screen says it is not recording.
