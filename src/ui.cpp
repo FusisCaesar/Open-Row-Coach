@@ -1717,11 +1717,11 @@ void drawSettings() {
     else snprintf(up, sizeof(up), "%lu min %02lu s", (unsigned long)m, (unsigned long)(si.uptimeS % 60));
     snprintf(build, sizeof(build),
 #if SIM_MODE
-             "SIMULATION     up %s",
+             "SIMULATION     up %s     start: %s",
 #else
-             "hardware     up %s",
+             "hardware     up %s     start: %s",
 #endif
-             up);
+             up, sysinfo::resetReason());
     drawRow(13, y + 5 * ROW_H, "Build", build, th->fg, true);
 }
 

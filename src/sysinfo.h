@@ -25,4 +25,9 @@ struct Info {
 void update();
 Info get();
 
+// Why the chip last started, by name: POWERON (power was cut and came back), EXT (the reset line, the Reset
+// button), SW (ESP.restart), PANIC, WDT, BROWNOUT, USB (the host reset it over the cable), and so on. After a
+// press on the Power button this tells a reset from a power cycle.
+const char* resetReason();
+
 }  // namespace sysinfo

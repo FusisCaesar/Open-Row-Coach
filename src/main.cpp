@@ -34,6 +34,7 @@ void setup() {
     board::begin();
 
     Serial.println("\n[boot] Tab5 rowing monitor");
+    Serial.printf("[boot] reset reason %s (%d)\n", sysinfo::resetReason(), (int)esp_reset_reason());
 #if SIM_MODE
     Serial.println("[boot] SIMULATION build: synthetic strokes and GPS");
 #endif
@@ -71,7 +72,7 @@ static void printStatus() {
                   "dir %s corr %+.2f axis(%+.2f %+.2f %+.2f) rate %.1f | gps lag %.2f s (%s, r %.2f) "
                   "conn %d fix %d %.1f Hz %.2f m/s "
                   "%d sats dist %.1f | hr %s %d bpm | cam %d %.1f fps | map %s trk %d | heap %lu psram %lu | "
-                  "up %lus rst %d\n",
+                  "up %lus rst %s(%d)\n",
                   l.sampleHz, (unsigned long)l.overruns, l.accel[0], l.accel[1], l.accel[2], l.rms, l.threshold,
                   l.skew, l.sign, l.directionFromGps ? "gps" : "skew", l.gpsCorrelation, l.axis[0], l.axis[1],
                   l.axis[2], l.rate, l.gpsLagS, l.gpsLagMeasured ? "measured" : "start", l.gpsLagCorrelation,
@@ -79,11 +80,58 @@ static void printStatus() {
                   g.speed, g.sats, g.distance, hr::stateName(h.state), h.bpm, (int)camera::status(), camera::fps(),
                   mapdata::loaded() ? mapdata::current().name : "-", track::count(),
                   (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram(), millis() / 1000,
-                  (int)esp_reset_reason());
+                  sysinfo::resetReason(), (int)esp_reset_reason());
     if (oars::hasSaved()) {
         char line[200];
         oars::describe(line, sizeof(line));
         Serial.printf("[oars] %s\n", line);
+    }
+}
+
+// Power button diagnostic ('K'). The Tab5 has no software view of its Power button: M5Unified reads none. This
+// watches the input state of both PI4IOE5V6408 expanders (0x43 and 0x44, register 0x0F) for PROBE_MS and prints
+// every change, so a press that reaches one of their pins shows up as a flipped bit. A press that only reaches
+// the power controller or the reset line prints nothing; the reset reason of the next boot says which of those.
+static constexpr uint32_t PROBE_MS = 10000;
+static constexpr uint32_t PROBE_PERIOD_MS = 20;
+static constexpr uint8_t PI4IOE_IN_STATE = 0x0F;
+static bool probeRunning = false;
+static uint32_t probeStartMs = 0;
+
+static void powerProbeStart() {
+    probeStartMs = millis();
+    probeRunning = true;
+    Serial.printf("[pwrprobe] watching the expander inputs for %lu s: press the Power button now\n",
+                  (unsigned long)(PROBE_MS / 1000));
+}
+
+static void powerProbe() {
+    static uint32_t lastReadMs = 0;
+    static int last[2] = {-1, -1};
+    if (!probeRunning) {
+        last[0] = last[1] = -1;
+        return;
+    }
+    uint32_t now = millis();
+    if (now - probeStartMs > PROBE_MS) {
+        probeRunning = false;
+        Serial.println("[pwrprobe] done");
+        return;
+    }
+    if (now - lastReadMs < PROBE_PERIOD_MS) return;
+    lastReadMs = now;
+    int v[2];
+    {
+        board::I2CLock lock;
+        for (int i = 0; i < 2; i++) v[i] = M5.getIOExpander(i).readRegister8(PI4IOE_IN_STATE);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (v[i] == last[i]) continue;
+        // The first read prints the starting state; later ones show which pins changed.
+        Serial.printf("[pwrprobe] %6lu ms  0x%02X = 0x%02X", (unsigned long)(now - probeStartMs), 0x43 + i, v[i]);
+        if (last[i] >= 0) Serial.printf("  changed 0x%02X", v[i] ^ last[i]);
+        Serial.println();
+        last[i] = v[i];
     }
 }
 
@@ -96,6 +144,7 @@ static constexpr uint32_t BINARY_TX_TIMEOUT_MS = 200;
 // 'U path size crc' uploads a file (see tools/send_file.py), 'W ssid password' joins Wi-Fi,
 // 'T x y' / 'P x y' / 'Z x0 y0 x1 y1' simulate a tap / hold / drag, 'F' then 'Y' within 10 s formats the SD card,
 // 'B path' downloads a file (see tools/fetch.py), 'h' pairs a heart rate sensor;
+// 'K' watches the expander inputs for 10 s while you press the Power button (see powerProbe),
 // '1'..'7' simulate the Shelly button (single, double, triple, long, double long, triple long, hold); other keys go to ui::command.
 static void serialCommands() {
     static uint32_t formatArmedMs = 0;
@@ -103,6 +152,10 @@ static void serialCommands() {
         char c = Serial.read();
         if (c == 'h') {
             hr::startPairing();
+            continue;
+        }
+        if (c == 'K') {
+            powerProbeStart();
             continue;
         }
         if (c == 'D') {
@@ -205,6 +258,7 @@ void loop() {
     ui::loop();
     printStatus();
     serialCommands();
+    powerProbe();
     net::loop(Serial);
     vTaskDelay(pdMS_TO_TICKS(10));
 }
