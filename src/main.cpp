@@ -33,7 +33,10 @@ void setup() {
     Serial.setTxTimeoutMs(0);
     board::begin();
 
-    Serial.println("\n[boot] Tab5 rowing monitor");
+#ifndef FW_BUILD
+#define FW_BUILD "unknown"
+#endif
+    Serial.printf("\n[boot] Tab5 rowing monitor, build %s\n", FW_BUILD);
     Serial.printf("[boot] reset reason %s (%d)\n", sysinfo::resetReason(), (int)esp_reset_reason());
 #if SIM_MODE
     Serial.println("[boot] SIMULATION build: synthetic strokes and GPS");
