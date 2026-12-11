@@ -1829,8 +1829,22 @@ def save_multipart(rfile, content_type, length, target=_upload_target, block=1 <
 
 
 class Handler(BaseHTTPRequestHandler):
+    # An idle keep-alive connection is closed after this many seconds.
+    timeout = 60
+
     def log_message(self, fmt, *args):
         sys.stderr.write("[stroke] " + (fmt % args) + "\n")
+
+    def parse_request(self):
+        # The Tab5 sends a session as many small POSTs over one TLS connection. HTTP/1.0 closes the connection
+        # after every answer, so each chunk paid for a new TLS handshake. Only the chunk calls keep it open: they
+        # always read their whole body, so the next request starts clean.
+        ok = super().parse_request()
+        if ok and self.path.split("?", 1)[0] in ("/api/upload/chunk", "/api/upload/finish") \
+                and self.request_version >= "HTTP/1.1":
+            self.protocol_version = "HTTP/1.1"
+            self.close_connection = False
+        return ok
 
     def _send(self, code, body, content_type):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
