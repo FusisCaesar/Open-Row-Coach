@@ -2,6 +2,7 @@
 
 #include "board.h"
 #include "camera.h"
+#include "cloud.h"
 #include "display_fb.h"
 #include "gps_nav.h"
 #include "hr.h"
@@ -48,6 +49,7 @@ void setup() {
 
     rtclock::begin();
     settings::begin();
+    cloud::begin();
     targets::begin();
     segments::begin();
     const Settings& s = settings::get();

@@ -1850,6 +1850,11 @@ class Handler(BaseHTTPRequestHandler):
     _out = ()
 
     def _token(self):
+        auth = self.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            tok = auth[7:].strip()
+            if tok:
+                return tok
         jar = http.cookies.SimpleCookie()
         try:
             jar.load(self.headers.get("Cookie", ""))
@@ -2066,7 +2071,10 @@ class Handler(BaseHTTPRequestHandler):
             token = _accounts.start_session(user["id"])
             self._out = [("Set-Cookie", self._cookie_header(token))]
             self.user = user
-            self._json(200, self._me())
+            resp = self._me()
+            if body.get("device"):
+                resp["token"] = token
+            self._json(200, resp)
         elif path == "/api/auth/logout":
             _accounts.end_session(self._token())
             self._out = [("Set-Cookie", self._cookie_header("", end=True))]

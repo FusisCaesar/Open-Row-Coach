@@ -5,11 +5,13 @@
 
 #include <algorithm>
 
+#include "cloud.h"
 #include "display_fb.h"
 #include "icons.h"
 #include "keyboard.h"
 #include "map_data.h"
 #include "map_view.h"
+#include "net.h"
 #include "recordings.h"
 #include "review.h"
 #include "settings.h"
@@ -20,7 +22,7 @@ namespace {
 constexpr int HEADER_H = 52;
 // Rows as on the Settings screen: 90 px, with right-aligned 74 px icon buttons.
 constexpr int ROW_H = 90;
-constexpr int BTN_W = 74, BTN2_X = 1280 - 20 - BTN_W, BTN1_X = BTN2_X - 16 - BTN_W;
+constexpr int BTN_W = 74, BTN2_X = 1280 - 20 - BTN_W, BTN1_X = BTN2_X - 16 - BTN_W, BTN0_X = BTN1_X - 16 - BTN_W;
 constexpr int REV_MAP_W = 760;
 constexpr uint32_t FRAME_MS = 100;
 
@@ -114,16 +116,33 @@ void drawHeader() {
     else snprintf(title, sizeof(title), "RECORDINGS (%d)", recordings::count());
     cv.drawString(title, 20, HEADER_H / 2);
 
-    if (millis() < msgUntil) {
+    int upNum = cloud::uploadingNumber();
+    if (upNum >= 0) {
+        char upMsg[64];
+        snprintf(upMsg, sizeof(upMsg), "Uploading S%04d... %d%%", upNum, cloud::progressPct());
+        cv.setTextDatum(middle_center);
+        cv.setTextColor(c.accent);
+        cv.drawString(upMsg, W / 2, HEADER_H / 2);
+    } else if (millis() < msgUntil) {
         cv.setTextDatum(middle_center);
         cv.setTextColor(c.warn);
-        cv.drawString(msg, W / 2 + 40, HEADER_H / 2);
+        cv.drawString(msg, W / 2, HEADER_H / 2);
+    } else {
+        char cmsg[96];
+        bool cerr = false;
+        cloud::status(cmsg, sizeof(cmsg), cerr);
+        if (cmsg[0] && reviewNumber < 0 && !editingName) {
+            cv.setTextDatum(middle_center);
+            cv.setTextColor(cerr ? c.warn : c.ok);
+            cv.drawString(cmsg, W / 2, HEADER_H / 2);
+        }
     }
     if (reviewNumber < 0 && !editingName) {
         cv.setFont(&fonts::FreeSans12pt7b);
         cv.setTextDatum(middle_right);
         cv.setTextColor(c.label);
-        cv.drawString("copy: python tools\\fetch.py COM10", W - 20, HEADER_H / 2);
+        cv.drawString(cloud::isSignedIn() ? "Wi-Fi upload ready" : "Sign in: Settings -> ACCOUNT", W - 20,
+                      HEADER_H / 2);
     }
 }
 
@@ -133,6 +152,7 @@ int rows() { return std::max(1, recordings::count()); }
 int maxScroll() { return std::max(0, rows() * ROW_H - bodyH()); }
 Rect deleteBtn(int row) { return {BTN2_X, HEADER_H + row * ROW_H - scroll + (ROW_H - BTN_W) / 2, BTN_W, BTN_W}; }
 Rect renameBtn(int row) { return {BTN1_X, HEADER_H + row * ROW_H - scroll + (ROW_H - BTN_W) / 2, BTN_W, BTN_W}; }
+Rect uploadBtn(int row) { return {BTN0_X, HEADER_H + row * ROW_H - scroll + (ROW_H - BTN_W) / 2, BTN_W, BTN_W}; }
 
 void drawList() {
     cv.fillRect(0, HEADER_H, W, bodyH(), c.bg);
@@ -171,6 +191,10 @@ void drawList() {
         }
         cv.drawString(b, 24, y + 66);
         cv.drawFastHLine(0, y + ROW_H - 1, W, c.dim);
+        bool uploading = cloud::uploadingNumber() == ri.number;
+        bool done = cloud::isUploaded(ri.number);
+        iconButton(uploadBtn(r), done && !uploading ? icons::Icon::Check : icons::Icon::Upload,
+                   uploading ? c.accent : (done ? c.ok : 0));
         iconButton(renameBtn(r), icons::Icon::Pencil);
         iconButton(deleteBtn(r), icons::Icon::Trash, confirm ? c.warn : 0);
     }
@@ -192,7 +216,16 @@ void tapList(int x, int y) {
         if (y < ry || y >= ry + ROW_H) continue;
         recordings::Info ri;
         if (!recordings::get(r, ri)) return;
-        if (renameBtn(r).hit(x, y)) {
+        if (uploadBtn(r).hit(x, y)) {
+            confirmIdx = -1;
+            if (!cloud::isSignedIn()) {
+                message("Sign in under Settings -> ACCOUNT first");
+            } else if (!net::connected() && !net::hasStoredNetwork()) {
+                message("Connect Wi-Fi under Settings -> WIFI first");
+            } else if (!cloud::uploadSession(ri.number)) {
+                message("Another upload is already running");
+            }
+        } else if (renameBtn(r).hit(x, y)) {
             editingName = true;
             editNumber = ri.number;
             osk::start(ri.label, recordings::MAX_LABEL);
@@ -206,7 +239,7 @@ void tapList(int x, int y) {
                 confirmIdx = r;
                 confirmUntil = millis() + 4000;
             }
-        } else if (x < renameBtn(r).x) {
+        } else if (x < uploadBtn(r).x) {
             openReview(ri.number);
         }
         dirty = true;
@@ -480,6 +513,7 @@ void tapKeyboard(int x, int y) {
 uint32_t signature() {
     uint32_t s = recordings::count() * 7907 ^ (uint32_t)editingName << 28 ^ (uint32_t)(reviewNumber + 1) * 92821u;
     s ^= (millis() < msgUntil) << 20 ^ (confirmIdx + 1) << 22;
+    s ^= cloud::generation() * 2654435761u;
     return s;
 }
 

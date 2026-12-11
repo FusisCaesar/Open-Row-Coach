@@ -24,6 +24,8 @@ int count();
 bool get(int i, Info& out);
 // Full path of one of a scanned session's files, e.g. stream "seconds".
 bool pathOf(int number, const char* stream, char* out, size_t len);
+// Full paths of all files belonging to a session on the SD card.
+int listFiles(int number, char out[][96], int maxFiles);
 
 // Both refuse while a session is recording.
 bool rename(int number, const char* label);

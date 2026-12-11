@@ -12,7 +12,8 @@ enum class Result : uint8_t { None, Save, Cancel };
 
 // Name: first letter capital, for map and session titles.
 // Secret: case stays as typed, for a Wi-Fi password (up to 63 characters).
-enum class Kind : uint8_t { Name, Secret };
+// Plain: no capital and no spaces, for an e-mail address or a URL.
+enum class Kind : uint8_t { Name, Secret, Plain };
 
 void start(const char* current, int maxLen, Kind kind = Kind::Name);
 const char* text();  // names have trailing spaces trimmed on SAVE
