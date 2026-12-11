@@ -50,12 +50,24 @@ jobs:
         working-directory: stick
         run: pio run -e sticks3
 
-      - name: Stage the factory images
+      - name: Stage the firmware images
         run: |
           mkdir -p web/firmware
+          # Keep the single-file factory images for the GitHub Release assets.
           cp .pio/build/tab5/firmware.factory.bin web/firmware/tab5.factory.bin
           cp .pio/build/tab5x/firmware.factory.bin web/firmware/tab5x.factory.bin
           cp stick/.pio/build/sticks3/firmware.factory.bin web/firmware/sticks3.factory.bin
+          # Split images for the browser installer so flashing skips the NVS partition (0x9000..0xe000)
+          # and preserves Wi-Fi, account, sensor, and UI settings across updates.
+          for env in tab5 tab5x; do
+            cp ".pio/build/$env/bootloader.bin" "web/firmware/$env.bootloader.bin"
+            cp ".pio/build/$env/partitions.bin" "web/firmware/$env.partitions.bin"
+            cp ".pio/build/$env/firmware.bin" "web/firmware/$env.firmware.bin"
+          done
+          cp stick/.pio/build/sticks3/bootloader.bin web/firmware/sticks3.bootloader.bin
+          cp stick/.pio/build/sticks3/partitions.bin web/firmware/sticks3.partitions.bin
+          cp stick/.pio/build/sticks3/firmware.bin web/firmware/sticks3.firmware.bin
+          python -c "open('web/firmware/boot_app0.bin','wb').write(open('.pio/build/tab5/firmware.factory.bin','rb').read()[0xe000:0x10000])"
 
       - name: Stamp the manifest version
         env:

@@ -6,6 +6,7 @@
 #include "config.h"
 #include "i18n.h"
 #include "map_view.h"
+#include "nvs_backup.h"
 
 namespace settings {
 
@@ -77,6 +78,7 @@ void save() {
     prefs.putUChar("lang", s.lang);
     prefs.putBytes("tiles", s.tiles, TILE_SLOTS);
     prefs.end();
+    nvs_backup::markDirty();
 }
 
 }  // namespace settings

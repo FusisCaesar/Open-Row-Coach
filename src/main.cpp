@@ -11,6 +11,7 @@
 #include "map_data.h"
 #include "metrics.h"
 #include "net.h"
+#include "nvs_backup.h"
 #include "oars.h"
 #include "remote.h"
 #include "rtclock.h"
@@ -48,12 +49,13 @@ void setup() {
     M5.Ex_I2C.release();
 
     rtclock::begin();
+    logger::begin();
+    nvs_backup::begin();
     settings::begin();
     cloud::begin();
     targets::begin();
     segments::begin();
     const Settings& s = settings::get();
-    logger::begin();
     logger::setRawEnabled(s.rawLog);
     mapdata::begin();  // scan the SD card before the GPS task (the simulator centres on the map)
     track::begin();
@@ -265,5 +267,6 @@ void loop() {
     serialCommands();
     powerProbe();
     net::loop(Serial);
+    nvs_backup::poll();
     vTaskDelay(pdMS_TO_TICKS(10));
 }

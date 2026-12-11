@@ -5,6 +5,8 @@
 #include <WebServer.h>
 #include <WiFi.h>
 
+#include "nvs_backup.h"
+
 namespace net {
 namespace {
 
@@ -170,6 +172,7 @@ void loop(Print& out) {
             prefs.putString("ssid", pendingSsid);
             prefs.putString("pass", pendingPass);
             prefs.end();
+            nvs_backup::markDirty();
             st = State::Connected;
             if (server && connectFromPage) connectedInSetupMs = millis();
             connectFromPage = false;
@@ -228,6 +231,7 @@ void forget() {
     prefs.remove("ssid");
     prefs.remove("pass");
     prefs.end();
+    nvs_backup::markDirty();
     currentSsid = "";
     pendingSsid = "";
     pendingPass = "";

@@ -19,6 +19,7 @@
 #include "hr.h"
 #include "logger.h"
 #include "net.h"
+#include "nvs_backup.h"
 #include "recordings.h"
 #include "settings.h"
 
@@ -93,6 +94,7 @@ void saveCreds() {
     p.putString("email", savedEmail);
     p.putString("token", savedToken);
     p.end();
+    nvs_backup::markDirty();
 }
 
 void saveUploaded() {
@@ -100,6 +102,7 @@ void saveUploaded() {
     if (!p.begin(NVS_NS, false)) return;
     p.putBytes("done", uploaded, uploadedCount * sizeof(int16_t));
     p.end();
+    nvs_backup::markDirty();
 }
 
 void markUploaded(int number) {

@@ -1,6 +1,7 @@
 #include "segments.h"
 
 #include <Preferences.h>
+#include "nvs_backup.h"
 #include <esp_heap_caps.h>
 #include <math.h>
 #include <stdio.h>
@@ -106,6 +107,7 @@ bool persist() {
     if (bytes) ok = prefs.putBytes("v2", buf, bytes) == bytes;
     else prefs.remove("v2");
     prefs.end();
+    nvs_backup::markDirty();
     free(buf);
     return ok;
 }

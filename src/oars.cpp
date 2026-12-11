@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include "nvs_backup.h"
 #include <freertos/semphr.h>
 #include <math.h>
 
@@ -146,6 +147,7 @@ void savePrefs() {
         prefs.putUShort(key, seats[i].id);
     }
     prefs.end();
+    nvs_backup::markDirty();
 #endif
 }
 

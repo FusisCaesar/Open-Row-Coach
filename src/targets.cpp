@@ -1,6 +1,7 @@
 #include "targets.h"
 
 #include <Preferences.h>
+#include "nvs_backup.h"
 #include <esp_heap_caps.h>
 #include <math.h>
 #include <stdio.h>
@@ -41,6 +42,7 @@ bool persist() {
     if (n > 0) ok = prefs.putBytes("v3", items, n * sizeof(Target)) == n * sizeof(Target);
     else prefs.remove("v3");
     prefs.end();
+    nvs_backup::markDirty();
     return ok;
 }
 
