@@ -11,6 +11,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <miniz.h>
 
 #include <algorithm>
 #include <cstring>
@@ -28,7 +29,9 @@ constexpr const char* NVS_NS = "cloud";
 constexpr const char* DEFAULT_URL = "https://openrowcoach.com";
 constexpr const char* BOUNDARY = "----M5TabRowingUpload7f3a";
 constexpr int MAX_UPLOADED = 64;
-constexpr size_t CHUNK_SIZE = 8192;  // 8 KB chunks fit inside a single 16 KB TLS record on ESP-Hosted
+constexpr size_t RAW_CHUNK = 49152;    // 48 KB raw CSV compresses to ~10-13 KB (fits inside one 16 KB TLS record)
+constexpr size_t COMP_MAX = 14336;     // max compressed payload per HTTP POST (internal RAM)
+constexpr size_t PLAIN_CHUNK = 8192;   // fallback uncompressed chunk size
 
 enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload };
 
@@ -372,17 +375,25 @@ void doUpload(int number) {
     }
 
     WiFi.setSleep(false);
+    uint32_t tStart = millis();
     char msg[64];
     snprintf(msg, sizeof(msg), "Uploading S%04d...", number);
     setStatus(msg);
-    Serial.printf("[cloud] uploading S%04d (%d files, %llu bytes) in %u KB chunks to %s\n", number, count,
-                  (unsigned long long)totalFileBytes, (unsigned)(CHUNK_SIZE / 1024), baseUrl);
+    Serial.printf("[cloud] uploading S%04d (%d files, %llu bytes, deflate) to %s\n", number, count,
+                  (unsigned long long)totalFileBytes, baseUrl);
 
-    uint8_t* buf = (uint8_t*)malloc(CHUNK_SIZE);
-    if (!buf) {
+    uint8_t* rawBuf = (uint8_t*)heap_caps_malloc(RAW_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!rawBuf) rawBuf = (uint8_t*)malloc(PLAIN_CHUNK);
+    uint8_t* compBuf = (uint8_t*)malloc(COMP_MAX);
+    if (!rawBuf || !compBuf) {
+        free(rawBuf);
+        free(compBuf);
         setStatus("Out of memory", true);
         return;
     }
+    size_t rawCap = heap_caps_get_allocated_size(rawBuf);
+    if (rawCap > RAW_CHUNK) rawCap = RAW_CHUNK;
+    if (rawCap < PLAIN_CHUNK) rawCap = PLAIN_CHUNK;
 
     bool https = strncasecmp(baseUrl, "https://", 8) == 0;
     NetworkClientSecure secClient;
@@ -398,10 +409,37 @@ void doUpload(int number) {
     snprintf(authHdr, sizeof(authHdr), "Bearer %s", tok);
 
     uint64_t sentFiles = 0;
+    uint64_t wireBytes = 0;
     int lastPct = -1;
     bool ok = true;
     int lastCode = 0;
     String lastResp;
+
+    auto sendChunk = [&](const char* fname, size_t off, const uint8_t* data, size_t len, bool deflate) -> bool {
+        char chunkUrl[220];
+        snprintf(chunkUrl, sizeof(chunkUrl), "%s/api/upload/chunk?name=%s&offset=%u", baseUrl, fname, (unsigned)off);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) {
+                Serial.printf("[cloud] retry %d for %s @ %u\n", attempt, fname, (unsigned)off);
+                http.end();
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+            bool began = https ? http.begin(secClient, chunkUrl) : http.begin(plainClient, chunkUrl);
+            if (!began) continue;
+            http.addHeader("Authorization", authHdr);
+            http.addHeader("Content-Type", "application/octet-stream");
+            if (deflate) http.addHeader("Content-Encoding", "deflate");
+            lastCode = http.POST((uint8_t*)data, len);
+            lastResp = lastCode > 0 ? http.getString() : "";
+            if (lastCode == 200) {
+                wireBytes += len;
+                return true;
+            }
+            Serial.printf("[cloud] chunk %s @ %u -> HTTP %d (%s)\n", fname, (unsigned)off, lastCode, lastResp.c_str());
+            if (lastCode == 401 || lastCode == 507 || lastCode == 400) break;
+        }
+        return false;
+    };
 
     for (int i = 0; i < count && ok; i++) {
         File f = SD_MMC.open(paths[i], FILE_READ);
@@ -412,39 +450,35 @@ void doUpload(int number) {
         }
         size_t offset = 0;
         do {
-            size_t n = sizes[i] > offset ? f.read(buf, std::min(sizes[i] - offset, CHUNK_SIZE)) : 0;
+            size_t n = sizes[i] > offset ? f.read(rawBuf, std::min(sizes[i] - offset, rawCap)) : 0;
             if (sizes[i] > 0 && n == 0) {
                 ok = false;
                 break;
             }
-            char chunkUrl[220];
-            snprintf(chunkUrl, sizeof(chunkUrl), "%s/api/upload/chunk?name=%s&offset=%u", baseUrl, bases[i],
-                     (unsigned)offset);
-
-            bool chunkOk = false;
-            for (int attempt = 0; attempt < 3 && !chunkOk; attempt++) {
-                if (attempt > 0) {
-                    Serial.printf("[cloud] retry %d for %s @ %u\n", attempt, bases[i], (unsigned)offset);
-                    http.end();
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                }
-                bool began = https ? http.begin(secClient, chunkUrl) : http.begin(plainClient, chunkUrl);
-                if (!began) continue;
-                http.addHeader("Authorization", authHdr);
-                http.addHeader("Content-Type", "application/octet-stream");
-                lastCode = http.POST(buf, n);
-                lastResp = lastCode > 0 ? http.getString() : "";
-                if (lastCode == 200) {
-                    chunkOk = true;
-                } else {
-                    Serial.printf("[cloud] chunk %s @ %u -> HTTP %d (%s)\n", bases[i], (unsigned)offset, lastCode,
-                                  lastResp.c_str());
-                    if (lastCode == 401 || lastCode == 507 || lastCode == 400) break;
-                }
+            bool compressed = false;
+            size_t compLen = 0;
+            if (n >= 512) {
+                compLen = tdefl_compress_mem_to_mem(compBuf, COMP_MAX, rawBuf, n, TDEFL_WRITE_ZLIB_HEADER | 32);
+                if (compLen > 0 && compLen < n && compLen <= COMP_MAX) compressed = true;
             }
-            if (!chunkOk) {
-                ok = false;
-                break;
+            if (compressed) {
+                if (!sendChunk(bases[i], offset, compBuf, (size_t)compLen, true)) {
+                    ok = false;
+                    break;
+                }
+            } else {
+                // Fallback: send uncompressed in PLAIN_CHUNK slices.
+                size_t sub = 0;
+                do {
+                    size_t sl = std::min(PLAIN_CHUNK, n - sub);
+                    memcpy(compBuf, rawBuf + sub, sl);
+                    if (!sendChunk(bases[i], offset + sub, compBuf, sl, false)) {
+                        ok = false;
+                        break;
+                    }
+                    sub += sl;
+                } while (sub < n && ok);
+                if (!ok) break;
             }
             offset += n;
             sentFiles += n;
@@ -459,7 +493,8 @@ void doUpload(int number) {
         } while (offset < sizes[i]);
         f.close();
     }
-    free(buf);
+    free(rawBuf);
+    free(compBuf);
 
     if (!ok) {
         http.end();
@@ -488,7 +523,7 @@ void doUpload(int number) {
 
     char finishUrl[160];
     snprintf(finishUrl, sizeof(finishUrl), "%s/api/upload/finish", baseUrl);
-    http.setTimeout(120000);
+    http.setTimeout(60000);
     bool began = https ? http.begin(secClient, finishUrl) : http.begin(plainClient, finishUrl);
     int httpCode = -1;
     String respBody;
@@ -503,6 +538,10 @@ void doUpload(int number) {
 
     if (httpCode == 200) {
         markUploaded(number);
+        float dt = (millis() - tStart) / 1000.0f;
+        Serial.printf("[cloud] S%04d done in %.1f s (%.0f KB/s raw, %llu -> %llu wire bytes)\n", number, dt,
+                      dt > 0 ? (totalFileBytes / 1024.0f) / dt : 0.0f, (unsigned long long)totalFileBytes,
+                      (unsigned long long)wireBytes);
         snprintf(msg, sizeof(msg), "Uploaded S%04d", number);
         setStatus(msg);
     } else if (httpCode == 401) {
