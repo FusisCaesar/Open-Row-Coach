@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include "nvs_backup.h"
 
 #include <atomic>
 
@@ -237,6 +238,7 @@ void store(const String& addr, uint8_t type, const String& name) {
     prefs.putUChar("type", type);
     prefs.putString("name", name);
     prefs.end();
+    nvs_backup::markDirty();
     savedAddr = addr;
     savedType = type;
     setName(name.c_str());

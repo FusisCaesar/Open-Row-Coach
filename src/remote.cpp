@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include "nvs_backup.h"
 
 #include <atomic>
 
@@ -53,6 +54,7 @@ void store(const uint8_t* addr, uint8_t type, const char* name) {
     prefs.putUChar("type", type);
     prefs.putString("name", name);
     prefs.end();
+    nvs_backup::markDirty();
     portENTER_CRITICAL(&mux);
     memcpy(savedAddr, addr, 6);
     savedType = type;
@@ -67,6 +69,7 @@ void clearSaved() {
     prefs.begin("remote", false);
     prefs.clear();
     prefs.end();
+    nvs_backup::markDirty();
     portENTER_CRITICAL(&mux);
     memset(savedAddr, 0, sizeof(savedAddr));
     savedName[0] = 0;

@@ -1,16 +1,16 @@
 {
   "name": "M5Tab Rowing oar sensor (StickS3)",
   "version": "0.0.0-dev",
-  "new_install_prompt_erase": true,
+  "new_install_prompt_erase": false,
   "new_install_improv_wait_time": 0,
   "builds": [
     {
       "chipFamily": "ESP32-S3",
       "parts": [
-        {
-          "path": "firmware/sticks3.factory.bin",
-          "offset": 0
-        }
+        { "path": "firmware/sticks3.bootloader.bin", "offset": 0 },
+        { "path": "firmware/sticks3.partitions.bin", "offset": 32768 },
+        { "path": "firmware/boot_app0.bin", "offset": 57344 },
+        { "path": "firmware/sticks3.firmware.bin", "offset": 65536 }
       ]
     }
   ]
