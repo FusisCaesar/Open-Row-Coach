@@ -25,7 +25,7 @@ constexpr const char* NVS_NS = "cloud";
 constexpr const char* DEFAULT_URL = "https://openrowcoach.com";
 constexpr const char* BOUNDARY = "----M5TabRowingUpload7f3a";
 constexpr int MAX_UPLOADED = 64;
-constexpr size_t CHUNK_SIZE = 4096;
+constexpr size_t CHUNK_SIZE = 2048;
 
 enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload };
 
@@ -53,6 +53,7 @@ uint32_t gen = 1;
 void bump() { gen++; }
 
 void setStatus(const char* msg, bool err = false) {
+    Serial.printf("[cloud] %s%s\n", err ? "ERROR: " : "", msg);
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(statusMsg, msg, sizeof(statusMsg));
     statusErr = err;
@@ -296,13 +297,20 @@ bool writeAll(Client& cl, const uint8_t* buf, size_t len) {
     size_t sent = 0;
     uint32_t lastProgress = millis();
     while (sent < len) {
-        size_t w = cl.write(buf + sent, len - sent);
+        size_t chunk = std::min((size_t)1024, len - sent);
+        size_t w = cl.write(buf + sent, chunk);
         if (w > 0) {
             sent += w;
             lastProgress = millis();
+            vTaskDelay(1);
         } else {
-            if (!cl.connected() || millis() - lastProgress > 15000) return false;
-            vTaskDelay(pdMS_TO_TICKS(10));
+            bool conn = cl.connected();
+            if (!conn || millis() - lastProgress > 20000) {
+                Serial.printf("[cloud] writeAll failed at %u/%u (connected=%d, dt=%lu)\n", (unsigned)sent,
+                              (unsigned)len, conn ? 1 : 0, (unsigned long)(millis() - lastProgress));
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
         }
     }
     return true;
@@ -379,19 +387,22 @@ void doUpload(int number) {
     snprintf(msg, sizeof(msg), "Uploading S%04d...", number);
     setStatus(msg);
 
+    Serial.printf("[cloud] uploading S%04d (%d files, %llu file bytes, %llu content-length) to %s:%u%s\n", number,
+                  count, (unsigned long long)totalFileBytes, (unsigned long long)contentLen, host, port, basePath);
+
     NetworkClientSecure secClient;
     NetworkClient plainClient;
     Client* cl = nullptr;
     if (https) {
         secClient.setInsecure();
-        secClient.setTimeout(20000);
+        secClient.setTimeout(30);
         if (!secClient.connect(host, port)) {
             setStatus("Could not connect to server", true);
             return;
         }
         cl = &secClient;
     } else {
-        plainClient.setTimeout(20000);
+        plainClient.setTimeout(30);
         if (!plainClient.connect(host, port)) {
             setStatus("Could not connect to server", true);
             return;
@@ -468,9 +479,10 @@ void doUpload(int number) {
         return;
     }
 
-    // Read HTTP response status line and body.
+    // Read HTTP response status line and body (large sessions may take >30s to parse on the server).
+    Serial.printf("[cloud] sent %llu bytes, waiting for server response...\n", (unsigned long long)contentLen);
     uint32_t t0 = millis();
-    while (!cl->available() && cl->connected() && millis() - t0 < 30000) vTaskDelay(pdMS_TO_TICKS(20));
+    while (!cl->available() && cl->connected() && millis() - t0 < 120000) vTaskDelay(pdMS_TO_TICKS(50));
 
     String statusLine = cl->readStringUntil('\n');
     int httpCode = 0;
@@ -488,6 +500,7 @@ void doUpload(int number) {
         if (!cl->available()) vTaskDelay(pdMS_TO_TICKS(10));
     }
     cl->stop();
+    Serial.printf("[cloud] HTTP %d (%s) body: %s\n", httpCode, statusLine.c_str(), respBody.c_str());
 
     if (httpCode == 200) {
         markUploaded(number);
@@ -556,7 +569,7 @@ void begin() {
         uploadedCount = (int)(got / sizeof(int16_t));
         p.end();
     }
-    xTaskCreate(workerTask, "cloud", 12288, nullptr, 1, &taskHandle);
+    xTaskCreate(workerTask, "cloud", 16384, nullptr, 1, &taskHandle);
 }
 
 bool isSignedIn() {
