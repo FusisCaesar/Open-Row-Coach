@@ -1061,7 +1061,7 @@ def _motion_summary(t, gps, motion):
         rowing = speed >= 1.0
     else:
         rowing = count > 0
-    window = np.ones(15)
+    window = np.ones(min(15, n))
     near = np.convolve(count, window, "same")
     out = {"t0": float(t[0]), "n": n}
     for key, x in (("roll", roll), ("yaw", yaw)):
