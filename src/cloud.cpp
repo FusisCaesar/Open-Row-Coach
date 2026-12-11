@@ -30,8 +30,27 @@ constexpr const char* DEFAULT_URL = "https://openrowcoach.com";
 constexpr const char* BOUNDARY = "----M5TabRowingUpload7f3a";
 constexpr int MAX_UPLOADED = 64;
 constexpr size_t RAW_CHUNK = 49152;    // 48 KB raw CSV compresses to ~10-13 KB (fits inside one 16 KB TLS record)
-constexpr size_t COMP_MAX = 14336;     // max compressed payload per HTTP POST (internal RAM)
+constexpr size_t COMP_MAX = 15360;     // max compressed payload per HTTP POST (internal RAM)
 constexpr size_t PLAIN_CHUNK = 8192;   // fallback uncompressed chunk size
+
+struct DeflateOut {
+    uint8_t* dst;
+    size_t cap;
+    size_t len;
+    bool overflow;
+};
+
+mz_bool deflatePut(const void* buf, int len, void* user) {
+    DeflateOut* o = (DeflateOut*)user;
+    if (len <= 0) return MZ_TRUE;
+    if (o->len + (size_t)len > o->cap) {
+        o->overflow = true;
+        return MZ_FALSE;
+    }
+    memcpy(o->dst + o->len, buf, (size_t)len);
+    o->len += (size_t)len;
+    return MZ_TRUE;
+}
 
 enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload };
 
@@ -385,9 +404,11 @@ void doUpload(int number) {
     uint8_t* rawBuf = (uint8_t*)heap_caps_malloc(RAW_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!rawBuf) rawBuf = (uint8_t*)malloc(PLAIN_CHUNK);
     uint8_t* compBuf = (uint8_t*)malloc(COMP_MAX);
+    tdefl_compressor* comp = (tdefl_compressor*)heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!rawBuf || !compBuf) {
         free(rawBuf);
         free(compBuf);
+        free(comp);
         setStatus("Out of memory", true);
         return;
     }
@@ -428,7 +449,7 @@ void doUpload(int number) {
             if (!began) continue;
             http.addHeader("Authorization", authHdr);
             http.addHeader("Content-Type", "application/octet-stream");
-            if (deflate) http.addHeader("Content-Encoding", "deflate");
+            http.addHeader("Content-Encoding", deflate ? "deflate" : "identity");
             lastCode = http.POST((uint8_t*)data, len);
             lastResp = lastCode > 0 ? http.getString() : "";
             if (lastCode == 200) {
@@ -457,9 +478,14 @@ void doUpload(int number) {
             }
             bool compressed = false;
             size_t compLen = 0;
-            if (n >= 512) {
-                compLen = tdefl_compress_mem_to_mem(compBuf, COMP_MAX, rawBuf, n, TDEFL_WRITE_ZLIB_HEADER | 32);
-                if (compLen > 0 && compLen < n && compLen <= COMP_MAX) compressed = true;
+            if (comp && n >= 512) {
+                DeflateOut dout{compBuf, COMP_MAX, 0, false};
+                if (tdefl_init(comp, deflatePut, &dout, TDEFL_WRITE_ZLIB_HEADER | 32) == TDEFL_STATUS_OKAY &&
+                    tdefl_compress_buffer(comp, rawBuf, n, TDEFL_FINISH) == TDEFL_STATUS_DONE && !dout.overflow &&
+                    dout.len > 0 && dout.len < n) {
+                    compLen = dout.len;
+                    compressed = true;
+                }
             }
             if (compressed) {
                 if (!sendChunk(bases[i], offset, compBuf, (size_t)compLen, true)) {
@@ -495,6 +521,7 @@ void doUpload(int number) {
     }
     free(rawBuf);
     free(compBuf);
+    free(comp);
 
     if (!ok) {
         http.end();
