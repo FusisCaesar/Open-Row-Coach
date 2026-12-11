@@ -38,9 +38,11 @@ int layoutKeys(Key* keys, int width, int top) {
         for (int k = 0; rows[r][k]; k++) add(r, k, 1, rows[r][k]);
     if (!symbols) add(3, 7, 1, '.');
     add(3, 8, 2, K_DEL);
+    // The symbol key is on every layout, so "@", ":" and "/" can be typed in names, e-mail and URLs.
     add(4, 0, 2, K_CAPS);
-    add(4, 2, 4, ' ');
-    add(4, 6, 1, kind == Kind::Secret ? K_SYM : K_CLEAR);
+    add(4, 2, 3, ' ');
+    add(4, 5, 1, K_CLEAR);
+    add(4, 6, 1, K_SYM);
     add(4, 7, 1, K_CANCEL);
     add(4, 8, 2, K_SAVE);
     return n;
@@ -130,7 +132,8 @@ Result tap(int x, int y, int width, int top) {
                 return Result::Save;
             default:
                 if ((int)len < editMax &&
-                    !(kind == Kind::Name && code == ' ' && (len == 0 || editText[len - 1] == ' '))) {
+                    !(kind == Kind::Name && code == ' ' && (len == 0 || editText[len - 1] == ' ')) &&
+                    !(kind == Kind::Plain && code == ' ')) {
                     editText[len] = !symbols && caps && isalpha((unsigned char)code) ? toupper((unsigned char)code) : code;
                     editText[len + 1] = '\0';
                     // Names start with one capital, like a phone keyboard. Passwords keep the case.

@@ -173,6 +173,14 @@ bool pathOf(int number, const char* stream, char* out, size_t len) {
     return false;
 }
 
+int listFiles(int number, char out[][96], int maxFiles) {
+    char paths[MAX_FILES_PER_SESSION][96];
+    int found = sessionFiles(number, paths);
+    int k = std::min(found, maxFiles);
+    for (int i = 0; i < k; i++) strlcpy(out[i], paths[i], 96);
+    return k;
+}
+
 bool rename(int number, const char* label) {
     if (logger::sessionOpen()) return false;
     char raw[MAX_LABEL + 1];

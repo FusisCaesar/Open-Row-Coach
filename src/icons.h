@@ -6,7 +6,7 @@
 namespace icons {
 
 enum class Icon {
-    Pencil, Trash, Download, Refresh, Check, Plus, Minus, Sun, Moon, Compass, BoatBow, BoatHead, Locate,
+    Pencil, Trash, Download, Upload, Refresh, Check, Plus, Minus, Sun, Moon, Compass, BoatBow, BoatHead, Locate,
     Copy, Route
 };
 

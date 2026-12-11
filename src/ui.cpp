@@ -8,6 +8,7 @@
 
 #include "board.h"
 #include "camera.h"
+#include "cloud.h"
 #include "display_fb.h"
 #include "config.h"
 #include "efficiency.h"
@@ -1317,16 +1318,20 @@ constexpr SettingsTab SET_TABS[] = {
     {"DISPLAY", {{S_THEME, S_BRIGHT}, {S_FLIP, S_CAM_MIRROR}, {S_LANG, -1}, {S_REMOTE, -1}, {-1, -1}}},
     {"SENSORS", {{S_HR, -1}, {S_FUSION, -1}, {S_RAW, -1}, {S_GPS, -1}, {S_OARS, -1}}},
     {"WIFI", {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}}},
+    {"ACCOUNT", {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}}},
     {"SYSTEM", {{S_RESTART, S_POWEROFF}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}}},
 };
 constexpr int SET_TAB_COUNT = sizeof(SET_TABS) / sizeof(SET_TABS[0]);
-constexpr int TAB_WIFI = 3, TAB_SYSTEM = 4;
+constexpr int TAB_WIFI = 3, TAB_ACCOUNT = 4, TAB_SYSTEM = 5;
 constexpr int WIFI_ROW = 68;
 constexpr int WIFI_HEAD = 90;
 constexpr int WIFI_SUB = 52;
 int settingsTab = 0;
-Cache setTabCache, setRowCache[SET_ROWS], wifiCache;
+Cache setTabCache, setRowCache[SET_ROWS], wifiCache, acctCache;
 bool wifiEditing = false;
+enum class AcctEdit : uint8_t { None, Email, Code, Url } acctEdit = AcctEdit::None;
+char acctEmail[96] = "";
+char acctCode[16] = "";
 char wifiJoin[33] = "";
 int wifiScroll = 0;
 int wifiDragY = 0;
@@ -1695,9 +1700,190 @@ void onWifiTap(int x, int y) {
     forceRedraw = true;
 }
 
+void drawAccount() {
+    if (!acctEmail[0]) cloud::email(acctEmail, sizeof(acctEmail));
+    uint32_t textHash = 0;
+    if (acctEdit != AcctEdit::None)
+        for (const char* p = osk::text(); *p; ++p) textHash = textHash * 33 + (uint8_t)*p;
+    char key[128];
+    snprintf(key, sizeof(key), "%d|%lu|%d|%s|%s|%lu", (int)acctEdit, (unsigned long)cloud::generation(),
+             cloud::busy() ? 1 : 0, acctEmail, acctCode, (unsigned long)textHash);
+    if (!changed(acctCache, key)) return;
+
+    M5Canvas& c = wifiC;
+    c.fillSprite(th->bg);
+    if (acctEdit != AcctEdit::None) {
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextSize(1);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->fg);
+        const char* title = acctEdit == AcctEdit::Email ? "Account e-mail"
+                            : acctEdit == AcctEdit::Code ? "6-digit login code"
+                                                         : "Analysis server URL";
+        c.drawString(title, 24, 28);
+        Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
+        osk::draw(c, 48, pal);
+        fb::push(c, 0, BAR_H);
+        return;
+    }
+
+    drawWifiTabs(c);
+    int y = SET_TAB_H;
+    int bx = W - 20 - 220;
+    bool signedIn = cloud::isSignedIn();
+    bool busy = cloud::busy();
+
+    auto drawBtn = [&](int ry, const char* label, bool accent) {
+        uint16_t bg = busy ? th->dim : (accent ? th->accent : th->btn);
+        c.fillSmoothRoundRect(bx, ry + (SET_ROW_H - SET_ICON) / 2, 220, SET_ICON, 16, bg);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextDatum(middle_center);
+        c.setTextColor(accent && !busy ? th->bg : th->btnText);
+        c.drawString(label, bx + 110, ry + SET_ROW_H / 2);
+    };
+
+    char url[96];
+    cloud::serverUrl(url, sizeof(url));
+
+    if (signedIn) {
+        char em[96];
+        cloud::email(em, sizeof(em));
+        c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->label);
+        c.drawString("SIGNED IN AS", 24, y + 26);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(th->ok);
+        c.drawString(em[0] ? em : "(account)", 24, y + 60);
+        drawBtn(y, "SIGN OUT", false);
+        y += SET_ROW_H;
+
+        c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->label);
+        c.drawString("SERVER", 24, y + 26);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(th->fg);
+        c.drawString(url, 24, y + 60);
+        drawBtn(y, "EDIT URL", false);
+        y += SET_ROW_H;
+    } else {
+        // Row 0: Email + Send code
+        c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->label);
+        c.drawString("E-MAIL (tap to edit)", 24, y + 26);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(acctEmail[0] ? th->fg : th->label);
+        c.drawString(acctEmail[0] ? acctEmail : "tap to enter e-mail", 24, y + 60);
+        drawBtn(y, "SEND CODE", acctEmail[0] != '\0');
+        y += SET_ROW_H;
+
+        // Row 1: 6-digit code + Sign in
+        c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->label);
+        c.drawString("LOGIN CODE (tap to edit)", 24, y + 26);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(acctCode[0] ? th->fg : th->label);
+        c.drawString(acctCode[0] ? acctCode : "6-digit code from e-mail", 24, y + 60);
+        drawBtn(y, "SIGN IN", acctEmail[0] != '\0' && acctCode[0] != '\0');
+        y += SET_ROW_H;
+
+        // Row 2: Server URL
+        c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->label);
+        c.drawString("SERVER", 24, y + 26);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextColor(th->fg);
+        c.drawString(url, 24, y + 60);
+        drawBtn(y, "EDIT URL", false);
+        y += SET_ROW_H;
+    }
+
+    // Status message
+    char msg[96];
+    bool isErr = false;
+    cloud::status(msg, sizeof(msg), isErr);
+    if (msg[0]) {
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(isErr ? th->warn : th->ok);
+        c.drawString(msg, 24, y + 44);
+    }
+
+    fb::push(c, 0, BAR_H);
+}
+
+void onAccountTap(int x, int y) {
+    int cy = y - BAR_H;
+    if (acctEdit != AcctEdit::None) {
+        osk::Result r = osk::tap(x, cy, W, 48);
+        if (r == osk::Result::Save) {
+            if (acctEdit == AcctEdit::Email) strlcpy(acctEmail, osk::text(), sizeof(acctEmail));
+            else if (acctEdit == AcctEdit::Code) strlcpy(acctCode, osk::text(), sizeof(acctCode));
+            else if (acctEdit == AcctEdit::Url) cloud::setServerUrl(osk::text());
+            acctEdit = AcctEdit::None;
+        } else if (r == osk::Result::Cancel) {
+            acctEdit = AcctEdit::None;
+        }
+        forceRedraw = true;
+        return;
+    }
+
+    if (cy < SET_TAB_H || cloud::busy()) return;
+    int row = (cy - SET_TAB_H) / SET_ROW_H;
+    int bx = W - 20 - 220;
+    bool onBtn = x >= bx;
+
+    if (cloud::isSignedIn()) {
+        if (row == 0 && onBtn) {
+            cloud::logout();
+            acctCode[0] = '\0';
+        } else if (row == 1) {
+            char url[96];
+            cloud::serverUrl(url, sizeof(url));
+            osk::start(url, sizeof(url) - 1, osk::Kind::Plain);
+            acctEdit = AcctEdit::Url;
+        }
+    } else {
+        if (row == 0) {
+            if (onBtn && acctEmail[0]) {
+                cloud::requestCode(acctEmail);
+            } else if (!onBtn) {
+                osk::start(acctEmail, sizeof(acctEmail) - 1, osk::Kind::Plain);
+                acctEdit = AcctEdit::Email;
+            }
+        } else if (row == 1) {
+            if (onBtn && acctEmail[0] && acctCode[0]) {
+                cloud::verifyCode(acctEmail, acctCode);
+            } else if (!onBtn) {
+                osk::start(acctCode, 10, osk::Kind::Secret);
+                acctEdit = AcctEdit::Code;
+            }
+        } else if (row == 2) {
+            char url[96];
+            cloud::serverUrl(url, sizeof(url));
+            osk::start(url, sizeof(url) - 1, osk::Kind::Plain);
+            acctEdit = AcctEdit::Url;
+        }
+    }
+    forceRedraw = true;
+}
+
 void drawSettings() {
     if (settingsTab == TAB_WIFI) {
         drawWifi();
+        return;
+    }
+    if (settingsTab == TAB_ACCOUNT) {
+        drawAccount();
         return;
     }
     drawSettingsTabs();
@@ -1787,6 +1973,10 @@ void onSettingsTap(int x, int y) {
         onWifiTap(x, y);
         return;
     }
+    if (settingsTab == TAB_ACCOUNT && acctEdit != AcctEdit::None) {
+        onAccountTap(x, y);
+        return;
+    }
     if (y >= BAR_H && y < BAR_H + SET_TAB_H) {
         int tab = min(SET_TAB_COUNT - 1, x / (W / SET_TAB_COUNT));
         if (tab != settingsTab) {
@@ -1801,6 +1991,10 @@ void onSettingsTap(int x, int y) {
     }
     if (settingsTab == TAB_WIFI) {
         onWifiTap(x, y);
+        return;
+    }
+    if (settingsTab == TAB_ACCOUNT) {
+        onAccountTap(x, y);
         return;
     }
     int slot = (y - BAR_H - SET_TAB_H) / SET_ROW_H;
@@ -2695,13 +2889,13 @@ void setScreen(Screen next) {
     if (segPlacing && next != Screen::Map) cancelPlaceSegment();
     if (screen == Screen::Maps) {
         mapsui::leave();
-        // Wi-Fi is only for downloading maps; keep it while a download or the setup page runs.
-        if (!mapjob::busy() && !net::setupActive()) net::disconnect();
+        // Wi-Fi is only for downloading maps or cloud uploads; keep it while busy or setup page runs.
+        if (!mapjob::busy() && !cloud::busy() && !net::setupActive()) net::disconnect();
     }
     if (screen == Screen::Sessions) sessionsui::leave();
     if (screen == Screen::Settings) {
         leaveWifiTab();
-        if (next != Screen::Maps && !mapjob::busy() && !net::setupActive()) net::disconnect();
+        if (next != Screen::Maps && !mapjob::busy() && !cloud::busy() && !net::setupActive()) net::disconnect();
     }
     screen = next;
     if (screen == Screen::Settings && settingsTab == TAB_WIFI) enterWifiTab();

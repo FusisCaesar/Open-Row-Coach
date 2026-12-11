@@ -55,6 +55,14 @@ void download(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
     c.fillRect(cx + 0.73f * u, cy + 0.3f * u, 0.22f * u, 0.5f * u, col);
 }
 
+void upload(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    c.fillRect(cx - 0.13f * u, cy - 0.45f * u, 0.26f * u, 0.85f * u, col);
+    c.fillTriangle(cx - 0.55f * u, cy - 0.35f * u, cx + 0.55f * u, cy - 0.35f * u, cx, cy - 0.95f * u, col);
+    c.fillRect(cx - 0.95f * u, cy + 0.72f * u, 1.9f * u, 0.22f * u, col);
+    c.fillRect(cx - 0.95f * u, cy + 0.3f * u, 0.22f * u, 0.5f * u, col);
+    c.fillRect(cx + 0.73f * u, cy + 0.3f * u, 0.22f * u, 0.5f * u, col);
+}
+
 void refresh(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
     float r0 = 0.78f * u, r1 = 0.52f * u, end = 330;
     c.fillArc(cx, cy, r0, r1, 40, end, col);
@@ -134,6 +142,7 @@ void draw(M5Canvas& c, Icon icon, int cx, int cy, int size, uint16_t color, uint
         case Icon::Pencil: pencil(c, cx, cy, u, color, bg); break;
         case Icon::Trash: trash(c, cx, cy, u, color, bg); break;
         case Icon::Download: download(c, cx, cy, u, color); break;
+        case Icon::Upload: upload(c, cx, cy, u, color); break;
         case Icon::Refresh: refresh(c, cx, cy, u, color); break;
         case Icon::Check: check(c, cx, cy, u, color); break;
         case Icon::Plus:
