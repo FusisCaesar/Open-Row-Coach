@@ -28,7 +28,7 @@ constexpr const char* NVS_NS = "cloud";
 constexpr const char* DEFAULT_URL = "https://openrowcoach.com";
 constexpr const char* BOUNDARY = "----M5TabRowingUpload7f3a";
 constexpr int MAX_UPLOADED = 64;
-constexpr size_t CHUNK_SIZE = 32768;  // 32 KB chunks stay well under ESP-Hosted's 64 KB TLS write stall
+constexpr size_t CHUNK_SIZE = 8192;  // 8 KB chunks fit inside a single 16 KB TLS record on ESP-Hosted
 
 enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload };
 
@@ -378,8 +378,7 @@ void doUpload(int number) {
     Serial.printf("[cloud] uploading S%04d (%d files, %llu bytes) in %u KB chunks to %s\n", number, count,
                   (unsigned long long)totalFileBytes, (unsigned)(CHUNK_SIZE / 1024), baseUrl);
 
-    uint8_t* buf = (uint8_t*)heap_caps_malloc(CHUNK_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) buf = (uint8_t*)malloc(CHUNK_SIZE);
+    uint8_t* buf = (uint8_t*)malloc(CHUNK_SIZE);
     if (!buf) {
         setStatus("Out of memory", true);
         return;
