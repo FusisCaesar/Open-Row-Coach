@@ -563,7 +563,7 @@ void doUpload(int number) {
     http.end();
     Serial.printf("[cloud] finish -> HTTP %d body: %s\n", httpCode, respBody.c_str());
 
-    if (httpCode == 200) {
+    if (httpCode == 200 || httpCode == 202) {
         markUploaded(number);
         float dt = (millis() - tStart) / 1000.0f;
         Serial.printf("[cloud] S%04d done in %.1f s (%.0f KB/s raw, %llu -> %llu wire bytes)\n", number, dt,
