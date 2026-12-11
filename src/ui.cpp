@@ -3564,6 +3564,7 @@ void finishRace() {
     metrics::note("race_distance_m", buf);
     int session = v.session;
     metrics::stop();
+    v = metrics::view();
     race.live = false;
     race.elapsed = v.elapsed;
     race.distance = v.distance;
