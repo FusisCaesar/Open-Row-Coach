@@ -24,6 +24,9 @@ void forget();
 bool hasSaved();
 bool pairing();
 
+// Pause BLE scanning/reconnecting while Wi-Fi transfers use the shared ESP32-C6 radio.
+void setPaused(bool paused);
+
 Snapshot get();
 const char* stateName(State s);
 

@@ -2050,6 +2050,75 @@ class Handler(BaseHTTPRequestHandler):
         session = _load_and_keep(imu)
         self._json(200, {"id": session.id, "name": session.name, "strokes": len(session.strokes)})
 
+    def _upload_chunk(self, url):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length < 0 or length > (1 << 20):
+            self._drain(max(0, length))
+            self._json(400, {"error": "chunk must be under 1 MB"})
+            return
+        if _accounts is not None and self.user is None:
+            self._drain(length)
+            self._json(401, {"error": "sign in to load your own sessions", "auth": True})
+            return
+        q = parse_qs(url.query)
+        name = (q.get("name") or [""])[0]
+        offset = int((q.get("offset") or ["0"])[0] or "0")
+        if not name or offset < 0 or offset + length > MAX_UPLOAD:
+            self._drain(length)
+            self._json(400, {"error": "invalid chunk name or offset"})
+            return
+        free = storage_free()
+        if free is not None and free < length + STORAGE_MIN_FREE:
+            self._drain(length)
+            self._json(507, {"error": "the server's storage is full: remove a session you no longer need, then try again"})
+            return
+        owner = self.user["id"] if _accounts is not None else None
+        target = _upload_target(name, owner)
+        part = target + ".chunk"
+        data = self.rfile.read(length) if length > 0 else b""
+        if len(data) != length:
+            self._json(400, {"error": "the chunk stopped before the end"})
+            return
+        mode = "wb" if offset == 0 else "r+b"
+        if offset > 0 and not os.path.isfile(part):
+            self._json(400, {"error": "missing earlier chunk"})
+            return
+        with open(part, mode) as f:
+            if offset > 0:
+                f.seek(offset)
+            f.write(data)
+            if offset == 0:
+                f.truncate(length)
+        self._json(200, {"ok": True, "size": offset + length})
+
+    def _upload_finish(self, body):
+        if _accounts is not None and self.user is None:
+            self._json(401, {"error": "sign in to load your own sessions", "auth": True})
+            return
+        owner = self.user["id"] if _accounts is not None else None
+        names = body.get("files") or []
+        if not isinstance(names, list) or not names:
+            self._json(400, {"error": "no files listed"})
+            return
+        saved = []
+        for name in names:
+            target = _upload_target(str(name), owner)
+            part = target + ".chunk"
+            if not os.path.isfile(part):
+                self._json(400, {"error": "missing uploaded file: %s" % name})
+                return
+            os.replace(part, target)
+            saved.append(target)
+        if not any(path.endswith("_imu.csv") for path in saved):
+            self._json(400, {"error": "upload the _imu.csv, with the _seconds.csv, _laps.csv, _strokes.csv and _info.csv beside it when you have them"})
+            return
+        imu = next(path for path in saved if path.endswith("_imu.csv"))
+        if _accounts is not None:
+            sid = os.path.basename(imu)[: -len("_imu.csv")]
+            _accounts.claim(sid, owner, _pretty(sid))
+        session = _load_and_keep(imu)
+        self._json(200, {"id": session.id, "name": session.name, "strokes": len(session.strokes)})
+
     def _auth_post(self, path, body):
         """The sign-in calls. True when `path` was one of them."""
         if not path.startswith("/api/auth/"):
@@ -2161,8 +2230,14 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/upload":
                 self._upload()
                 return
+            if url.path == "/api/upload/chunk":
+                self._upload_chunk(url)
+                return
             n = int(self.headers.get("Content-Length", "0") or "0")
             body = json.loads(self.rfile.read(n) or b"{}")
+            if url.path == "/api/upload/finish":
+                self._upload_finish(body)
+                return
             if self._auth_post(url.path, body):
                 return
             if self._club_post(url.path, body):
