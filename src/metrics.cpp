@@ -112,6 +112,19 @@ float avgOf(const float* a) {
     return n ? sum / n : 0;
 }
 
+// Session average split: updated once per stroke (and once per second while not rowing, plus on stop)
+// so it does not jump between GPS fixes or swing with the drive/recovery cycle.
+void updateAvgSplit(int64_t nowUs, bool matchGpsFix) {
+    double dist = gpsNow.distance - startDistance;
+    if (dist <= 10 || v.strokes <= 0) {
+        v.avgSplit = 0;
+        return;
+    }
+    int64_t tUs = (matchGpsFix && gpsNow.fix && gpsNow.lastFixUs > startUs) ? gpsNow.lastFixUs : nowUs;
+    float elapsed = (float)((tUs - startUs) * 1e-6);
+    v.avgSplit = elapsed > 0 ? elapsed * 500.0f / (float)dist : 0;
+}
+
 void onStroke(const StrokeEvent& ev) {
     // The IMU task queues the cycle ahead of the stroke, so this matches it.
     static anatomy::Cycle cycle;
@@ -174,7 +187,9 @@ void onStroke(const StrokeEvent& ev) {
         rateCount++;
         lapRateSum += ev.rateSpm;
         lapRateCount++;
+        v.avgRate = (float)(rateSum / rateCount);
     }
+    updateAvgSplit(board::nowUs(), true);
     char line[240];
     float elapsed = (float)((catchUs - startUs) * 1e-6);
     snprintf(line, sizeof(line),
@@ -368,11 +383,10 @@ void update() {
     if (v.state == State::Running) {
         v.elapsed = (float)((now - startUs) * 1e-6);
         v.distance = (float)(gpsNow.distance - startDistance);
-        v.avgSplit = v.distance > 10 && v.strokes > 0 ? v.elapsed * 500.0f / v.distance : 0;
-        v.avgRate = rateCount ? (float)(rateSum / rateCount) : 0;
         int sec = (int)v.elapsed;
         if (sec != lastLoggedSecond) {
             lastLoggedSecond = sec;
+            if (!rowing) updateAvgSplit(now, false);
             addHrSecond();
             logSecond(sec);
         }
@@ -411,6 +425,7 @@ void stop() {
     if (v.state != State::Running) return;
     int64_t now = board::nowUs();
     update();
+    updateAvgSplit(now, false);
     if (v.lapNumber > 1 || v.elapsed > 1) closeLap(now);
     v.state = State::Stopped;
     logger::endSession();
