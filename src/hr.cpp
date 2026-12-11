@@ -26,6 +26,8 @@ std::atomic<int> rrMs{0};
 std::atomic<uint32_t> lastMs{0};
 std::atomic<bool> saved{false};
 std::atomic<bool> pairingNow{false};
+std::atomic<bool> blePaused{false};
+std::atomic<bool> bleIdle{true};
 
 portMUX_TYPE nameMux = portMUX_INITIALIZER_UNLOCKED;
 char savedName[24] = "";
@@ -391,6 +393,13 @@ void task(void*) {
     uint32_t nextTry = 0, retryMs = RETRY_MIN_MS;
     int fails = 0, silentChecks = 0;
     for (;;) {
+        if (blePaused.load()) {
+            remoteScanStop();
+            bleIdle = true;
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        bleIdle = false;
         Cmd c = cmd.exchange(Cmd::None);
         if (c != Cmd::None) {
             dropLink();
@@ -544,6 +553,16 @@ void forget() {
 bool hasSaved() { return saved; }
 
 bool pairing() { return pairingNow; }
+
+void setPaused(bool paused) {
+    blePaused = paused;
+#if !SIM_MODE
+    if (paused) {
+        uint32_t t0 = millis();
+        while (!bleIdle.load() && millis() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(50));
+    }
+#endif
+}
 
 Snapshot get() {
     Snapshot s;

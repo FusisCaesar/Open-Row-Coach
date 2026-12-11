@@ -6,6 +6,8 @@
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <SD_MMC.h>
+#include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -13,6 +15,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "hr.h"
 #include "logger.h"
 #include "net.h"
 #include "recordings.h"
@@ -25,7 +28,7 @@ constexpr const char* NVS_NS = "cloud";
 constexpr const char* DEFAULT_URL = "https://openrowcoach.com";
 constexpr const char* BOUNDARY = "----M5TabRowingUpload7f3a";
 constexpr int MAX_UPLOADED = 64;
-constexpr size_t CHUNK_SIZE = 2048;
+constexpr size_t CHUNK_SIZE = 32768;  // 32 KB chunks stay well under ESP-Hosted's 64 KB TLS write stall
 
 enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload };
 
@@ -321,16 +324,19 @@ void doUpload(int number) {
         setStatus("Stop recording before uploading", true);
         return;
     }
-    char tok[128], url[96];
+    char tok[128], baseUrl[96];
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(tok, savedToken, sizeof(tok));
-    strlcpy(url, savedUrl, sizeof(url));
+    strlcpy(baseUrl, savedUrl, sizeof(baseUrl));
     xSemaphoreGive(mtx);
 
     if (!tok[0]) {
         setStatus("Sign in under Settings -> ACCOUNT", true);
         return;
     }
+    size_t bl = strlen(baseUrl);
+    while (bl > 0 && baseUrl[bl - 1] == '/') baseUrl[--bl] = '\0';
+
     if (!ensureWifi()) return;
 
     char paths[8][96];
@@ -341,10 +347,9 @@ void doUpload(int number) {
     }
 
     size_t sizes[8];
+    const char* bases[8];
     bool hasImu = false;
     uint64_t totalFileBytes = 0;
-    uint64_t contentLen = 0;
-    char partHdr[8][220];
 
     for (int i = 0; i < count; i++) {
         File f = SD_MMC.open(paths[i], FILE_READ);
@@ -356,107 +361,93 @@ void doUpload(int number) {
         f.close();
 
         const char* base = strrchr(paths[i], '/');
-        base = base ? base + 1 : paths[i];
-        size_t bl = strlen(base);
-        if (bl >= 8 && strcasecmp(base + bl - 8, "_imu.csv") == 0) hasImu = true;
-
-        snprintf(partHdr[i], sizeof(partHdr[i]),
-                 "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
-                 "Content-Type: text/csv\r\n\r\n",
-                 BOUNDARY, base);
-        contentLen += strlen(partHdr[i]) + sizes[i] + 2;  // + "\r\n"
+        bases[i] = base ? base + 1 : paths[i];
+        size_t nlen = strlen(bases[i]);
+        if (nlen >= 8 && strcasecmp(bases[i] + nlen - 8, "_imu.csv") == 0) hasImu = true;
         totalFileBytes += sizes[i];
     }
     if (!hasImu) {
         setStatus("Session has no _imu.csv to upload", true);
         return;
     }
-    char trailer[64];
-    snprintf(trailer, sizeof(trailer), "--%s--\r\n", BOUNDARY);
-    contentLen += strlen(trailer);
 
-    bool https = true;
-    char host[80], basePath[64];
-    uint16_t port = 443;
-    if (!parseUrl(url, https, host, sizeof(host), port, basePath, sizeof(basePath))) {
-        setStatus("Invalid server URL", true);
-        return;
-    }
-
+    WiFi.setSleep(false);
     char msg[64];
     snprintf(msg, sizeof(msg), "Uploading S%04d...", number);
     setStatus(msg);
+    Serial.printf("[cloud] uploading S%04d (%d files, %llu bytes) in %u KB chunks to %s\n", number, count,
+                  (unsigned long long)totalFileBytes, (unsigned)(CHUNK_SIZE / 1024), baseUrl);
 
-    Serial.printf("[cloud] uploading S%04d (%d files, %llu file bytes, %llu content-length) to %s:%u%s\n", number,
-                  count, (unsigned long long)totalFileBytes, (unsigned long long)contentLen, host, port, basePath);
-
-    NetworkClientSecure secClient;
-    NetworkClient plainClient;
-    Client* cl = nullptr;
-    if (https) {
-        secClient.setInsecure();
-        secClient.setTimeout(30);
-        if (!secClient.connect(host, port)) {
-            setStatus("Could not connect to server", true);
-            return;
-        }
-        cl = &secClient;
-    } else {
-        plainClient.setTimeout(30);
-        if (!plainClient.connect(host, port)) {
-            setStatus("Could not connect to server", true);
-            return;
-        }
-        cl = &plainClient;
-    }
-
-    char reqHdr[512];
-    int reqLen = snprintf(reqHdr, sizeof(reqHdr),
-                          "POST %s/api/upload HTTP/1.1\r\n"
-                          "Host: %s\r\n"
-                          "Authorization: Bearer %s\r\n"
-                          "Content-Type: multipart/form-data; boundary=%s\r\n"
-                          "Content-Length: %llu\r\n"
-                          "Connection: close\r\n\r\n",
-                          basePath, host, tok, BOUNDARY, (unsigned long long)contentLen);
-    if (!writeAll(*cl, (const uint8_t*)reqHdr, reqLen)) {
-        cl->stop();
-        setStatus("Upload failed (headers)", true);
-        return;
-    }
-
-    uint8_t* buf = (uint8_t*)malloc(CHUNK_SIZE);
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(CHUNK_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) buf = (uint8_t*)malloc(CHUNK_SIZE);
     if (!buf) {
-        cl->stop();
         setStatus("Out of memory", true);
         return;
     }
 
+    bool https = strncasecmp(baseUrl, "https://", 8) == 0;
+    NetworkClientSecure secClient;
+    NetworkClient plainClient;
+    if (https) secClient.setInsecure();
+
+    HTTPClient http;
+    http.setReuse(true);
+    http.setConnectTimeout(15000);
+    http.setTimeout(30000);
+
+    char authHdr[160];
+    snprintf(authHdr, sizeof(authHdr), "Bearer %s", tok);
+
     uint64_t sentFiles = 0;
     int lastPct = -1;
     bool ok = true;
+    int lastCode = 0;
+    String lastResp;
+
     for (int i = 0; i < count && ok; i++) {
-        if (!writeAll(*cl, (const uint8_t*)partHdr[i], strlen(partHdr[i]))) {
-            ok = false;
-            break;
-        }
         File f = SD_MMC.open(paths[i], FILE_READ);
         if (!f) {
+            setStatus("Could not open session file", true);
             ok = false;
             break;
         }
-        size_t rem = sizes[i];
-        while (rem > 0 && ok) {
-            size_t n = f.read(buf, std::min(rem, CHUNK_SIZE));
-            if (n == 0) {
+        size_t offset = 0;
+        do {
+            size_t n = sizes[i] > offset ? f.read(buf, std::min(sizes[i] - offset, CHUNK_SIZE)) : 0;
+            if (sizes[i] > 0 && n == 0) {
                 ok = false;
                 break;
             }
-            if (!writeAll(*cl, buf, n)) {
+            char chunkUrl[220];
+            snprintf(chunkUrl, sizeof(chunkUrl), "%s/api/upload/chunk?name=%s&offset=%u", baseUrl, bases[i],
+                     (unsigned)offset);
+
+            bool chunkOk = false;
+            for (int attempt = 0; attempt < 3 && !chunkOk; attempt++) {
+                if (attempt > 0) {
+                    Serial.printf("[cloud] retry %d for %s @ %u\n", attempt, bases[i], (unsigned)offset);
+                    http.end();
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                }
+                bool began = https ? http.begin(secClient, chunkUrl) : http.begin(plainClient, chunkUrl);
+                if (!began) continue;
+                http.addHeader("Authorization", authHdr);
+                http.addHeader("Content-Type", "application/octet-stream");
+                lastCode = http.POST(buf, n);
+                lastResp = lastCode > 0 ? http.getString() : "";
+                if (lastCode == 200) {
+                    chunkOk = true;
+                } else {
+                    Serial.printf("[cloud] chunk %s @ %u -> HTTP %d (%s)\n", bases[i], (unsigned)offset, lastCode,
+                                  lastResp.c_str());
+                    if (lastCode == 401 || lastCode == 507 || lastCode == 400) break;
+                }
+            }
+            if (!chunkOk) {
                 ok = false;
                 break;
             }
-            rem -= n;
+            offset += n;
             sentFiles += n;
             int pct = totalFileBytes > 0 ? (int)((sentFiles * 100ULL) / totalFileBytes) : 100;
             if (pct != lastPct) {
@@ -466,41 +457,50 @@ void doUpload(int number) {
                 bump();
                 xSemaphoreGive(mtx);
             }
-        }
+        } while (offset < sizes[i]);
         f.close();
-        if (ok && !writeAll(*cl, (const uint8_t*)"\r\n", 2)) ok = false;
     }
     free(buf);
 
-    if (ok) ok = writeAll(*cl, (const uint8_t*)trailer, strlen(trailer));
     if (!ok) {
-        cl->stop();
-        setStatus("Upload interrupted", true);
+        http.end();
+        if (lastCode == 401) {
+            setStatus("Session expired - sign in again", true);
+        } else {
+            char err[80];
+            if (jsonGetString(lastResp, "error", err, sizeof(err))) setStatus(err, true);
+            else {
+                snprintf(err, sizeof(err), "Upload failed (HTTP %d)", lastCode);
+                setStatus(err, true);
+            }
+        }
         return;
     }
 
-    // Read HTTP response status line and body (large sessions may take >30s to parse on the server).
-    Serial.printf("[cloud] sent %llu bytes, waiting for server response...\n", (unsigned long long)contentLen);
-    uint32_t t0 = millis();
-    while (!cl->available() && cl->connected() && millis() - t0 < 120000) vTaskDelay(pdMS_TO_TICKS(50));
-
-    String statusLine = cl->readStringUntil('\n');
-    int httpCode = 0;
-    int sp = statusLine.indexOf(' ');
-    if (sp > 0) httpCode = statusLine.substring(sp + 1).toInt();
-
-    while (cl->connected() || cl->available()) {
-        String line = cl->readStringUntil('\n');
-        if (line == "\r" || line.length() == 0) break;
+    // Finalize the session on the server.
+    String body = "{\"files\":[";
+    for (int i = 0; i < count; i++) {
+        if (i > 0) body += ",";
+        body += "\"";
+        body += bases[i];
+        body += "\"";
     }
+    body += "]}";
+
+    char finishUrl[160];
+    snprintf(finishUrl, sizeof(finishUrl), "%s/api/upload/finish", baseUrl);
+    http.setTimeout(120000);
+    bool began = https ? http.begin(secClient, finishUrl) : http.begin(plainClient, finishUrl);
+    int httpCode = -1;
     String respBody;
-    t0 = millis();
-    while ((cl->connected() || cl->available()) && millis() - t0 < 5000 && respBody.length() < 512) {
-        while (cl->available() && respBody.length() < 512) respBody += (char)cl->read();
-        if (!cl->available()) vTaskDelay(pdMS_TO_TICKS(10));
+    if (began) {
+        http.addHeader("Authorization", authHdr);
+        http.addHeader("Content-Type", "application/json");
+        httpCode = http.POST((uint8_t*)body.c_str(), body.length());
+        if (httpCode > 0) respBody = http.getString();
     }
-    cl->stop();
-    Serial.printf("[cloud] HTTP %d (%s) body: %s\n", httpCode, statusLine.c_str(), respBody.c_str());
+    http.end();
+    Serial.printf("[cloud] finish -> HTTP %d body: %s\n", httpCode, respBody.c_str());
 
     if (httpCode == 200) {
         markUploaded(number);
@@ -537,6 +537,7 @@ void workerTask(void*) {
         bump();
         xSemaphoreGive(mtx);
 
+        hr::setPaused(true);
         switch (k) {
             case JobKind::RequestCode: doRequestCode(em); break;
             case JobKind::VerifyCode: doVerifyCode(em, cd); break;
@@ -544,6 +545,7 @@ void workerTask(void*) {
             case JobKind::Upload: doUpload(num); break;
             default: break;
         }
+        hr::setPaused(false);
 
         xSemaphoreTake(mtx, portMAX_DELAY);
         isBusy = false;
