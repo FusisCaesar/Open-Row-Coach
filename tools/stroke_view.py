@@ -23,6 +23,7 @@ import pickle
 import re
 import secrets
 import shutil
+import zlib
 import sys
 import threading
 import time
@@ -2079,6 +2080,12 @@ class Handler(BaseHTTPRequestHandler):
         if len(data) != length:
             self._json(400, {"error": "the chunk stopped before the end"})
             return
+        if self.headers.get("Content-Encoding", "").lower() == "deflate":
+            try:
+                data = zlib.decompress(data)
+            except zlib.error:
+                self._json(400, {"error": "corrupt compressed chunk"})
+                return
         mode = "wb" if offset == 0 else "r+b"
         if offset > 0 and not os.path.isfile(part):
             self._json(400, {"error": "missing earlier chunk"})
@@ -2088,8 +2095,8 @@ class Handler(BaseHTTPRequestHandler):
                 f.seek(offset)
             f.write(data)
             if offset == 0:
-                f.truncate(length)
-        self._json(200, {"ok": True, "size": offset + length})
+                f.truncate(len(data))
+        self._json(200, {"ok": True, "size": offset + len(data)})
 
     def _upload_finish(self, body):
         if _accounts is not None and self.user is None:
