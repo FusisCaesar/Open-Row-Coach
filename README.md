@@ -439,8 +439,10 @@ warns that nothing is being written.
 
 ### Oar sensors (experimental)
 
-One M5Stack StickS3 on the oar of each rower shows how the crew moves, seat by
-seat. Each stick works out its own oar angle and strokes from its IMU and
+Fit one M5Stack StickS3 per measured oar. In sculling, fit port, starboard or
+both at each seat. The Tab5 accepts **eight sticks in total** across eight seats:
+a fully paired quad, a sweep eight, or a mix of single and paired scullers.
+Each stick works out its own oar angle and strokes from its IMU and
 broadcasts them as Bluetooth advertisements. Nothing connects, so the sticks
 never slow each other down and a stick can drop out and come back. The Tab5
 listens with the scan it already runs for the heart rate sensor and the Shelly
@@ -449,25 +451,26 @@ button. This is a first version: expect to tune it on the water.
 **What you see on the Crew screen** (between Stroke and Plot, only with at least
 one stick paired):
 
-- *Oar fan* on the left: one line per seat, at the angle of its oar. The boat
-  runs top (bow) to bottom (stern); an oar square to the boat points right and
-  swings down when the angle is towards the stern.
+- *Oar fan* on the left: one line per online oar, coloured by seat. The boat
+  runs top (bow) to bottom (stern). Port is on the left, starboard on the
+  right. Single / sweep sticks retain the original right-hand display.
 - *Table*, stroke seat on top: catch and finish **offset in ms against the stroke
   seat** (bar to the right = later than the stroke seat, left = earlier; green
   within 25 ms, orange within 50 ms, red beyond), arc in degrees, and drive and
   recovery time in seconds. All numbers are the average of the last five strokes.
+  P and S show the two sensors' status and warn of a low battery or lost signal.
 - *Header*: how far apart the crew is, latest minus earliest seat, for the catch
   and the finish.
 - *Hint row*: the seat that is furthest off, or that the crew is together.
 - **SEATS** opens the seat list.
 
 **LINE UP ARCS** is on by default. After three full strokes the Tab5 aligns the
-live arcs on Crew and the large OARS tile, using each seat's last five good
+live arcs on Crew and the large OARS tile, using each stick's last five good
 strokes. Turn it off to see the angles straight from the sticks. Alignment
 changes neither the recorded angles nor the arc lengths or timing.
 
-Under **SEATS**, tap **AUTO** to start learning that seat again. For a manual
-zero, tap **ZERO** for that seat, put the oar perpendicular to the boat and
+Under **SEATS**, open the seat and tap **AUTO** beside the oar to start learning
+its centre again. For a manual zero, tap **ZERO**, put the oar perpendicular to the boat and
 tap the red **CONFIRM** within four seconds. The Tab5 takes the angle at the
 second tap. Nothing is sent to the stick. A new stick
 zero, a sudden half-turn correction or a restart clears the manual display
@@ -475,8 +478,12 @@ zero. Both controls turn alignment on and work on the Tab5 only; the sticks
 broadcast but do not receive commands.
 
 The reference is the highest numbered seat that is online and has strokes, the
-stroke seat in a crew boat (seat 1 is the bow). If that stick drops out, the
-next seat becomes the reference.
+stroke seat in a crew boat (seat 1 is the bow). A paired seat counts once.
+The Tab5 matches catches less than 600 ms apart on the same clock and averages
+the two catches, finishes and stroke metrics. If a partner hasn't reported
+after 900 ms, the available oar counts alone and **1 oar** marks that stroke.
+A late partner cannot add a second crew stroke. The seat remains eligible as
+the reference as long as at least one stick is online and reporting strokes.
 
 **What "catch" and "finish" mean here.** They are the turning points of the oar
 at the two ends of its arc, not the blade entering and leaving the water. Every
@@ -519,21 +526,25 @@ stick take the oar's swing out of its accelerometer, which keeps its sense of
 a large version of its id. The stick works out which way is the bow: the catch
 always has the larger angle.
 
-**Pairing.** Settings → SENSORS → **Oar sensors** → **OPEN**, then **PAIR** on
-the seat (1 is the bow) and press the front button of the stick. The seat is
-bound to that stick for good (the Tab5 remembers it); **FORGET** frees it.
-Pair the sticks one at a time so you know which is which; the 4-character id
-(hexadecimal, so it can contain letters, e.g. `4BE3`) on the stick is the one in
-the seat list. The row shows `online` seats against
-paired seats and the signal level.
+**Pairing.** Settings → SENSORS → **Oar sensors** → **OPEN**, then open a seat.
 
-**Log.** While a session records, every stroke of every seat adds a row to
+1. Keep **SINGLE / SWEEP** for the original setup or select **SCULLING**.
+   Existing assignments stay single until you choose which side the stick is on.
+   No StickS3 update or re-pairing is needed.
+2. Tap **PAIR** beside the intended oar, press that stick's front button and
+   check its four-character ID (e.g. `4BE3`). Repeat for the other oar if fitted.
+3. **FORGET** frees just that stick. To move one, forget it before pairing it
+   elsewhere. To return to sweep, leave at most one stick on the seat.
+   Assignments survive a restart.
+
+**Log.** While a session records, every stroke of every stick adds a row to
 `S####_oars.csv`:
 
 | Column | Meaning |
 | --- | --- |
 | `t_s` | session clock when the row was written |
 | `seat`, `stick` | seat number (1 = bow) and the stick's id |
+| `side`, `paired` | `single`, `port` or `starboard`; `1` if both sensors were configured for this seat, even when one was offline, otherwise `0` |
 | `catch_t_s`, `finish_t_s` | when this stick's catch and finish were, on the same clock as the other files |
 | `catch_offset_ms`, `finish_offset_ms` | against the reference seat, positive = later (empty when no reference stroke matched) |
 | `catch_deg`, `finish_deg`, `arc_deg` | oar angle at the catch and finish, and the difference |
@@ -547,7 +558,8 @@ The blade columns are empty for sticks with older firmware, and when the stick c
 not enough strokes yet to know which end is the blade).
 
 Every packet of every stick, about 20 a second, also adds a row to `S####_oarlive.csv`: `t_s` on the session
-clock, `seat`, and the oar's `angle_deg`, `feather_deg` (0 square, about 90 flat) and `tilt_deg` at that moment.
+clock, `seat`, the oar's `angle_deg`, `feather_deg` (0 square, about 90 flat) and `tilt_deg` at that moment,
+then `stick`, `side` and `paired` as above.
 That is the whole swing of the oar, not only its turning points.
 
 **Battery.** The StickS3 has a 250 mAh cell. To make it last, the stick runs its CPU at 80 MHz and its screen
@@ -593,9 +605,9 @@ python -m platformio run -e sticks3 -t upload
 There is no StickS3 board file yet, so the project builds as an ESP32-S3 dev
 board with the M5Unified library, and the stick runs `NimBLE-Arduino`.
 
-**Trying it without sticks.** The `tab5_sim` build creates four simulated seats
-with slightly different timing and arc, so the Crew screen and the log can be
-seen on the bench. `tools/oar_sim.py` is a Python copy of the stick's tracker
+**Trying it without sticks.** The `tab5_sim` build creates a paired quad.
+Starboard catches about 40 ms after port, and seat 1 loses its starboard signal
+for the last 12 seconds of each minute. `tools/oar_sim.py` is a Python copy of the stick's tracker
 with a rowing simulation (`--selftest` checks catch and finish timing, bow and
 stroke side, seat offsets, and the blade: feather angle, when it feathers and
 squares, and the shaft's tilt; every case also rows once without a zero by hand

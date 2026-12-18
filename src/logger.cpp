@@ -38,8 +38,8 @@ const char* const HEADER[] = {
     "key,value\n",
     "t_s,seat,stick,catch_t_s,finish_t_s,catch_offset_ms,finish_offset_ms,catch_deg,finish_deg,arc_deg,drive_s,"
     "recovery_s,rssi,battery_pct,feather_deg,feather_ms,square_ms,drive_tilt_deg,recovery_tilt_deg,"
-    "stick_zeroed,stick_auto_zero\n",
-    "t_s,seat,angle_deg,feather_deg,tilt_deg\n",
+    "stick_zeroed,stick_auto_zero,side,paired\n",
+    "t_s,seat,angle_deg,feather_deg,tilt_deg,stick,side,paired\n",
     "t_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,surge_g,threshold_g,catch,gps_mps,surge_lin_g,vert_g,finish,sway_lin_g,roll_deg,yaw_deg\n",
 };
 static_assert(sizeof(SUFFIX) / sizeof(SUFFIX[0]) == (int)Stream::Count, "one suffix per stream");

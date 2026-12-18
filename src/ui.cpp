@@ -99,6 +99,7 @@ M5Canvas effP(&M5.Display);     // efficiency score and technique panel
 M5Canvas crewC(&M5.Display);    // crew screen: oar fan and seat table, above the hint row
 
 bool crewAvailable();
+void cancelOarPairing();
 
 Screen screen = Screen::Main;
 Screen gpsBack = Screen::Main;
@@ -1417,6 +1418,10 @@ bool isPowerRow(int row) { return row == S_RESTART || row == S_POWEROFF; }
 Action powerAction(int row) { return row == S_RESTART ? Action::Restart : Action::PowerOff; }
 bool powerArmed(int row) { return pending.armed(powerAction(row), millis()); }
 
+const char* oarSideName(oars::Side side) {
+    return side == oars::Side::Port ? "PORT" : side == oars::Side::Starboard ? "STARBOARD" : "SINGLE";
+}
+
 // On/off rows whose button shows the state itself (lit when on).
 int switchState(int row) {
     const Settings& s = settings::get();
@@ -1470,8 +1475,9 @@ void settingText(int row, char* label, size_t ln, char* value, size_t vn) {
         case S_OARS: {
             snprintf(label, ln, "Oar sensors (StickS3, experimental)");
             oars::View ov = oars::view();
-            if (ov.pairingSeat >= 0) snprintf(value, vn, "SEAT %d...", ov.pairingSeat + 1);
-            else if (ov.paired > 0) snprintf(value, vn, "%d/%d ONLINE", ov.online, ov.paired);
+            if (ov.pairingSeat >= 0)
+                snprintf(value, vn, "%d %s...", ov.pairingSeat + 1, oarSideName(ov.pairingSide));
+            else if (ov.sensors > 0) snprintf(value, vn, "%d/%d ONLINE", ov.sensorsOnline, ov.sensors);
             else snprintf(value, vn, "NONE");
             break;
         }
@@ -2902,6 +2908,7 @@ void cancelPlaceSegment();
 void setScreen(Screen next) {
     if (next == screen) return;
     pending = {};
+    if (screen == Screen::OarSeats) cancelOarPairing();
     raceStart.offer(-1);
     if (segPlacing && next != Screen::Map) cancelPlaceSegment();
     if (screen == Screen::Maps) {
@@ -3910,13 +3917,25 @@ void drawRaceModal() {
 
 constexpr int CREW_HEAD = 48, CREW_COLS = 26, CREW_ROW = 52;
 constexpr int LINE_UP_X = 190, LINE_UP_W = 310;
-constexpr int CREW_TABLE_X = 380;
+constexpr int CREW_TABLE_X = 328;
 constexpr int CREW_BAR_W = 240, CREW_BAR_H = 14;
 constexpr float CREW_BAR_MS = 80.0f;  // a full half bar
 constexpr int SEATS_HEAD = 80, SEATS_ROW = 60, SEATS_BTN_W = 170;
 constexpr int ZERO_X = 730, AUTO_X = 896, ZERO_W = 150;
+constexpr int MODE_Y = 96, SIDE_Y = 192, SIDE_H = 128, OAR_BTN_H = 68;
+constexpr int PAIR_X = W - 24 - SEATS_BTN_W;
+// Keep CANCEL clear of FORGET if a stick pairs while a finger is on the screen.
+constexpr int CANCEL_X = 530;
 const uint16_t SEAT_COLOR[oars::MAX_SEATS] = {0xF9A6, 0xFD20, 0xCE60, 0x2E66, 0x0555, 0x3B7F, 0x9B1F, 0xE81C};
 Screen oarBack = Screen::Settings;
+int oarDetail = -1;  // -1 shows the list; otherwise the seat being configured
+int oarPairSeat = -1;
+oars::Side oarPairSide = oars::Side::Single;
+
+void cancelOarPairing() {
+    oars::cancelPairing();
+    oarPairSeat = -1;
+}
 
 bool crewAvailable() {
 #if SIM_MODE
@@ -3928,13 +3947,42 @@ bool crewAvailable() {
 
 void openOarSeats() {
     if (screen == Screen::OarSeats) return;
+    oarDetail = -1;
     oarBack = screen;
     setScreen(Screen::OarSeats);
 }
 
 void closeOarSeats() {
-    oars::cancelPairing();
+    if (oarDetail >= 0) {
+        cancelOarPairing();
+        oarDetail = -1;
+        pending = {};
+        forceRedraw = true;
+        return;
+    }
     setScreen(oarBack == Screen::OarSeats ? Screen::Settings : oarBack);
+}
+
+oars::Side oarSide(const oars::SeatView& seat, int row) {
+    if (!seat.sculling) return oars::Side::Single;
+    return row == 0 ? oars::Side::Port : oars::Side::Starboard;
+}
+
+const oars::SensorView& oarSensor(const oars::SeatView& seat, oars::Side side) {
+    if (side == oars::Side::Port) return seat.port;
+    if (side == oars::Side::Starboard) return seat.starboard;
+    return seat;
+}
+
+bool lowOarBattery(const oars::SensorView& s) {
+    return s.online && s.battery >= 0 && s.battery <= 25;
+}
+
+uint16_t oarStatusColor(const oars::SensorView& s) {
+    if (!s.paired) return th->label;
+    if (!s.online) return th->warn;
+    if (lowOarBattery(s)) return s.battery <= 10 ? th->warn : th->caution;
+    return th->ok;
 }
 
 uint16_t spreadColor(float ms) { return ms <= 25 ? th->ok : ms <= 50 ? th->caution : th->warn; }
@@ -4115,11 +4163,87 @@ void drawSeatDot(M5Canvas& c, int x, int y, int r, int seat, bool online, bool r
         c.fillCircle(x + r - 1, y - r + 1, 4, battery <= 10 ? th->warn : th->caution);
 }
 
+// Look down the boat from above: bow up, positive angle towards the stern on BOTH
+// sides. Only reflect the horizontal component of a port oar, never its angle.
+void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height, bool compact) {
+    bool split = false, sweep = false;
+    for (const auto& seat : v.seat) {
+        if (!seat.paired) continue;
+        if (seat.sculling) split = true;
+        else sweep = true;
+    }
+    const int px = compact ? (split ? 62 : 18) : (split ? 162 : 50);
+    const int py = top + height / 2;
+    const int radius = compact ? (split ? 46 : height / 2 - 2) : (split ? 146 : 270);
+    const float rad = 3.14159265f / 180.0f;
+    const int axis = min(radius, height / 2);
+    c.drawFastVLine(px, py - axis, 2 * axis, th->dim);
+    c.setFont(&fonts::FreeSans9pt7b);
+    c.setTextColor(th->label);
+    if (!compact) {
+        c.setTextDatum(top_left);
+        c.drawString(i18n::tr(i18n::CrewBow), px + 8, top);
+        c.setTextDatum(bottom_left);
+        c.drawString(i18n::tr(i18n::CrewStern), px + 8, top + height);
+    }
+    if (split) {
+        c.setTextDatum(top_left);
+        c.drawString(compact ? "P" : "PORT", 16, top + (compact ? 0 : 24));
+        c.setTextDatum(top_right);
+        c.drawString(compact ? "S" : sweep ? "S + SWEEP" : "STARBOARD", px + radius, top + (compact ? 0 : 24));
+        if (!compact) {
+            c.setTextDatum(bottom_left);
+            c.drawString("1 oar = last stroke from one side", 20, top + height - 24);
+        }
+    }
+    for (int dir = split ? -1 : 1; dir <= 1; dir += 2) {
+        int lastX = 0, lastY = 0;
+        for (int a = -70; a <= 70; a += 5) {
+            int ex = px + dir * (int)(radius * cosf(a * rad)), ey = py + (int)(radius * sinf(a * rad));
+            if (!compact && a % 30 == 0) c.drawLine(px, py, ex, ey, th->dim);
+            if (a > -70) c.drawLine(lastX, lastY, ex, ey, th->dim);
+            lastX = ex;
+            lastY = ey;
+        }
+    }
+
+    // Space the ends by paired seat, not by online sensor. A dropout must not
+    // move the other oars. Draw the longest first so it cannot cover a number.
+    int row = 0;
+    for (int i = oars::MAX_SEATS - 1; i >= 0; --i) {
+        const auto& seat = v.seat[i];
+        if (!seat.paired) continue;
+        int len = compact ? radius * (50 + i * 6) / 100 : 90 + i * 24;
+        if (split) len = radius - 4 - row * (compact ? 20 : 92) / max(1, v.paired - 1);
+        ++row;
+        for (int k = 0; k < (seat.sculling ? 2 : 1); ++k) {
+            auto side = oarSide(seat, k);
+            const auto& s = oarSensor(seat, side);
+            if (!s.paired || !s.online) continue;
+            float r = fmaxf(-70.0f, fminf(70.0f, s.fanDeg)) * rad;
+            int ex = px + (side == oars::Side::Port ? -1 : 1) * (int)(len * cosf(r));
+            int ey = py + (int)(len * sinf(r));
+            c.drawWideLine(px, py, ex, ey, (compact ? 2 : 3) + (i == v.ref ? 2 : 0), SEAT_COLOR[i]);
+            if (compact && split && v.paired > 2) {
+                c.fillCircle(ex, ey, 4, SEAT_COLOR[i]);
+                continue;
+            }
+            c.fillCircle(ex, ey, compact ? 8 : 12, SEAT_COLOR[i]);
+            char n[4];
+            snprintf(n, sizeof(n), "%d", i + 1);
+            c.setFont(&fonts::FreeSansBold9pt7b);
+            c.setTextDatum(middle_center);
+            c.setTextColor(TFT_BLACK);
+            c.drawString(n, ex, ey);
+        }
+    }
+    c.fillCircle(px, py, compact ? 5 : 7, th->fg);
+}
+
 // Oars: on the left the oars as seen from above (live angle), on the right a row per seat with how late its
 // catch and finish are compared with the stroke seat, plus the arc. Small: two lines of dots, one for the catch and one
 // for the finish, each dot a seat at its offset.
-void drawOarsTile(M5Canvas& c, bool big) {
-    oars::View v = oars::view();
+void drawOarsTile(M5Canvas& c, bool big, const oars::View& v) {
     const int w = c.width(), h = c.height();
     c.fillSprite(th->bg);
     c.drawRoundRect(4, 4, w - 8, h - 8, 14, th->dim);
@@ -4137,9 +4261,9 @@ void drawOarsTile(M5Canvas& c, bool big) {
     }
 
     char t[48];
-    snprintf(t, sizeof(t), "%d/%d", v.online, v.paired);
+    snprintf(t, sizeof(t), "%d/%d sensors", v.sensorsOnline, v.sensors);
     c.setTextDatum(top_right);
-    c.setTextColor(v.online == v.paired ? th->ok : th->warn);
+    c.setTextColor(v.sensorsOnline == v.sensors ? th->ok : th->warn);
     c.drawString(t, w - 18, headY);
     int rightEdge = w - 18 - c.textWidth(t) - 22;
     if (big && v.hasSpread) {
@@ -4193,7 +4317,7 @@ void drawOarsTile(M5Canvas& c, bool big) {
     }
 
     // Column titles.
-    const int dotX = 150, catchX = 178, finishX = 392, barW = 112, arcX = w - 18;
+    const int dotX = 143, catchX = 178, finishX = 392, barW = 112, arcX = w - 18;
     const int titleY = 42;
     c.setFont(&fonts::FreeSans9pt7b);
     c.setTextColor(th->label);
@@ -4206,35 +4330,7 @@ void drawOarsTile(M5Canvas& c, bool big) {
     const int rowsTop = 64, rowsBottom = h - 10;
     const int avail = rowsBottom - rowsTop;
 
-    // Oar fan.
-    {
-        const int px = 18, py = rowsTop + avail / 2, maxLen = avail / 2 - 2;
-        const float rad = 3.14159265f / 180.0f;
-        c.drawFastVLine(px, py - maxLen, 2 * maxLen, th->dim);
-        int lastX = px + (int)(maxLen * cosf(-70 * rad)), lastY = py + (int)(maxLen * sinf(-70 * rad));
-        for (int a = -65; a <= 70; a += 5) {
-            int ex = px + (int)(maxLen * cosf(a * rad)), ey = py + (int)(maxLen * sinf(a * rad));
-            c.drawLine(lastX, lastY, ex, ey, th->dim);
-            lastX = ex;
-            lastY = ey;
-        }
-        for (int i = 0; i < oars::MAX_SEATS; i++) {
-            const oars::SeatView& s = v.seat[i];
-            if (!s.paired || !s.online) continue;
-            float r = fmaxf(-70.0f, fminf(70.0f, s.fanDeg)) * rad;
-            int len = maxLen * (50 + i * 6) / 100;
-            int ex = px + (int)(len * cosf(r)), ey = py + (int)(len * sinf(r));
-            c.drawWideLine(px, py, ex, ey, i == v.ref ? 4 : 2, SEAT_COLOR[i]);
-            c.fillCircle(ex, ey, 8, SEAT_COLOR[i]);
-            char n[4];
-            snprintf(n, sizeof(n), "%d", i + 1);
-            c.setFont(&fonts::FreeSansBold9pt7b);
-            c.setTextDatum(middle_center);
-            c.setTextColor(TFT_BLACK);
-            c.drawString(n, ex, ey);
-        }
-        c.fillCircle(px, py, 5, th->fg);
-    }
+    drawOarFan(c, v, rowsTop, avail, true);
 
     // One row per paired seat, the stroke seat (highest number) on top.
     int rowH = min(40, avail / max(1, v.paired));
@@ -4247,7 +4343,14 @@ void drawOarsTile(M5Canvas& c, bool big) {
         row++;
         int mid = ry + rowH / 2;
         bool on = s.online, ref = i == v.ref;
-        drawSeatDot(c, dotX, mid, min(14, rowH / 2 - 3), i, on, ref, s.battery);
+        drawSeatDot(c, dotX, mid, min(14, rowH / 2 - 3), i, on, ref, s.sculling ? -1 : s.battery);
+        if (s.sculling) {
+            c.setFont(&fonts::FreeSansBold9pt7b);
+            c.setTextColor(oarStatusColor(s.port));
+            c.drawString("P", dotX - 24, mid);
+            c.setTextColor(oarStatusColor(s.starboard));
+            c.drawString("S", dotX + 24, mid);
+        }
         if (!on) {
             c.setFont(&fonts::FreeSans9pt7b);
             c.setTextColor(th->dim);
@@ -4287,46 +4390,13 @@ void drawOarsTile(M5Canvas& c, bool big) {
     }
 }
 
-// Redraws a picture tile when what it shows changed.
-void drawGraphSlot(int slot, int x, int y, bool big, TileMetric m, const metrics::View& v) {
-    char key[64];
-    if (m == TileMetric::StrokeGraph) {
-        snprintf(key, sizeof(key), "G%d|%u|%d", big, (unsigned)anatomy::version(), (int)lroundf(v.rate));
-    } else {
-        oars::View o = oars::view();
-        uint32_t h = 2166136261u;
-        auto mix = [&](int32_t k) { h = (h ^ (uint32_t)k) * 16777619u; };
-        mix(o.ref);
-        mix(o.hasSpread);
-        mix((int32_t)lroundf(o.catchSpreadMs));
-        mix((int32_t)lroundf(o.finishSpreadMs));
-        for (int i = 0; i < oars::MAX_SEATS; i++) {
-            const oars::SeatView& s = o.seat[i];
-            mix(s.paired * 4 + s.online * 2 + s.avgHasOffset);
-            if (!s.paired) continue;
-            if (big) mix((int32_t)lroundf(s.fanDeg));
-            mix(s.avgN);
-            mix((int32_t)lroundf(s.avgCatchOffsetMs));
-            mix((int32_t)lroundf(s.avgFinishOffsetMs));
-            mix((int32_t)lroundf(s.avgArcDeg));
-            mix(s.battery / 5);
-        }
-        snprintf(key, sizeof(key), "O%d|%u|%d", big, (unsigned)h, (int)th->bg);
-    }
-    if (!changed(tileCache[slot], key)) return;
-    M5Canvas& c = big ? bigC : smallC;
-    if (m == TileMetric::StrokeGraph) drawStrokeTile(c, big, v.rate);
-    else drawOarsTile(c, big);
-    fb::push(c, x, y);
-}
-
-void drawCrew() {
-    oars::View v = oars::view();
-
-    // Redraw only when a shown number changed.
+// The fan can move or lose a side without changing the logical seat at all.
+uint32_t oarDisplayKey(const oars::View& v, bool fan) {
     uint32_t h = 2166136261u;
     auto mix = [&](int32_t x) { h = (h ^ (uint32_t)x) * 16777619u; };
     mix(v.ref);
+    mix(v.sensorsOnline);
+    mix(v.sensors);
     mix(v.lineUp);
     mix(v.hasSpread);
     mix((int32_t)lroundf(v.catchSpreadMs));
@@ -4335,16 +4405,47 @@ void drawCrew() {
         const oars::SeatView& s = v.seat[i];
         mix(s.paired * 4 + s.online * 2 + s.avgHasOffset);
         if (!s.paired) continue;
-        mix((int32_t)lroundf(s.fanDeg));
+        mix(s.sculling);
+        mix(s.fallback);
+        if (fan) {
+            for (int k = 0; k < (s.sculling ? 2 : 1); ++k) {
+                const auto& sensor = oarSensor(s, oarSide(s, k));
+                mix(sensor.id);
+                mix(sensor.paired * 2 + sensor.online);
+                mix(sensor.battery);
+                if (sensor.online) mix((int32_t)lroundf(sensor.fanDeg));
+            }
+        }
         mix(s.avgN);
         mix((int32_t)lroundf(s.avgCatchOffsetMs));
         mix((int32_t)lroundf(s.avgFinishOffsetMs));
         mix((int32_t)lroundf(s.avgArcDeg));
         mix((int32_t)lroundf(s.avgDriveS * 10));
         mix((int32_t)lroundf(s.avgRecoveryS * 10));
-        mix(s.id);
-        mix(s.battery);
     }
+    return h;
+}
+
+// Redraws a picture tile when what it shows changed.
+void drawGraphSlot(int slot, int x, int y, bool big, TileMetric m, const metrics::View& v) {
+    char key[64];
+    M5Canvas& c = big ? bigC : smallC;
+    if (m == TileMetric::StrokeGraph) {
+        snprintf(key, sizeof(key), "G%d|%u|%d", big, (unsigned)anatomy::version(), (int)lroundf(v.rate));
+        if (!changed(tileCache[slot], key)) return;
+        drawStrokeTile(c, big, v.rate);
+    } else {
+        oars::View o = oars::view();
+        snprintf(key, sizeof(key), "O%d|%u|%d", big, (unsigned)oarDisplayKey(o, big), (int)th->bg);
+        if (!changed(tileCache[slot], key)) return;
+        drawOarsTile(c, big, o);
+    }
+    fb::push(c, x, y);
+}
+
+void drawCrew() {
+    oars::View v = oars::view();
+    uint32_t h = oarDisplayKey(v, true);
     static uint32_t shown = 0;
     static bool shownOnce = false;
     bool redraw = forceRedraw || !shownOnce || h != shown;
@@ -4352,9 +4453,9 @@ void drawCrew() {
     shownOnce = true;
 
     // The hint row: the seat that is furthest off at the catch, else at the finish, else "together".
-    char left[96] = "", right[16] = "";
+    char left[96] = "", right[40] = "";
     uint16_t hintColor = th->fg;
-    snprintf(right, sizeof(right), "%d/%d", v.online, v.paired);
+    snprintf(right, sizeof(right), "%d/%d seats   %d/%d sensors", v.online, v.paired, v.sensorsOnline, v.sensors);
     if (v.online == 0) {
         snprintf(left, sizeof(left), "%s", i18n::tr(i18n::CrewHintWaiting));
         hintColor = th->label;
@@ -4435,49 +4536,7 @@ void drawCrew() {
 
     const int rowsTop = CREW_HEAD + CREW_COLS;
 
-    // Oar fan on the left. The boat runs top to bottom; an oar square to the boat points right and
-    // swings to the stern (down) when the angle is positive. One line per seat, each a different length.
-    {
-        const int px = 50, py = rowsTop + (c.height() - rowsTop) / 2;
-        const int maxLen = 270;
-        const float rad = 3.14159265f / 180.0f;
-        c.drawFastVLine(px, py - maxLen, 2 * maxLen, th->dim);
-        c.setFont(&fonts::FreeSans9pt7b);
-        c.setTextColor(th->label);
-        c.setTextDatum(top_left);
-        c.drawString(i18n::tr(i18n::CrewBow), px + 8, py - maxLen);
-        c.setTextDatum(bottom_left);
-        c.drawString(i18n::tr(i18n::CrewStern), px + 8, py + maxLen);
-        for (int a = -60; a <= 60; a += 30) {
-            float r = a * rad;
-            c.drawLine(px, py, px + (int)(maxLen * cosf(r)), py + (int)(maxLen * sinf(r)), th->dim);
-        }
-        int lastX = px + maxLen, lastY = py - (int)(maxLen * sinf(70 * rad));
-        for (int a = -70; a <= 70; a += 5) {
-            float r = a * rad;
-            int ex = px + (int)(maxLen * cosf(r)), ey = py + (int)(maxLen * sinf(r));
-            if (a > -70) c.drawLine(lastX, lastY, ex, ey, th->dim);
-            lastX = ex;
-            lastY = ey;
-        }
-        for (int i = 0; i < oars::MAX_SEATS; i++) {
-            const oars::SeatView& s = v.seat[i];
-            if (!s.paired || !s.online) continue;
-            float r = fmaxf(-70.0f, fminf(70.0f, s.fanDeg)) * rad;
-            int len = 90 + i * 24;
-            int ex = px + (int)(len * cosf(r)), ey = py + (int)(len * sinf(r));
-            uint16_t col = SEAT_COLOR[i];
-            c.drawWideLine(px, py, ex, ey, i == v.ref ? 5 : 3, col);
-            c.fillCircle(ex, ey, 12, col);
-            char n[4];
-            snprintf(n, sizeof(n), "%d", i + 1);
-            c.setFont(&fonts::FreeSansBold9pt7b);
-            c.setTextDatum(middle_center);
-            c.setTextColor(TFT_BLACK);
-            c.drawString(n, ex, ey);
-        }
-        c.fillCircle(px, py, 7, th->fg);
-    }
+    drawOarFan(c, v, rowsTop, c.height() - rowsTop, false);
 
     // Table: the highest seat (stroke) on top.
     int row = 0;
@@ -4492,24 +4551,34 @@ void drawCrew() {
         uint16_t fg = on ? th->fg : th->dim;
         c.drawFastHLine(CREW_TABLE_X, ry + CREW_ROW - 1, W - CREW_TABLE_X, th->dim);
 
-        c.fillCircle(CREW_TABLE_X + 22, mid, 17, on ? SEAT_COLOR[i] : th->dim);
-        if (i == v.ref) c.drawCircle(CREW_TABLE_X + 22, mid, 21, th->fg);
-        char n[4];
-        snprintf(n, sizeof(n), "%d", i + 1);
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextDatum(middle_center);
-        c.setTextColor(TFT_BLACK);
-        c.drawString(n, CREW_TABLE_X + 22, mid);
+        drawSeatDot(c, CREW_TABLE_X + 22, mid, 17, i, on, i == v.ref, -1);
         c.setFont(&fonts::FreeSans9pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        bool lowBat = s.battery >= 0 && s.battery <= 25;
-        c.drawString(i == v.ref ? i18n::tr(i18n::CrewRef) : s.idText, CREW_TABLE_X + 52, lowBat ? mid - 9 : mid);
-        if (lowBat) {  // the stick's own screen is off to save its battery, so the low level is shown here
-            char bat[8];
-            snprintf(bat, sizeof(bat), "%d%%", s.battery);
-            c.setTextColor(s.battery <= 10 ? th->warn : th->caution);
-            c.drawString(bat, CREW_TABLE_X + 52, mid + 11);
+        if (s.sculling) {
+            if (i == v.ref) c.drawString(i18n::tr(i18n::CrewRef), 448, mid - 10);
+            if (s.fallback) {
+                c.setTextColor(th->caution);
+                c.drawString("1 oar", 448, mid + 11);
+            }
+            for (int k = 0; k < 2; ++k) {
+                const auto& sensor = k == 0 ? s.port : s.starboard;
+                char status[16];
+                if (lowOarBattery(sensor)) snprintf(status, sizeof(status), "%c %d%%", k ? 'S' : 'P', sensor.battery);
+                else snprintf(status, sizeof(status), "%c %s", k ? 'S' : 'P',
+                              !sensor.paired ? "--" : sensor.online ? "OK" : "OFF");
+                c.setTextColor(oarStatusColor(sensor));
+                c.drawString(status, CREW_TABLE_X + 52, mid + (k ? 11 : -10));
+            }
+        } else {
+            bool lowBat = lowOarBattery(s);
+            c.drawString(i == v.ref ? i18n::tr(i18n::CrewRef) : s.idText, CREW_TABLE_X + 52, lowBat ? mid - 9 : mid);
+            if (lowBat) {
+                char bat[8];
+                snprintf(bat, sizeof(bat), "%d%%", s.battery);
+                c.setTextColor(oarStatusColor(s));
+                c.drawString(bat, CREW_TABLE_X + 52, mid + 11);
+            }
         }
 
         if (!on) {
@@ -4554,31 +4623,173 @@ void drawCrew() {
     drawRow(0, BTN_Y - ROW_H, left, right, hintColor, true);
 }
 
-uint32_t zeroTarget(int seat, uint16_t stick) {
-    return ((uint32_t)seat << 16) | stick;
+uint32_t zeroTarget(int seat, oars::Side side, uint16_t stick) {
+    return ((uint32_t)seat << 18) | ((uint32_t)side << 16) | stick;
+}
+
+struct OarButton {
+    int x, y, w;
+
+    bool hit(int tx, int ty) const {
+        return tx >= x && tx < x + w && ty >= y && ty < y + OAR_BTN_H;
+    }
+
+    void draw(M5Canvas& c, const char* text, bool active = false, bool armed = false) const {
+        c.fillSmoothRoundRect(x, y, w, OAR_BTN_H, 12, armed ? th->warn : active ? th->accent : th->btn);
+        c.setTextColor(armed ? TFT_WHITE : active ? th->bg : th->btnText);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_center);
+        c.drawString(text, x + w / 2, y + OAR_BTN_H / 2);
+    }
+};
+
+constexpr OarButton SWEEP_BTN{24, MODE_Y, 268}, SCULL_BTN{312, MODE_Y, 240};
+constexpr OarButton PORT_BTN{312, MODE_Y, 440}, STARBOARD_BTN{772, MODE_Y, 484};
+
+void oarStatus(char* text, size_t n, const oars::SensorView& s, bool signal) {
+    if (!s.paired) snprintf(text, n, "Not paired");
+    else if (!s.online) snprintf(text, n, "%s  OFFLINE", s.idText);
+    else {
+        char battery[12] = "--";
+        if (s.battery >= 0) snprintf(battery, sizeof(battery), "%d%%", s.battery);
+        if (signal) snprintf(text, n, "%s   %d dBm   %s", s.idText, s.rssi, battery);
+        else snprintf(text, n, "%s  %s", s.idText, battery);
+    }
+}
+
+void drawSeatList(M5Canvas& c, const oars::View& v) {
+    for (int i = 0; i < oars::MAX_SEATS; i++) {
+        const oars::SeatView& s = v.seat[i];
+        int ry = SEATS_HEAD + i * SEATS_ROW, mid = ry + SEATS_ROW / 2;
+        c.drawFastHLine(0, ry + SEATS_ROW - 1, W, th->dim);
+        drawSeatDot(c, 46, mid, 18, i, s.paired, false, -1);
+        char name[32];
+        snprintf(name, sizeof(name), "Seat %d%s", i + 1, i == 0 ? " (bow)" : "");
+        c.setTextDatum(middle_left);
+        c.setTextColor(s.paired ? th->fg : th->label);
+        c.drawString(name, 82, mid);
+        c.drawString(s.sculling ? "SCULLING" : "SINGLE / SWEEP", 264, mid);
+        for (int k = 0; k < (s.sculling ? 2 : 1); ++k) {
+            auto side = oarSide(s, k);
+            const auto& sensor = oarSensor(s, side);
+            char info[48];
+            oarStatus(info, sizeof(info), sensor, !s.sculling);
+            int x = 498 + k * 326;
+            if (s.sculling) {
+                c.setTextColor(th->label);
+                c.drawString(k == 0 ? "P" : "S", x, mid);
+                x += 30;
+            }
+            c.setTextColor(oarStatusColor(sensor));
+            c.drawString(info, x, mid);
+        }
+        c.fillSmoothRoundRect(1144, ry + 6, 112, SEATS_ROW - 12, 12, th->btn);
+        c.setTextDatum(middle_center);
+        c.setTextColor(th->btnText);
+        c.drawString("OPEN", 1200, mid);
+    }
+}
+
+void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
+    const auto& seat = v.seat[oarDetail];
+    char info[96];
+    bool pairing = v.pairingSeat >= 0;
+    if (pairing) {
+        snprintf(info, sizeof(info), "%s: press the button on an unpaired stick. Already paired sticks are ignored.",
+                 oarSideName(v.pairingSide));
+        c.setTextColor(th->accent);
+        c.setTextDatum(middle_left);
+        c.drawString(info, 24, MODE_Y + OAR_BTN_H / 2);
+    } else {
+        SWEEP_BTN.draw(c, "SINGLE / SWEEP", !seat.sculling);
+        if (!seat.sculling && seat.paired) {
+            snprintf(info, sizeof(info), "SCULLING: %s ON PORT", seat.idText);
+            PORT_BTN.draw(c, info);
+            snprintf(info, sizeof(info), "SCULLING: %s ON STARBOARD", seat.idText);
+            STARBOARD_BTN.draw(c, info);
+        } else {
+            SCULL_BTN.draw(c, "SCULLING", seat.sculling);
+            if (seat.port.paired && seat.starboard.paired) {
+                c.setTextColor(th->label);
+                c.setTextDatum(middle_left);
+                c.drawString("Forget one side before switching to sweep.", 580, MODE_Y + OAR_BTN_H / 2);
+            }
+        }
+    }
+
+    for (int k = 0; k < (seat.sculling ? 2 : 1); ++k) {
+        auto side = oarSide(seat, k);
+        const auto& s = oarSensor(seat, side);
+        int top = SIDE_Y + k * SIDE_H, mid = top + SIDE_H / 2, by = mid - OAR_BTN_H / 2;
+        bool wait = v.pairingSeat == oarDetail && v.pairingSide == side;
+        c.drawFastHLine(24, top, W - 48, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->fg);
+        c.drawString(oarSideName(side), 24, mid);
+        oarStatus(info, sizeof(info), s, true);
+        c.setTextColor(wait ? th->accent : oarStatusColor(s));
+        c.drawString(wait ? "Waiting for button..." : info, 220, s.online ? mid - 17 : mid);
+        if (s.online) {
+            snprintf(info, sizeof(info), "Stick: %s   Tab5: %s",
+                     s.autoZero ? "auto" : s.zeroed ? "manual" : "not zeroed",
+                     !v.lineUp ? "raw" : s.localZero ? "manual" : s.aligned ? "aligned" : "learning");
+            c.setFont(&fonts::FreeSans9pt7b);
+            c.setTextColor(th->label);
+            c.drawString(info, 220, mid + 18);
+            if (!pairing) {
+                bool armed = k == armedRow;
+                OarButton{ZERO_X, by, ZERO_W}.draw(c, armed ? "CONFIRM" : "ZERO", v.lineUp && s.localZero, armed);
+                OarButton{AUTO_X, by, ZERO_W}.draw(c, "AUTO", v.lineUp && !s.localZero);
+            }
+        }
+        if (wait) OarButton{CANCEL_X, by, SEATS_BTN_W}.draw(c, "CANCEL", true);
+        else if (!pairing) OarButton{PAIR_X, by, SEATS_BTN_W}.draw(c, s.paired ? "FORGET" : "PAIR");
+    }
+    c.drawFastHLine(24, SIDE_Y + 2 * SIDE_H, W - 48, th->dim);
+    c.setFont(&fonts::FreeSansBold12pt7b);
+    c.setTextColor(th->label);
+    c.setTextDatum(middle_left);
+    c.drawString("Tap PAIR, then press the button on the stick for that oar.", 24, 482);
+    c.setFont(&fonts::FreeSans9pt7b);
+    c.drawString(i18n::tr(i18n::CrewZeroHelp), 24, 526);
 }
 
 void drawSeats() {
     oars::View v = oars::view();
-    int armedSeat = -1;
-    if (pending.action == Action::Zero) {
-        for (int i = 0; i < oars::MAX_SEATS; ++i) {
-            const auto& s = v.seat[i];
-            if (s.online && v.pairingSeat != i && pending.armed(Action::Zero, millis(), zeroTarget(i, s.id)))
-                armedSeat = i;
+    int armedRow = -1;
+    uint32_t h = 2166136261u;
+    auto mix = [&](int32_t x) { h = (h ^ (uint32_t)x) * 16777619u; };
+    mix(oarDetail);
+    mix(v.pairingSeat);
+    mix((int)v.pairingSide);
+    mix(v.lineUp);
+    mix(v.online);
+    mix(v.paired);
+    mix(v.sensorsOnline);
+    mix(v.sensors);
+    for (int i = 0; i < oars::MAX_SEATS; ++i) {
+        if (oarDetail >= 0 && oarDetail != i) continue;
+        const auto& seat = v.seat[i];
+        mix(seat.sculling);
+        for (int k = 0; k < (seat.sculling ? 2 : 1); ++k) {
+            auto side = oarSide(seat, k);
+            const auto& s = oarSensor(seat, side);
+            mix(s.id);
+            mix(s.paired * 2 + s.online);
+            mix(s.battery);
+            if (oarDetail >= 0 || !seat.sculling) mix(s.rssi / 4);
+            if (oarDetail < 0) continue;
+            mix(s.zeroed * 8 + s.autoZero * 4 + s.localZero * 2 + s.aligned);
+            if (s.online && v.pairingSeat < 0 && pending.armed(Action::Zero, millis(), zeroTarget(i, side, s.id)))
+                armedRow = k;
         }
-        if (armedSeat < 0) pending = {};
     }
-    char key[256];
-    int pos = snprintf(key, sizeof(key), "%d|%d|%d|", v.pairingSeat, v.lineUp, armedSeat);
-    for (int i = 0; i < oars::MAX_SEATS && pos < (int)sizeof(key) - 40; i++) {
-        const oars::SeatView& s = v.seat[i];
-        pos += snprintf(key + pos, sizeof(key) - pos, "%d%d%s,%d,%d,%d%d%d%d;", s.paired, s.online, s.idText,
-                        s.rssi / 4, s.battery / 10, s.zeroed, s.autoZero, s.localZero, s.aligned);
-    }
-    static char shown[256];
-    if (!forceRedraw && strcmp(shown, key) == 0) return;
-    strlcpy(shown, key, sizeof(shown));
+    if (pending.action == Action::Zero && armedRow < 0) pending = {};
+    mix(armedRow);
+    static uint32_t shown = 0;
+    if (!forceRedraw && shown == h) return;
+    shown = h;
 
     M5Canvas& c = wifiC;
     c.fillSprite(th->bg);
@@ -4586,101 +4797,81 @@ void drawSeats() {
     c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextDatum(middle_left);
     c.setTextColor(th->fg);
-    c.drawString("OAR SENSORS", 24, SEATS_HEAD / 2);
+    char title[80] = "OAR SENSORS";
+    if (oarDetail >= 0) snprintf(title, sizeof(title), "SEAT %d%s", oarDetail + 1, oarDetail ? "" : " (BOW)");
+    c.drawString(title, 24, SEATS_HEAD / 2);
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextDatum(middle_right);
     c.setTextColor(th->label);
-    c.drawString(v.pairingSeat >= 0 ? "Press the button on the stick" : "PAIR, then press the button on the stick",
-                 W - 24, 22);
-    c.setFont(&fonts::FreeSans9pt7b);
-    c.drawString(i18n::tr(i18n::CrewZeroHelp), W - 24, 55);
+    snprintf(title, sizeof(title), "Online: %d/%d seats   %d/%d sensors     Limit: %d sensors",
+             v.online, v.paired, v.sensorsOnline, v.sensors, oars::MAX_SENSORS);
+    c.drawString(title, W - 24, SEATS_HEAD / 2);
     c.drawFastHLine(0, SEATS_HEAD - 1, W, th->dim);
-
-    for (int i = 0; i < oars::MAX_SEATS; i++) {
-        const oars::SeatView& s = v.seat[i];
-        int ry = SEATS_HEAD + i * SEATS_ROW, mid = ry + SEATS_ROW / 2;
-        if (ry + SEATS_ROW > c.height()) break;
-        c.drawFastHLine(0, ry + SEATS_ROW - 1, W, th->dim);
-        c.fillCircle(46, mid, 18, s.paired ? SEAT_COLOR[i] : th->dim);
-        char n[4];
-        snprintf(n, sizeof(n), "%d", i + 1);
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextDatum(middle_center);
-        c.setTextColor(TFT_BLACK);
-        c.drawString(n, 46, mid);
-
-        char name[24];
-        snprintf(name, sizeof(name), "Seat %d%s", i + 1, i == 0 ? " (bow)" : "");
-        c.setFont(&fonts::FreeSansBold18pt7b);
-        c.setTextDatum(middle_left);
-        c.setTextColor(s.paired ? th->fg : th->label);
-        c.drawString(name, 90, mid);
-
-        char info[64] = "";
-        uint16_t infoColor = th->label;
-        if (v.pairingSeat == i) {
-            snprintf(info, sizeof(info), "WAITING FOR BUTTON...");
-            infoColor = th->accent;
-        } else if (s.paired && s.online) {
-            snprintf(info, sizeof(info), "%s  %d dBm  %d%%", s.idText, s.rssi, s.battery < 0 ? 0 : s.battery);
-            infoColor = th->ok;
-        } else if (s.paired) {
-            snprintf(info, sizeof(info), "%s  OFFLINE", s.idText);
-            infoColor = th->caution;
-        } else {
-            snprintf(info, sizeof(info), "NOT PAIRED");
-        }
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextColor(infoColor);
-        c.setTextDatum(middle_left);
-        bool wait = v.pairingSeat == i;
-        bool controls = s.online && !wait;
-        c.drawString(info, 330, controls ? mid - 12 : mid);
-        if (controls) {
-            snprintf(info, sizeof(info), "Stick: %s   Tab5: %s",
-                     s.autoZero ? "auto" : s.zeroed ? "manual" : "not zeroed",
-                     !v.lineUp ? "raw" : s.localZero ? "manual" : s.aligned ? "aligned" : "learning");
-            c.setFont(&fonts::FreeSans9pt7b);
-            c.setTextColor(th->label);
-            c.drawString(info, 330, mid + 13);
-            c.setFont(&fonts::FreeSansBold12pt7b);
-            c.setTextDatum(middle_center);
-            for (int x : {ZERO_X, AUTO_X}) {
-                bool armed = x == ZERO_X && i == armedSeat;
-                bool active = v.lineUp && (x == ZERO_X ? s.localZero : !s.localZero);
-                c.fillSmoothRoundRect(x, ry + 8, ZERO_W, SEATS_ROW - 16, 12,
-                                      armed ? th->warn : active ? th->accent : th->btn);
-                c.setTextColor(armed ? TFT_WHITE : active ? th->bg : th->btnText);
-                c.drawString(armed ? "CONFIRM" : x == ZERO_X ? "ZERO" : "AUTO", x + ZERO_W / 2, mid);
-            }
-        }
-        int bx = W - 20 - SEATS_BTN_W;
-        c.fillSmoothRoundRect(bx, ry + 8, SEATS_BTN_W, SEATS_ROW - 16, 12, wait ? th->accent : th->btn);
-        c.setTextDatum(middle_center);
-        c.setTextColor(wait ? th->bg : th->btnText);
-        c.drawString(wait ? "CANCEL" : s.paired ? "FORGET" : "PAIR", bx + SEATS_BTN_W / 2, mid);
-    }
+    if (oarDetail < 0) drawSeatList(c, v);
+    else drawSeatDetail(c, v, armedRow);
     fb::push(c, 0, BAR_H);
 }
 
 void onSeatsTap(int x, int y, const TapConfirm& previous) {
     int cy = y - BAR_H;
     if (cy < SEATS_HEAD) return;
-    int i = (cy - SEATS_HEAD) / SEATS_ROW;
-    if (i < 0 || i >= oars::MAX_SEATS) return;
-    oars::View v = oars::view();
-    bool manual = x >= ZERO_X && x < ZERO_X + ZERO_W;
-    if (manual || (x >= AUTO_X && x < AUTO_X + ZERO_W)) {
-        if (!v.seat[i].online || v.pairingSeat == i) return;
-        if (manual && !pending.confirm(previous, Action::Zero, millis(), zeroTarget(i, v.seat[i].id))) return;
-        bool ok = oars::calibrateFan(i, manual);
-        showHint(i18n::tr(!ok ? i18n::CrewStale : manual ? i18n::CrewZeroSet : i18n::CrewRelearn));
+    if (oarDetail < 0) {
+        int row = (cy - SEATS_HEAD) / SEATS_ROW;
+        if (row < oars::MAX_SEATS) oarDetail = row;
         return;
     }
-    if (x < W - 20 - SEATS_BTN_W) return;
-    if (v.pairingSeat == i) oars::cancelPairing();
-    else if (v.seat[i].paired) oars::forget(i);
-    else oars::startPairing(i);
+    oars::View v = oars::view();
+    const int i = oarDetail;
+    const auto& seat = v.seat[i];
+    if (cy < SIDE_Y) {
+        if (v.pairingSeat >= 0) return;
+        oars::Side mode;
+        if (seat.sculling && SWEEP_BTN.hit(x, cy)) mode = oars::Side::Single;
+        else if (!seat.sculling && (seat.paired ? PORT_BTN : SCULL_BTN).hit(x, cy)) mode = oars::Side::Port;
+        else if (!seat.sculling && seat.paired && STARBOARD_BTN.hit(x, cy)) mode = oars::Side::Starboard;
+        else return;
+        if (seat.port.paired && seat.starboard.paired) showHint("Forget one side before switching to sweep");
+        else if (!oars::setMode(i, mode)) showHint("Could not save seat mode");
+        else showHint(mode == oars::Side::Single ? "Single / sweep" : "Sculling");
+        return;
+    }
+    int k = (cy - SIDE_Y) / SIDE_H;
+    if (k >= (seat.sculling ? 2 : 1)) return;
+    auto side = oarSide(seat, k);
+    const auto& s = oarSensor(seat, side);
+    int by = SIDE_Y + k * SIDE_H + (SIDE_H - OAR_BTN_H) / 2;
+    if (v.pairingSeat >= 0) {
+        if (v.pairingSeat == i && v.pairingSide == side && OarButton{CANCEL_X, by, SEATS_BTN_W}.hit(x, cy)) {
+            cancelOarPairing();
+            showHint("Pairing cancelled");
+        }
+        return;
+    }
+    char msg[48];
+    if (OarButton{PAIR_X, by, SEATS_BTN_W}.hit(x, cy)) {
+        if (s.paired) {
+            oars::forget(i, side);
+            bool failed = oarSensor(oars::view().seat[i], side).paired;
+            snprintf(msg, sizeof(msg), "Seat %d %s: %s %s", i + 1, oarSideName(side),
+                     failed ? "could not forget" : "forgot", s.idText);
+            showHint(msg);
+        } else if (oars::startPairing(i, side)) {
+            oarPairSeat = i;
+            oarPairSide = side;
+        } else {
+            showHint(v.sensors >= oars::MAX_SENSORS ? "Sensor limit reached. Forget a stick first."
+                                                    : "Cannot pair this oar");
+        }
+        return;
+    }
+    bool manual = OarButton{ZERO_X, by, ZERO_W}.hit(x, cy);
+    if (!manual && !OarButton{AUTO_X, by, ZERO_W}.hit(x, cy)) return;
+    if (!s.online) return;
+    if (manual && !pending.confirm(previous, Action::Zero, millis(), zeroTarget(i, side, s.id))) return;
+    bool ok = oars::calibrateFan(i, manual, side);
+    snprintf(msg, sizeof(msg), "%d %s: %s", i + 1, oarSideName(side),
+             i18n::tr(!ok ? i18n::CrewStale : manual ? i18n::CrewZeroSet : i18n::CrewRelearn));
+    showHint(msg);
 }
 
 // BACK from the race result and the screens that are not part of the cycle. False when none is open.
@@ -4735,7 +4926,6 @@ void goToScreen(Screen target) {
     if (race.open) dismissRace();
     for (int i = 0; i < 6 && screen == Screen::Targets; i++) closeTargets();
     for (int i = 0; i < 6 && screen == Screen::Segments; i++) closeSegments();
-    if (screen == Screen::OarSeats) closeOarSeats();
     setScreen(target);
 }
 
@@ -5532,18 +5722,16 @@ void loop() {
     }
     wasRemotePairing = remotePairing;
 
-    static int oarPairingSeat = -1;
-    int oarNow = oars::pairingSeat();
-    if (oarPairingSeat >= 0 && oarNow < 0) {
+    // Remember the actual target even for a pairing that completes between UI frames.
+    if (oarPairSeat >= 0 && oars::pairingSeat() < 0) {
         oars::View ov = oars::view();
+        const auto& sensor = oarSensor(ov.seat[oarPairSeat], oarPairSide);
         char text[48];
-        if (ov.seat[oarPairingSeat].paired)
-            snprintf(text, sizeof(text), "Seat %d: stick %s", oarPairingSeat + 1, ov.seat[oarPairingSeat].idText);
-        else
-            snprintf(text, sizeof(text), "No stick button heard");
+        snprintf(text, sizeof(text), "Seat %d %s: %s", oarPairSeat + 1, oarSideName(oarPairSide),
+                 sensor.paired ? sensor.idText : "no new stick heard");
         showHint(text);
+        oarPairSeat = -1;
     }
-    oarPairingSeat = oarNow;
 
     remote::Event re;
     while (remote::popEvent(re)) handleRemote(re);

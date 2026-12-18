@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Oar sensors (experimental): one M5Stack StickS3 on the oar of each rower, firmware in stick/.
+// Oar sensors: one M5Stack StickS3 per measured oar, firmware in stick/.
 //
 // The sticks never connect. Each broadcasts its oar angle and, for every stroke, when its catch and
 // finish were (oar_protocol.h). The Tab5 listens with the scan that already runs in the hr task, which
@@ -17,9 +17,11 @@
 namespace oars {
 
 constexpr int MAX_SEATS = 8;
+constexpr int MAX_SENSORS = 8;
+enum class Side { Single, Port, Starboard };
 constexpr uint32_t ONLINE_MS = 1500;  // a stick not heard for this long is offline
 
-struct SeatView {
+struct SensorView {
     bool paired = false;
     bool online = false;
     uint16_t id = 0;
@@ -34,7 +36,11 @@ struct SeatView {
     bool aligned = false, localZero = false;
     float packetsPerS = 0;
     int strokes = 0;  // strokes received since the app started
+};
 
+struct SeatView : SensorView {
+    bool sculling = false, fallback = false;
+    SensorView port, starboard;
     // The last stroke that was compared with the reference seat.
     bool hasStroke = false;
     float catchDeg = 0, finishDeg = 0, arcDeg = 0;
@@ -53,6 +59,8 @@ struct View {
     bool lineUp = true;
     int paired = 0;  // seats with a stick
     int online = 0;
+    int sensors = 0, sensorsOnline = 0;
+    Side pairingSide = Side::Single;
     int ref = -1;  // reference seat index, -1 while no stick is online
     SeatView seat[MAX_SEATS];
     // How far apart the seats are: latest minus earliest, averaged over the last five strokes.
@@ -69,12 +77,14 @@ View view();
 
 // Local display only. Sticks broadcast; these do not send a command or change recordings.
 void toggleLineUp();
-bool calibrateFan(int seat, bool manual);
+bool calibrateFan(int seat, bool manual, Side side);
 
 // Settings side. Safe from any task.
-void startPairing(int seat);  // the next stick that has its button pressed becomes this seat
+// Single returns to sweep. Port/Starboard places an existing single on that side.
+bool setMode(int seat, Side existingSide);
+bool startPairing(int seat, Side side);
 void cancelPairing();
-void forget(int seat);
+void forget(int seat, Side side);
 bool hasSaved();          // at least one seat has a stick
 uint32_t lastPacketMs();  // latest distinct packet from any paired seat; zero until heard
 bool wantsScan();         // the Bluetooth task should listen: a stick is paired or one is being paired

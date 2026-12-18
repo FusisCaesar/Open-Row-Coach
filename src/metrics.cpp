@@ -230,7 +230,7 @@ void logSecond(int second) {
              gpsNow.sats, batText, hrText,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), hr::stateName(v.hrState),
-             oars::view().online, ble.scanning, (unsigned)ble.adverts, (unsigned)ble.retained,
+             oars::view().sensorsOnline, ble.scanning, (unsigned)ble.adverts, (unsigned)ble.retained,
              (unsigned)ble.errors, ble.lastError, (unsigned)ble.refreshes, (unsigned)ble.resets,
              (unsigned)ble.cancelled);
     logger::write(logger::Stream::Seconds, line);

@@ -90,7 +90,7 @@ static void printStatus() {
                   (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram(), millis() / 1000,
                   sysinfo::resetReason(), (int)esp_reset_reason());
     if (oars::hasSaved()) {
-        char line[200];
+        char line[448];
         oars::describe(line, sizeof(line));
         Serial.printf("[oars] %s\n", line);
     }

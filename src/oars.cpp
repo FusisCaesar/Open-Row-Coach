@@ -11,7 +11,9 @@
 #include "arc_alignment.h"
 #include "board.h"
 #include "logger.h"
+#include "oar_assignments.h"
 #include "oar_protocol.h"
+#include "oar_strokes.h"
 
 #if SIM_MODE
 #include "sim.h"
@@ -20,23 +22,21 @@
 namespace oars {
 namespace {
 
-constexpr int RING = 8;                  // strokes kept per seat
 constexpr int AVG = 5;                   // strokes the averages run over
 constexpr int OFFSET_BUCKETS = 32;       // one per second
 constexpr int64_t OFFSET_WINDOW_S = 30;  // the clock offset is the best (lowest) of this many seconds
-constexpr double MATCH_S = 0.6;          // catches this close are the same stroke
 constexpr uint32_t WAIT_REF_MS = 2500;   // wait this long for the reference seat to report a stroke
 constexpr uint32_t GROUP_WAIT_MS = 700;  // let the other seats report before the spread is taken
 constexpr uint32_t PAIR_TIMEOUT_MS = 20000;
 constexpr int PAIR_MIN_RSSI = -95;
-constexpr uint32_t REF_ACTIVE_MS = 6000;  // a seat counts as rowing if it reported a stroke this recently
 constexpr uint32_t PAGE_WAIT_MS = 600;    // a version 2 stroke is taken without its blade page after this
 
 struct Rec {
-    bool used = false, resolved = false, groupDone = false;
+    bool used = false, resolved = false, paired = false;
+    Side side = Side::Single;
     bool zeroed = false, autoZero = false;  // stick flags when received, not at delayed resolution
     uint8_t no = 0;
-    int64_t catchUs = 0, finishUs = 0;  // the stick's clock
+    int64_t catchUs = 0, finishUs = 0;  // stick clock until addStroke, then Tab5 clock
     float catchDeg = 0, finishDeg = 0, recoveryS = 0;
     // The blade (version 2 sticks), NAN when unknown. See oartrack::Stroke.
     float featherDeg = NAN, featherS = NAN, squareS = NAN, driveTiltDeg = NAN, recoveryTiltDeg = NAN;
@@ -57,9 +57,7 @@ struct Hist {
     float catchOff = 0, finishOff = 0, arc = 0, drive = 0, recovery = 0;
 };
 
-struct Seat {
-    uint16_t id = 0;  // 0 = no stick
-
+struct Sensor {
     // The stick's clock, unwrapped, and how it relates to ours.
     bool init = false;
     uint32_t last32 = 0;
@@ -84,24 +82,27 @@ struct Seat {
 
     int strokeTotal = 0;
     int lastStrokeNo = -1;
-    uint32_t lastStrokeMs = 0;
-    int64_t lastCatchUs = 0;
     Rec ring[RING];
     int ringHead = 0;
+};
 
+struct Seat : StrokeHistory {
     Hist hist[AVG];
     int histHead = 0, histN = 0;
-    bool hasLast = false;
+    bool hasLast = false, fallback = false;
     Hist last;
     float lastCatchDeg = 0, lastFinishDeg = 0;
 };
 
 SemaphoreHandle_t mutex = nullptr;
+Assignments mapping;
+Sensor sensors[MAX_SENSORS];
 Seat seats[MAX_SEATS];
 bool lineUp = true;
 std::atomic<int> pairedCount{0};
 std::atomic<uint32_t> lastPacket{0};
 std::atomic<int> pairSeat{-1};
+Side pairSide = Side::Single;
 uint32_t pairStartMs = 0;
 
 float spreadC[AVG], spreadF[AVG];
@@ -115,7 +116,7 @@ public:
     Lock& operator=(const Lock&) = delete;
 };
 
-void resetSeatClock(Seat& s) {
+void resetClock(Sensor& s) {
     s.init = false;
     s.centre = ArcCentre{};
     s.learnAfterUs = 0;
@@ -125,48 +126,56 @@ void resetSeatClock(Seat& s) {
         s.bucketMin[i] = 0;
     }
     s.lastStrokeNo = -1;
-    s.lastCatchUs = 0;
     s.pend = Pending{};
     for (auto& r : s.ring) r = Rec{};
     s.ringHead = 0;
 }
 
-void resetSeat(Seat& s) {
-    uint16_t id = s.id;
-    s = Seat{};
-    s.id = id;
-    resetSeatClock(s);
+void resetSensor(int k) {
+    sensors[k] = Sensor{};
+    resetClock(sensors[k]);
 }
 
 void countPaired() {
     int n = 0;
-    for (auto& s : seats)
+    for (auto& s : mapping.slots)
         if (s.id) n++;
     pairedCount = n;
 }
 
-void savePrefs() {
+bool saveMapping(const Assignments& next, int seat) {
 #if !SIM_MODE
     Preferences prefs;
-    prefs.begin("oars", false);
-    for (int i = 0; i < MAX_SEATS; i++) {
-        char key[4];
-        snprintf(key, sizeof(key), "s%d", i);
-        prefs.putUShort(key, seats[i].id);
-    }
+    if (!prefs.begin("oars", false)) return false;
+    bool saved = prefs.putBytes("slots1", &next, sizeof(next)) == sizeof(next);
     prefs.end();
+    if (!saved) return false;
     nvs_backup::markDirty();
 #endif
+    for (int k = 0; k < MAX_SENSORS; ++k)
+        if (mapping.slots[k].id != next.slots[k].id) resetSensor(k);
+    mapping = next;
+    seats[seat] = Seat{};
+    spreadHead = spreadN = 0;
+    pairSeat = -1;
+    countPaired();
+    return true;
 }
 
-bool online(const Seat& s, uint32_t nowMs) { return s.id && s.heard && nowMs - s.lastRecvMs < ONLINE_MS; }
+bool online(const Sensor& s, uint32_t nowMs) { return s.heard && nowMs - s.lastRecvMs < ONLINE_MS; }
 
-double tabS(const Seat& s, int64_t stickUs) { return (double)(stickUs + s.offsetUs) * 1e-6; }
+bool seatOnline(int seat, uint32_t nowMs) {
+    for (int k = 0; k < MAX_SENSORS; ++k)
+        if (mapping.slots[k].id && mapping.slots[k].seat == seat && online(sensors[k], nowMs)) return true;
+    return false;
+}
+
+double tabS(const Sensor& s, int64_t stickUs) { return (double)(stickUs + s.offsetUs) * 1e-6; }
 
 // The offset between the clocks: every packet gives "arrival minus stick clock", which is the true offset
 // plus however long that packet took to get here. That is never negative, so the lowest value over the
 // last half minute is the best estimate, and it follows the drift of the two crystals.
-void noteOffsetSample(Seat& s, int64_t recvUs) {
+void noteOffsetSample(Sensor& s, int64_t recvUs) {
     int64_t sample = recvUs - s.stickUs;
     int64_t sec = recvUs / 1000000;
     int idx = (int)(sec % OFFSET_BUCKETS);
@@ -189,7 +198,7 @@ void noteOffsetSample(Seat& s, int64_t recvUs) {
 }
 
 // The clock, signal and battery of a packet of either version. False for a packet already seen.
-bool notePacket(Seat& s, uint32_t ms, uint8_t battery, uint8_t flags, int16_t angleDeci, int rssi, int64_t recvUs) {
+bool notePacket(Sensor& s, uint32_t ms, uint8_t battery, uint8_t flags, int16_t angleDeci, int rssi, int64_t recvUs) {
     uint32_t nowMs = (uint32_t)(recvUs / 1000);
     if (!s.init) {
         s.init = true;
@@ -201,7 +210,7 @@ bool notePacket(Seat& s, uint32_t ms, uint8_t battery, uint8_t flags, int16_t an
         if (d < 0) {
             if (d > -3000) return false;  // out of order
             // The stick restarted: its clock began again.
-            resetSeatClock(s);
+            resetClock(s);
             s.init = true;
             s.stickUs = (int64_t)ms * 1000;
         } else {
@@ -244,16 +253,23 @@ bool notePacket(Seat& s, uint32_t ms, uint8_t battery, uint8_t flags, int16_t an
     return true;
 }
 
+const char* sideName(Side side) {
+    return side == Side::Port ? "port" : side == Side::Starboard ? "starboard" : "single";
+}
+
 // Every packet's angles, on our clock: the oar's whole swing, not only its turning points.
-void logLive(int k, const Seat& s) {
+void logLive(int k, const Sensor& s) {
+    const auto& slot = mapping.slots[k];
     char f[12] = "", t[12] = "", line[80];
     if (!isnan(s.feather)) snprintf(f, sizeof(f), "%.1f", s.feather);
     if (!isnan(s.tilt)) snprintf(t, sizeof(t), "%.1f", s.tilt);
-    snprintf(line, sizeof(line), "%.3f,%d,%.1f,%s,%s\n", tabS(s, s.stickUs), k + 1, s.angle, f, t);
+    snprintf(line, sizeof(line), "%.3f,%d,%.1f,%s,%s,%04X,%s,%d\n", tabS(s, s.stickUs), slot.seat + 1,
+             s.angle, f, t, slot.id, sideName(mapping.side(k)), mapping.both(slot.seat));
     logger::write(logger::Stream::OarLive, line);
 }
 
-void addStroke(Seat& s, const Rec& in, uint32_t nowMs) {
+void addStroke(int k, const Rec& in, uint32_t nowMs) {
+    Sensor& s = sensors[k];
     Rec& r = s.ring[s.ringHead];
     s.ringHead = (s.ringHead + 1) % RING;
     r = in;
@@ -266,12 +282,16 @@ void addStroke(Seat& s, const Rec& in, uint32_t nowMs) {
     if (r.catchUs >= s.learnAfterUs)
         s.centre.add(r.catchDeg, r.finishDeg, (float)(r.finishUs - r.catchUs) * 1e-6f);
     s.strokeTotal++;
-    s.lastStrokeMs = nowMs;
-    s.lastCatchUs = r.catchUs;
+    int seat = mapping.slots[k].seat;
+    r.side = mapping.side(k);
+    r.paired = mapping.both(seat);
+    r.catchUs += s.offsetUs;
+    r.finishUs += s.offsetUs;
+    seats[seat].add({r.catchUs, r.finishUs, r.catchDeg, r.finishDeg, r.recoveryS}, r.side, r.paired, nowMs);
 }
 
 void ingest(int k, const oarproto::Packet& p, int rssi, int64_t recvUs) {
-    Seat& s = seats[k];
+    Sensor& s = sensors[k];
     if (!notePacket(s, p.ms, p.battery, p.flags, p.angleDeci, rssi, recvUs)) return;
     s.feather = s.tilt = NAN;
     logLive(k, s);
@@ -292,7 +312,7 @@ void ingest(int k, const oarproto::Packet& p, int rssi, int64_t recvUs) {
     r.catchDeg = p.catchDeci * 0.1f;
     r.finishDeg = p.finishDeci * 0.1f;
     r.recoveryS = p.recoveryMs * 0.001f;
-    addStroke(s, r, (uint32_t)(recvUs / 1000));
+    addStroke(k, r, (uint32_t)(recvUs / 1000));
 }
 
 float deciOrNan(int16_t v) { return v == oarproto::NONE16 ? NAN : v * 0.1f; }
@@ -300,16 +320,17 @@ float msOrNan(int16_t v) { return v == oarproto::NONE16 ? NAN : v * 0.001f; }
 float halfOrNan(int8_t v) { return v == oarproto::NONE8 ? NAN : v * 0.5f; }
 
 // A version 2 stroke is used once its times and angles are in; the blade page is waited for a little.
-void commitPending(Seat& s, uint32_t nowMs) {
+void commitPending(int k, uint32_t nowMs) {
+    Sensor& s = sensors[k];
     Pending& q = s.pend;
     if (q.no < 0 || (q.have & 3) != 3) return;
     s.lastStrokeNo = q.no;
-    if (!q.stale) addStroke(s, q.r, nowMs);
+    if (!q.stale) addStroke(k, q.r, nowMs);
     q = Pending{};
 }
 
 void ingest2(int k, const oarproto::Packet2& p, int rssi, int64_t recvUs) {
-    Seat& s = seats[k];
+    Sensor& s = sensors[k];
     if (!notePacket(s, p.ms, p.battery, p.flags, p.angleDeci, rssi, recvUs)) return;
     bool blade = (p.flags & oarproto::FLAG_BLADE) != 0;
     s.feather = blade ? deciOrNan(p.featherDeci) : NAN;
@@ -320,7 +341,7 @@ void ingest2(int k, const oarproto::Packet2& p, int rssi, int64_t recvUs) {
     uint32_t nowMs = (uint32_t)(recvUs / 1000);
     Pending& q = s.pend;
     if (q.no != p.strokeNo) {
-        commitPending(s, nowMs);  // the one before, if its blade page never came
+        commitPending(k, nowMs);  // the one before, if its blade page never came
         q = Pending{};
         q.no = p.strokeNo;
         q.firstMs = nowMs;
@@ -349,30 +370,16 @@ void ingest2(int k, const oarproto::Packet2& p, int rssi, int64_t recvUs) {
             break;
     }
     q.have |= (uint8_t)(1 << page);
-    if (q.have == (1 << oarproto::PAGES) - 1) commitPending(s, nowMs);
+    if (q.have == (1 << oarproto::PAGES) - 1) commitPending(k, nowMs);
 }
 
 // The seat the others are compared with: the highest numbered one that is online and rowing.
 int refIndex(uint32_t nowMs) {
     for (int i = MAX_SEATS - 1; i >= 0; i--) {
         const Seat& s = seats[i];
-        if (online(s, nowMs) && s.strokeTotal > 0 && nowMs - s.lastStrokeMs < REF_ACTIVE_MS) return i;
+        if (seatOnline(i, nowMs) && s.active(nowMs)) return i;
     }
     return -1;
-}
-
-const Rec* nearestCatch(const Seat& ref, double catchTabS, double& distS) {
-    const Rec* best = nullptr;
-    distS = 1e9;
-    for (const Rec& q : ref.ring) {
-        if (!q.used) continue;
-        double d = fabs(tabS(ref, q.catchUs) - catchTabS);
-        if (d < distS) {
-            distS = d;
-            best = &q;
-        }
-    }
-    return best;
 }
 
 void pushHist(Seat& s, const Hist& h) {
@@ -381,9 +388,9 @@ void pushHist(Seat& s, const Hist& h) {
     if (s.histN < AVG) s.histN++;
 }
 
-void logStroke(int k, const Seat& s, const Rec& r, const Hist& h) {
+void logStroke(int k, const Sensor& s, const Rec& r, const Hist& h) {
     char id[5];
-    oarproto::idText(s.id, id);
+    oarproto::idText(mapping.slots[k].id, id);
     char offC[16] = "", offF[16] = "", rec[16] = "";
     if (h.hasOff) {
         snprintf(offC, sizeof(offC), "%.1f", h.catchOff);
@@ -397,53 +404,52 @@ void logStroke(int k, const Seat& s, const Rec& r, const Hist& h) {
     if (!isnan(r.driveTiltDeg)) snprintf(driveTilt, sizeof(driveTilt), "%.1f", r.driveTiltDeg);
     if (!isnan(r.recoveryTiltDeg)) snprintf(recTilt, sizeof(recTilt), "%.1f", r.recoveryTiltDeg);
     char line[240];
-    snprintf(line, sizeof(line), "%.3f,%d,%s,%.3f,%.3f,%s,%s,%.1f,%.1f,%.1f,%.3f,%s,%d,%d,%s,%s,%s,%s,%s,%d,%d\n",
-             board::nowS(), k + 1, id, tabS(s, r.catchUs), tabS(s, r.finishUs), offC, offF, r.catchDeg, r.finishDeg,
+    snprintf(line, sizeof(line), "%.3f,%d,%s,%.3f,%.3f,%s,%s,%.1f,%.1f,%.1f,%.3f,%s,%d,%d,%s,%s,%s,%s,%s,%d,%d,%s,%d\n",
+             board::nowS(), mapping.slots[k].seat + 1, id, r.catchUs * 1e-6, r.finishUs * 1e-6, offC, offF, r.catchDeg, r.finishDeg,
              r.catchDeg - r.finishDeg, h.drive, rec, s.rssi, s.battery, feather, featherMs, squareMs, driveTilt,
-             recTilt, r.zeroed, r.autoZero);
+             recTilt, r.zeroed, r.autoZero, sideName(r.side), r.paired);
     logger::write(logger::Stream::Oars, line);
 }
 
+// Raw oars and logical seats use the same *seat* reference on the same clock.
+template <typename T>
+bool compare(const T& r, int ref, uint32_t nowMs, Hist& h) {
+    h.arc = r.catchDeg - r.finishDeg;
+    h.drive = (r.finishUs - r.catchUs) * 1e-6f;
+    h.recovery = r.recoveryS;
+    if (ref >= 0) {
+        if (const auto* q = seats[ref].nearest(r.catchUs)) {
+            h.hasOff = true;
+            h.catchOff = (r.catchUs - q->catchUs) * 0.001f;
+            h.finishOff = (r.finishUs - q->finishUs) * 0.001f;
+            return true;
+        }
+        if (seats[ref].lastCatchUs >= r.catchUs + MATCH_US) return true;
+    }
+    return nowMs - r.seenMs >= WAIT_REF_MS;
+}
+
 void resolveStrokes(uint32_t nowMs, int ref) {
-    for (int k = 0; k < MAX_SEATS; k++) {
-        Seat& s = seats[k];
-        if (!s.id) continue;
+    for (int k = 0; k < MAX_SENSORS; ++k) {
+        Sensor& s = sensors[k];
         for (Rec& r : s.ring) {
-            if (!r.used || r.resolved) continue;
             Hist h;
-            h.arc = r.catchDeg - r.finishDeg;
-            h.drive = (float)((r.finishUs - r.catchUs) * 1e-6);
-            h.recovery = r.recoveryS;
-            bool resolve = false;
-            if (k == ref) {
-                h.hasOff = true;
-                resolve = true;
-            } else if (ref >= 0) {
-                const Seat& rs = seats[ref];
-                double catchT = tabS(s, r.catchUs), dist;
-                const Rec* q = nearestCatch(rs, catchT, dist);
-                if (q && dist < MATCH_S) {
-                    h.hasOff = true;
-                    h.catchOff = (float)((catchT - tabS(rs, q->catchUs)) * 1000.0);
-                    h.finishOff = (float)((tabS(s, r.finishUs) - tabS(rs, q->finishUs)) * 1000.0);
-                    resolve = true;
-                } else {
-                    // No stroke of the reference seat is close enough. If it is still behind, it may just not have
-                    // reported yet; otherwise this stroke has nothing to be compared with.
-                    bool refBehind = tabS(rs, rs.lastCatchUs) < catchT - MATCH_S;
-                    resolve = !refBehind || nowMs - r.seenMs >= WAIT_REF_MS;
-                }
-            } else if (nowMs - r.seenMs >= WAIT_REF_MS) {
-                resolve = true;
-            }
-            if (!resolve) continue;
+            if (!r.used || r.resolved || !compare(r, ref, nowMs, h)) continue;
+            r.resolved = true;
+            logStroke(k, s, r, h);
+        }
+    }
+    for (Seat& s : seats) {
+        for (SeatStroke& r : s.ring) {
+            Hist h;
+            if (!r.used || r.waiting || r.resolved || !compare(r, ref, nowMs, h)) continue;
             r.resolved = true;
             pushHist(s, h);
             s.hasLast = true;
+            s.fallback = r.fallback;
             s.last = h;
             s.lastCatchDeg = r.catchDeg;
             s.lastFinishDeg = r.finishDeg;
-            logStroke(k, s, r, h);
         }
     }
 }
@@ -452,38 +458,39 @@ void resolveStrokes(uint32_t nowMs, int ref) {
 void takeSpread(uint32_t nowMs, int ref) {
     if (ref < 0) return;
     Seat& rs = seats[ref];
-    for (Rec& r : rs.ring) {
-        if (!r.used || r.groupDone || nowMs - r.seenMs < GROUP_WAIT_MS) continue;
+    for (SeatStroke& r : rs.ring) {
+        if (!r.used || r.waiting || r.groupDone || nowMs - r.seenMs < GROUP_WAIT_MS) continue;
+        bool waiting = false;
+        for (const Seat& s : seats)
+            for (const auto& q : s.ring)
+                if (q.waiting && llabs(q.catchUs - r.catchUs) < MATCH_US) waiting = true;
+        if (waiting) continue;
         r.groupDone = true;
-        double refCatch = tabS(rs, r.catchUs);
-        double minC = refCatch, maxC = refCatch;
-        double minF = tabS(rs, r.finishUs), maxF = minF;
+        int64_t minC = r.catchUs, maxC = minC;
+        int64_t minF = r.finishUs, maxF = minF;
         int n = 1;
         for (int k = 0; k < MAX_SEATS; k++) {
-            if (k == ref || !online(seats[k], nowMs)) continue;
-            double dist;
-            const Rec* q = nearestCatch(seats[k], refCatch, dist);
-            if (!q || dist >= MATCH_S) continue;
-            double c = tabS(seats[k], q->catchUs), f = tabS(seats[k], q->finishUs);
-            minC = fmin(minC, c);
-            maxC = fmax(maxC, c);
-            minF = fmin(minF, f);
-            maxF = fmax(maxF, f);
+            if (k == ref || !seatOnline(k, nowMs)) continue;
+            const auto* q = seats[k].nearest(r.catchUs);
+            if (!q) continue;
+            if (q->catchUs < minC) minC = q->catchUs;
+            if (q->catchUs > maxC) maxC = q->catchUs;
+            if (q->finishUs < minF) minF = q->finishUs;
+            if (q->finishUs > maxF) maxF = q->finishUs;
             n++;
         }
         if (n < 2) continue;
-        spreadC[spreadHead] = (float)((maxC - minC) * 1000.0);
-        spreadF[spreadHead] = (float)((maxF - minF) * 1000.0);
+        spreadC[spreadHead] = (maxC - minC) * 0.001f;
+        spreadF[spreadHead] = (maxF - minF) * 0.001f;
         spreadHead = (spreadHead + 1) % AVG;
         if (spreadN < AVG) spreadN++;
     }
 }
 
 #if SIM_MODE
-// Four sticks with fixed offsets from the stroke seat (the last one), so the screen can be tested at a desk.
+// Paired quad: starboard catches 40 ms later. Periodically lose seat 1's starboard sensor.
 // Each has its own clock, started at a different value, so the clock matching is exercised too.
-constexpr int SIM_SEATS = 4;
-constexpr float SIM_OFFSET_MS[SIM_SEATS] = {35.0f, -20.0f, 60.0f, 0.0f};
+constexpr float SIM_OFFSET_MS[MAX_SEATS] = {35, -20, 60, 0, 15, 30, -25, 0};
 constexpr float SIM_DRIVE_FRAC = 0.38f;
 
 struct SimSeat {
@@ -492,7 +499,7 @@ struct SimSeat {
     double catchT = 0, finishT = 0, prevFinishT = -1, recovery = 0;
     uint8_t strokeNo = 0, seq = 0;
 };
-SimSeat simSeats[SIM_SEATS];
+SimSeat simSeats[MAX_SENSORS];
 uint32_t simLastMs = 0;
 
 float simJitterS() { return ((rand() / (float)RAND_MAX) * 2.0f - 1.0f) * 0.008f; }
@@ -501,15 +508,16 @@ void simTick(uint32_t nowMs) {
     if (nowMs - simLastMs < 50) return;
     simLastMs = nowMs;
     double t = board::nowS();
-    for (int k = 0; k < SIM_SEATS; k++) {
-        if (!seats[k].id) continue;
+    for (int k = 0; k < MAX_SENSORS; k++) {
+        const auto& slot = mapping.slots[k];
+        if (!slot.id) continue;
         SimSeat& q = simSeats[k];
-        double off = SIM_OFFSET_MS[k] * 1e-3;
+        double off = (SIM_OFFSET_MS[slot.seat] + (slot.starboard ? 40 : 0)) * 1e-3;
         double ts = t - off;
         float ph = sim::strokePhase(ts);
         float period = 60.0f / sim::rateSpm(ts);
         if (q.lastPhase >= 0 && ph < q.lastPhase - 0.5f) {
-            q.catchT = ts - ph * period + off + simJitterS();
+            q.catchT = ts - ph * period + off;
             q.haveCatch = true;
             q.announced = false;
         }
@@ -537,7 +545,7 @@ void simTick(uint32_t nowMs) {
         oarproto::Packet2 p{};
         p.magic = oarproto::MAGIC;
         p.version = oarproto::VERSION_2;
-        p.id = seats[k].id;
+        p.id = slot.id;
         p.seq = q.seq++;
         p.ms = (uint32_t)(t * 1000.0) + 50000u * (uint32_t)(k + 1);
         p.battery = (uint8_t)(85 - 7 * k);
@@ -567,6 +575,7 @@ void simTick(uint32_t nowMs) {
                     break;
             }
         }
+        if (slot.seat == 0 && slot.starboard && nowMs % 60000 >= 48000) continue;
         ingest2(k, p, -55 - 3 * k, board::nowUs());
     }
 }
@@ -576,21 +585,27 @@ void simTick(uint32_t nowMs) {
 
 void begin() {
     mutex = xSemaphoreCreateMutex();
-    for (auto& s : seats) resetSeat(s);
+    for (int k = 0; k < MAX_SENSORS; ++k) resetSensor(k);
 #if SIM_MODE
-    for (int i = 0; i < SIM_SEATS; i++) seats[i].id = (uint16_t)(0x5100 + i);
-    Serial.println("[oars] simulation: 4 sticks");
+    for (int i = 0; i < 4; ++i) {
+        mapping.setMode(i, Side::Port);
+        mapping.assign(i, Side::Port, 0x5100 + i * 2);
+        mapping.assign(i, Side::Starboard, 0x5101 + i * 2);
+    }
+    Serial.println("[oars] simulation: paired quad");
 #else
     Preferences prefs;
     prefs.begin("oars", true);
-    for (int i = 0; i < MAX_SEATS; i++) {
-        char key[4];
-        snprintf(key, sizeof(key), "s%d", i);
-        seats[i].id = prefs.getUShort(key, 0);
-        if (seats[i].id) {
-            char id[5];
-            oarproto::idText(seats[i].id, id);
-            Serial.printf("[oars] seat %d stick %s\n", i + 1, id);
+    if (prefs.getBytesLength("slots1")) {
+        if (prefs.getBytes("slots1", &mapping, sizeof(mapping)) != sizeof(mapping) || !mapping.valid()) {
+            mapping = Assignments{};
+            Serial.println("[oars] invalid sensor assignments");
+        }
+    } else {
+        for (int i = 0; i < MAX_SEATS; ++i) {
+            char key[4];
+            snprintf(key, sizeof(key), "s%d", i);
+            mapping.assign(i, Side::Single, prefs.getUShort(key, 0));
         }
     }
     prefs.end();
@@ -599,18 +614,21 @@ void begin() {
 }
 
 void update() {
+    Lock lock;
     uint32_t nowMs = millis();
     int ps = pairSeat.load();
     if (ps >= 0 && nowMs - pairStartMs > PAIR_TIMEOUT_MS) {
         pairSeat = -1;
         Serial.println("[oars] no stick pressed, pairing ended");
     }
-    Lock lock;
 #if SIM_MODE
     simTick(nowMs);
 #endif
-    for (auto& s : seats)
-        if (s.id && s.pend.no >= 0 && nowMs - s.pend.firstMs >= PAGE_WAIT_MS) commitPending(s, nowMs);
+    for (int k = 0; k < MAX_SENSORS; ++k) {
+        const Pending& p = sensors[k].pend;
+        if (p.no >= 0 && nowMs - p.firstMs >= PAGE_WAIT_MS) commitPending(k, nowMs);
+    }
+    for (auto& seat : seats) seat.expire(nowMs);
     int ref = refIndex(nowMs);
     resolveStrokes(nowMs, ref);
     takeSpread(nowMs, ref);
@@ -622,19 +640,23 @@ View view() {
     uint32_t nowMs = millis();
     v.lineUp = lineUp;
     CrewCentre crew;
-    for (const Seat& s : seats) crew.include(s.centre, online(s, nowMs));
+    for (const Sensor& s : sensors) crew.include(s.centre, online(s, nowMs));
     v.ref = refIndex(nowMs);
     v.pairingSeat = pairSeat.load();
-    for (int k = 0; k < MAX_SEATS; k++) {
-        const Seat& s = seats[k];
-        SeatView& o = v.seat[k];
-        if (!s.id) continue;
+    v.pairingSide = pairSide;
+    for (int k = 0; k < MAX_SENSORS; k++) {
+        const auto& slot = mapping.slots[k];
+        if (!slot.id) continue;
+        const Sensor& s = sensors[k];
+        SeatView& row = v.seat[slot.seat];
+        SensorView& o = !mapping.sculling[slot.seat] ? static_cast<SensorView&>(row)
+                                                     : slot.starboard ? row.starboard : row.port;
         o.paired = true;
-        v.paired++;
-        o.id = s.id;
-        oarproto::idText(s.id, o.idText);
+        v.sensors++;
+        o.id = slot.id;
+        oarproto::idText(slot.id, o.idText);
         o.online = online(s, nowMs);
-        if (o.online) v.online++;
+        if (o.online) v.sensorsOnline++;
         o.ageMs = s.heard ? nowMs - s.lastRecvMs : 0xFFFFFFFF;
         o.rssi = s.rssi;
         o.battery = s.battery;
@@ -646,6 +668,23 @@ View view() {
         o.fanDeg = s.angle + (lineUp ? crew.shift(s.centre) : 0);
         o.packetsPerS = o.online ? s.pps : 0;
         o.strokes = s.strokeTotal;
+    }
+    for (int k = 0; k < MAX_SEATS; ++k) {
+        const Seat& s = seats[k];
+        SeatView& o = v.seat[k];
+        o.sculling = mapping.sculling[k];
+        if (o.sculling) {
+            static_cast<SensorView&>(o) = o.port.online || !o.starboard.paired ? o.port : o.starboard;
+            if (o.port.online && o.starboard.online) {
+                o.angleDeg = (o.port.angleDeg + o.starboard.angleDeg) / 2;
+                o.fanDeg = (o.port.fanDeg + o.starboard.fanDeg) / 2;
+            }
+        }
+        if (!o.paired) continue;
+        ++v.paired;
+        if (o.online) ++v.online;
+        o.strokes = s.strokeTotal;
+        o.fallback = s.fallback;
         if (s.hasLast) {
             o.hasStroke = true;
             o.catchDeg = s.lastCatchDeg;
@@ -704,10 +743,11 @@ void toggleLineUp() {
     lineUp = !lineUp;
 }
 
-bool calibrateFan(int seat, bool manual) {
-    if (seat < 0 || seat >= MAX_SEATS) return false;
+bool calibrateFan(int seat, bool manual, Side side) {
     Lock lock;
-    Seat& s = seats[seat];
+    int k = mapping.index(seat, side);
+    if (k < 0) return false;
+    Sensor& s = sensors[k];
     uint32_t now = millis();
     if (!online(s, now) || (manual && now - s.lastRecvMs > 300)) return false;
     s.centre = ArcCentre{};
@@ -717,36 +757,39 @@ bool calibrateFan(int seat, bool manual) {
     return true;
 }
 
-void startPairing(int seat) {
-    if (seat < 0 || seat >= MAX_SEATS) return;
+bool setMode(int seat, Side existingSide) {
+    Lock lock;
+    Assignments next = mapping;
+    return next.setMode(seat, existingSide) && saveMapping(next, seat);
+}
+
+bool startPairing(int seat, Side side) {
+    Lock lock;
+    if (!mapping.canAssign(seat, side)) return false;
     pairStartMs = millis();
+    pairSide = side;
     pairSeat = seat;
 #if SIM_MODE
-    // Nothing to press on the bench: the seat takes the next simulated stick.
-    Lock lock;
-    if (!seats[seat].id) {
-        seats[seat].id = (uint16_t)(0x5200 + seat);
-        resetSeat(seats[seat]);
-        countPaired();
-    }
-    pairSeat = -1;
+    Assignments next = mapping;
+    return next.assign(seat, side, 0x5200 + next.find(0)) >= 0 && saveMapping(next, seat);
 #else
     Serial.printf("[oars] press the button of the stick for seat %d\n", seat + 1);
+    return true;
 #endif
 }
 
-void cancelPairing() { pairSeat = -1; }
+void cancelPairing() {
+    Lock lock;
+    pairSeat = -1;
+}
 
-void forget(int seat) {
-    if (seat < 0 || seat >= MAX_SEATS) return;
-    {
-        Lock lock;
-        seats[seat].id = 0;
-        resetSeat(seats[seat]);
-        countPaired();
-        savePrefs();
-    }
-    Serial.printf("[oars] seat %d forgotten\n", seat + 1);
+void forget(int seat, Side side) {
+    Lock lock;
+    int k = mapping.index(seat, side);
+    if (k < 0) return;
+    Assignments next = mapping;
+    next.slots[k] = {};
+    saveMapping(next, seat);
 }
 
 bool hasSaved() { return pairedCount.load() > 0; }
@@ -755,20 +798,19 @@ bool wantsScan() { return pairedCount.load() > 0 || pairSeat.load() >= 0; }
 int pairingSeat() { return pairSeat.load(); }
 
 size_t describe(char* out, size_t n) {
-    View v = view();
+    if (!n) return 0;
+    Lock lock;
     size_t w = 0;
     out[0] = 0;
-    for (int k = 0; k < MAX_SEATS && w + 1 < n; k++) {
-        const SeatView& s = v.seat[k];
-        if (!s.paired) continue;
-        uint32_t gap;
-        {
-            Lock lock;
-            gap = seats[k].maxGapMs;
-            seats[k].maxGapMs = 0;
-        }
-        w += snprintf(out + w, n - w, "%s%d:%s %s %d dBm %.1f/s gap %lu ms", w ? ", " : "", k + 1, s.idText,
-                      s.online ? "on" : "off", s.rssi, s.packetsPerS, (unsigned long)gap);
+    for (int k = 0; k < MAX_SENSORS && w + 1 < n; k++) {
+        const auto& slot = mapping.slots[k];
+        if (!slot.id) continue;
+        Sensor& s = sensors[k];
+        const char* side = mapping.side(k) == Side::Single ? "" : slot.starboard ? "S" : "P";
+        w += snprintf(out + w, n - w, "%s%d%s:%04X %s %d dBm %.1f/s gap %lu ms", w ? ", " : "",
+                      slot.seat + 1, side, slot.id, online(s, millis()) ? "on" : "off", s.rssi, s.pps,
+                      (unsigned long)s.maxGapMs);
+        s.maxGapMs = 0;
     }
     return w;
 }
@@ -785,35 +827,17 @@ void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* pa
     uint8_t flags = v2 ? p2.flags : p.flags;
     int64_t recvUs = board::nowUs();
 
-    int ps = pairSeat.load();
-    if (ps >= 0 && (flags & oarproto::FLAG_BUTTON) && rssi > PAIR_MIN_RSSI) {
-        {
-            Lock lock;
-            for (int k = 0; k < MAX_SEATS; k++) {
-                if (k != ps && seats[k].id == id) {
-                    seats[k].id = 0;
-                    resetSeat(seats[k]);
-                }
-            }
-            seats[ps].id = id;
-            resetSeat(seats[ps]);
-            countPaired();
-            savePrefs();
-        }
-        pairSeat = -1;
-        char idText[5];
-        oarproto::idText(id, idText);
-        Serial.printf("[oars] seat %d is stick %s (rssi %d)\n", ps + 1, idText, rssi);
-        return;
-    }
-
+    if (!id) return;
     Lock lock;
-    for (int k = 0; k < MAX_SEATS; k++) {
-        if (seats[k].id == id && id) {
-            if (v2) ingest2(k, p2, rssi, recvUs);
-            else ingest(k, p, rssi, recvUs);
-            return;
-        }
+    int ps = pairSeat.load();
+    int k = mapping.find(id);
+    if (k < 0 && ps >= 0 && (flags & oarproto::FLAG_BUTTON) && rssi > PAIR_MIN_RSSI) {
+        Assignments next = mapping;
+        if (next.assign(ps, pairSide, id) >= 0 && saveMapping(next, ps))
+            Serial.printf("[oars] seat %d is stick %04X (rssi %d)\n", ps + 1, id, rssi);
+    } else if (k >= 0) {
+        if (v2) ingest2(k, p2, rssi, recvUs);
+        else ingest(k, p, rssi, recvUs);
     }
 }
 
