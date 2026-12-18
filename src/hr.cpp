@@ -31,6 +31,7 @@ std::atomic<int> rrMs{0};
 std::atomic<uint32_t> lastMs{0};
 std::atomic<bool> saved{false};
 std::atomic<bool> pairingNow{false};
+std::atomic<bool> found{false};
 enum class Pause { Running, Requested, Stopped, Failed };
 std::atomic<Pause> pauseState{Pause::Running};
 bool blePaused() { return pauseState != Pause::Running; }
@@ -442,7 +443,8 @@ void task(void*) {
 
         if (c == Cmd::Pair && bleUp) {
             st = State::Scanning;
-            if (!scanFor(PAIR_SCAN_S, false)) {
+            found = scanFor(PAIR_SCAN_S, false);
+            if (!found) {
                 Serial.println("[hr] no heart rate sensor found");
                 st = saved ? State::Lost : State::Off;
             }
@@ -539,6 +541,7 @@ void begin() {
 
 void startPairing() {
 #if !SIM_MODE
+    found = false;
     pairingNow = true;
     cmd = Cmd::Pair;
 #endif
@@ -555,6 +558,8 @@ void forget() {
 bool hasSaved() { return saved; }
 
 bool pairing() { return pairingNow; }
+
+bool pairFound() { return found; }
 
 bool pauseForWifi() {
 #if !SIM_MODE

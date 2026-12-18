@@ -52,6 +52,7 @@ void setup() {
     logger::begin();
     nvs_backup::begin();
     settings::begin();
+    ui::splash();
     net::begin();
     cloud::begin();
     targets::begin();

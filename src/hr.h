@@ -23,6 +23,7 @@ void startPairing();
 void forget();
 bool hasSaved();
 bool pairing();
+bool pairFound();  // outcome of the last scan, independent of an older saved sensor
 
 // Only the network transfer owner may request a pause. A timeout cancels the
 // request; true means the BLE task has actually stopped scanning/reconnecting.

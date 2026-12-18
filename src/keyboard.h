@@ -11,14 +11,14 @@ namespace osk {
 enum class Result : uint8_t { None, Save, Cancel };
 
 // Name: first letter capital, for map and session titles.
-// Secret: case stays as typed, for a Wi-Fi password (up to 63 characters).
-// Plain: no capital and no spaces, for an e-mail address or a URL.
-enum class Kind : uint8_t { Name, Secret, Plain };
+// Secret: masked Wi-Fi password with a show/hide button. Plain: URL.
+// Email: dedicated @ key. Code: digits only, with a large keypad.
+enum class Kind : uint8_t { Name, Secret, Plain, Email, Code };
 
 void start(const char* current, int maxLen, Kind kind = Kind::Name);
 const char* text();  // names have trailing spaces trimmed on SAVE
 
-void draw(M5Canvas& cv, int top, const Palette& c);
+void draw(M5Canvas& cv, int top, const Palette& c, const char* action = "SAVE");
 Result tap(int x, int y, int width, int top);
 
 }  // namespace osk

@@ -34,6 +34,8 @@ struct Settings {
     bool autoThreshold;       // the catch threshold follows the signal; K and the floor are then unused
     bool rawLog;
     bool fusion;
+    bool advanced;    // show the coaching, crew and diagnostic screens
+    bool modeChosen;  // don't time out the first choice on the welcome screen
     bool dayTheme;
     bool flip;
     uint8_t brightness;  // 0..255

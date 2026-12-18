@@ -7,6 +7,8 @@
 #include <Preferences.h>
 #include <SD_MMC.h>
 #include <WiFi.h>
+#include <cJSON.h>
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -21,6 +23,8 @@
 #include "net.h"
 #include "nvs_backup.h"
 #include "recordings.h"
+#include "rtclock.h"
+#include "session_sync.h"
 #include "settings.h"
 
 namespace cloud {
@@ -28,7 +32,7 @@ namespace {
 
 constexpr const char* NVS_NS = "cloud";
 constexpr const char* DEFAULT_URL = "https://openrowcoach.com";
-constexpr int MAX_UPLOADED = 64;
+constexpr int MAX_UPLOADED = recordings::MAX_SESSIONS;
 constexpr size_t RAW_CHUNK = 49152;
 constexpr size_t COMP_MAX = 15360;  // keep each POST below one TLS record
 constexpr size_t PLAIN_CHUNK = 8192;
@@ -52,15 +56,29 @@ mz_bool deflatePut(const void* buf, int len, void* user) {
     return MZ_TRUE;
 }
 
-enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload };
+enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload, Check, Batch };
+
+// A radio driver restart can bypass normal error handling. In that case
+// don't start the same operation unattended again on the following boot.
+constexpr uint32_t CHECK_IN_PROGRESS = 0x53434b31;
+__NOINIT_ATTR volatile uint32_t checkMarker;
+bool interruptedCheck = false;
+std::atomic<bool> checkCancelled{false};
 
 SemaphoreHandle_t mtx = nullptr;
 
 char savedUrl[96] = "https://openrowcoach.com";
 char savedEmail[96] = "";
 char savedToken[128] = "";
+char savedOwner[OWNER_MAX + 1] = "";
 int16_t uploaded[MAX_UPLOADED];
 int uploadedCount = 0;
+// Owned exclusively by the worker while a job is running. No live SD
+// directory pointers survive a transition from startup to the dashboard.
+session_sync::Check* checks = nullptr;
+int checkCount = 0;
+bool verified = false;
+std::atomic<bool> stopping{false};
 
 JobKind job = JobKind::None;
 char jobEmail[96] = "";
@@ -89,6 +107,7 @@ void saveCreds() {
     if (!p.begin(NVS_NS, false)) return;
     p.putString("url", savedUrl);
     p.putString("email", savedEmail);
+    p.putString("owner", savedOwner);
     p.putString("token", savedToken);
     p.end();
     nvs_backup::markDirty();
@@ -97,13 +116,23 @@ void saveCreds() {
 void saveUploaded() {
     Preferences p;
     if (!p.begin(NVS_NS, false)) return;
-    p.putBytes("done", uploaded, uploadedCount * sizeof(int16_t));
+    if (uploadedCount) p.putBytes("done", uploaded, uploadedCount * sizeof(int16_t));
+    else p.remove("done");
     p.end();
     nvs_backup::markDirty();
 }
 
+void clearUploads() {
+    verified = false;
+    if (!uploadedCount) return;
+    uploadedCount = 0;
+    saveUploaded();
+}
+
 void markUploaded(int number) {
     xSemaphoreTake(mtx, portMAX_DELAY);
+    for (int i = 0; i < checkCount; ++i)
+        if (checks[i].number == number) checks[i].match = session_sync::Match::Uploaded;
     bool found = false;
     for (int i = 0; i < uploadedCount; i++) {
         if (uploaded[i] == number) {
@@ -123,30 +152,36 @@ void markUploaded(int number) {
     xSemaphoreGive(mtx);
 }
 
-// Extract a simple JSON string value for `key`, e.g. "token":"abc" or "error":"msg".
+// The server escapes non-ASCII characters, including accents in profile names.
+const char* jsonString(const cJSON* obj, const char* key) {
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsString(item) ? item->valuestring : "";
+}
+
 bool jsonGetString(const String& body, const char* key, char* out, size_t outLen) {
-    char pat[40];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    int idx = body.indexOf(pat);
-    if (idx < 0) return false;
-    idx = body.indexOf(':', idx + strlen(pat));
-    if (idx < 0) return false;
-    int q1 = body.indexOf('"', idx + 1);
-    if (q1 < 0) return false;
-    size_t k = 0;
-    for (int i = q1 + 1; i < (int)body.length() && k + 1 < outLen; i++) {
-        char ch = body[i];
-        if (ch == '\\' && i + 1 < (int)body.length()) {
-            out[k++] = body[++i];
-        } else if (ch == '"') {
-            out[k] = '\0';
-            return true;
-        } else {
-            out[k++] = ch;
+    cJSON* obj = cJSON_Parse(body.c_str());
+    strlcpy(out, jsonString(obj, key), outLen);
+    cJSON_Delete(obj);
+    return out[0] != '\0';
+}
+
+// FreeSans on the tablet is ASCII only. Fold Latin-1 accents, and ask for
+// a local greeting rather than displaying an incomplete or garbled name.
+void profileName(const char* utf8) {
+    constexpr char latin[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTs"
+                             "aaaaaaaceeeeiiiidnooooo/ouuuuyty";
+    size_t n = 0;
+    const auto* p = (const unsigned char*)utf8;
+    while (*p && n < OWNER_MAX) {
+        unsigned char ch = *p++;
+        if (ch == 0xc3 && *p >= 0x80 && *p <= 0xbf) ch = latin[*p++ - 0x80];
+        if (ch < 32 || ch > 126) {
+            n = 0;
+            break;
         }
+        savedOwner[n++] = ch;
     }
-    out[k] = '\0';
-    return k > 0;
+    savedOwner[n] = '\0';
 }
 
 void jsonEscape(const char* in, char* out, size_t outLen) {
@@ -194,7 +229,7 @@ bool parseUrl(const char* url, bool& https, char* host, size_t hostLen, uint16_t
     return host[0] != '\0';
 }
 
-int postJson(const char* path, const char* jsonBody, const char* bearer, String& respBody) {
+int requestJson(const char* path, const char* jsonBody, const char* bearer, String& respBody) {
     char url[160];
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(url, savedUrl, sizeof(url));
@@ -223,7 +258,7 @@ int postJson(const char* path, const char* jsonBody, const char* bearer, String&
         snprintf(auth, sizeof(auth), "Bearer %s", bearer);
         http.addHeader("Authorization", auth);
     }
-    int code = http.POST((uint8_t*)jsonBody, strlen(jsonBody));
+    int code = jsonBody ? http.POST((uint8_t*)jsonBody, strlen(jsonBody)) : http.GET();
     if (code > 0) respBody = http.getString();
     http.end();
     return code;
@@ -237,7 +272,7 @@ void doRequestCode(const char* em) {
     snprintf(body, sizeof(body), "{\"email\":\"%s\",\"lang\":\"%s\"}", esc, lang);
 
     String resp;
-    int code = postJson("/api/auth/request", body, nullptr, resp);
+    int code = requestJson("/api/auth/request", body, nullptr, resp);
     if (code == 200) {
         setStatus("Code sent - check your email");
     } else {
@@ -258,13 +293,16 @@ void doVerifyCode(const char* em, const char* cd) {
     snprintf(body, sizeof(body), "{\"email\":\"%s\",\"code\":\"%s\",\"device\":true}", escEm, escCd);
 
     String resp;
-    int code = postJson("/api/auth/verify", body, nullptr, resp);
+    int code = requestJson("/api/auth/verify", body, nullptr, resp);
     if (code == 200) {
-        char tok[128] = "";
-        if (jsonGetString(resp, "token", tok, sizeof(tok)) && tok[0]) {
+        cJSON* obj = cJSON_Parse(resp.c_str());
+        const char* tok = jsonString(obj, "token");
+        if (tok[0] && strlen(tok) < sizeof(savedToken)) {
             xSemaphoreTake(mtx, portMAX_DELAY);
+            if (strcasecmp(savedEmail, em)) clearUploads();
             strlcpy(savedEmail, em, sizeof(savedEmail));
             strlcpy(savedToken, tok, sizeof(savedToken));
+            profileName(jsonString(cJSON_GetObjectItemCaseSensitive(obj, "user"), "name"));
             saveCreds();
             bump();
             xSemaphoreGive(mtx);
@@ -272,6 +310,7 @@ void doVerifyCode(const char* em, const char* cd) {
         } else {
             setStatus("Server did not return a token", true);
         }
+        cJSON_Delete(obj);
     } else {
         char err[80];
         if (jsonGetString(resp, "error", err, sizeof(err))) setStatus(err, true);
@@ -287,15 +326,86 @@ void doLogout(bool radioReady) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(tok, savedToken, sizeof(tok));
     savedToken[0] = '\0';
+    savedOwner[0] = '\0';
+    clearUploads();
     saveCreds();
     bump();
     xSemaphoreGive(mtx);
 
     if (tok[0] && radioReady && net::connected()) {
         String resp;
-        postJson("/api/auth/logout", "{}", tok, resp);
+        requestJson("/api/auth/logout", "{}", tok, resp);
     }
     setStatus("Signed out");
+}
+
+// Parse one object at a time: a large club's list can exceed the space
+// available for a full cJSON tree. Never publish a partial list.
+bool compareSessions(const char* p) {
+    auto space = [&]() { p += strspn(p, " \t\r\n"); };
+    space();
+    if (*p++ != '[') return false;
+    space();
+    if (*p != ']') for (;;) {
+        cJSON* row = cJSON_ParseWithOpts(p, &p, false);
+        auto mine = cJSON_GetObjectItemCaseSensitive(row, "mine");
+        auto stored = cJSON_GetObjectItemCaseSensitive(row, "stored");
+        auto demo = cJSON_GetObjectItemCaseSensitive(row, "demo");
+        const char* id = jsonString(row, "id");
+        if (!*id || !cJSON_IsBool(mine) || !cJSON_IsBool(stored) || !cJSON_IsBool(demo)) {
+            cJSON_Delete(row);
+            return false;
+        }
+        if (cJSON_IsTrue(mine) && cJSON_IsTrue(stored) && !cJSON_IsTrue(demo)) {
+            int number = session_sync::sessionNumber(id);
+            uint32_t utc = rtclock::parseIsoUtc(jsonString(row, "started"));
+            for (int i = 0; i < checkCount; ++i) checks[i].compare(number, utc);
+        }
+        cJSON_Delete(row);
+        space();
+        if (*p == ']') break;
+        if (*p++ != ',') return false;
+    }
+    ++p;
+    space();
+    return !*p;
+}
+
+void doCheck() {
+    setStatus("Checking the analysis app...");
+    String body;
+    // /api/sessions also serves demos to signed-out users. A stale token
+    // must not make every session look like it needs uploading.
+    int code = requestJson("/api/auth/me", nullptr, savedToken, body);
+    cJSON* me = code == 200 ? cJSON_ParseWithOpts(body.c_str(), nullptr, true) : nullptr;
+    auto user = cJSON_GetObjectItemCaseSensitive(me, "user");
+    bool valid = user && !strcasecmp(jsonString(user, "email"), savedEmail);
+    bool expired = code == 401 || cJSON_IsNull(user);
+    cJSON_Delete(me);
+    if (!valid) {
+        setStatus(expired ? "Session expired. Sign in again in Settings." : "Couldn't verify your account.", true);
+        return;
+    }
+    body = "";
+    if (checkCancelled) return;
+    if (requestJson("/api/sessions", nullptr, savedToken, body) != 200 || !compareSessions(body.c_str())) {
+        setStatus("Couldn't check the analysis app. Please try again.", true);
+        return;
+    }
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    int done = 0;
+    bool changed = false;
+    for (int i = 0; i < checkCount; ++i) {
+        if (checks[i].match != session_sync::Match::Uploaded) continue;
+        if (done >= uploadedCount || uploaded[done] != checks[i].number) changed = true;
+        uploaded[done++] = checks[i].number;
+    }
+    changed |= uploadedCount != done;
+    uploadedCount = done;
+    if (changed) saveUploaded();
+    verified = true;
+    xSemaphoreGive(mtx);
+    setStatus("Session check complete");
 }
 
 void doUpload(int number, net::Transfer& transfer) {
@@ -567,6 +677,28 @@ void doUpload(int number, net::Transfer& transfer) {
     }
 }
 
+void doBatch(net::Transfer& transfer) {
+    for (int i = 0; i < checkCount; ++i) {
+        auto& item = checks[i];
+        if (item.number < 0 || item.match != session_sync::Match::Missing) continue;
+        if (stopping) {
+            setStatus("Upload stopped");
+            return;
+        }
+        xSemaphoreTake(mtx, portMAX_DELAY);
+        curUpload = item.number;
+        curPct = 0;
+        bump();
+        xSemaphoreGive(mtx);
+        doUpload(item.number, transfer);
+        if (item.match != session_sync::Match::Uploaded) {
+            verified = false;  // recheck before retrying an unconfirmed finish
+            return;
+        }
+    }
+    setStatus("Upload complete");
+}
+
 void workerTask(void*) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     JobKind k = job;
@@ -577,6 +709,7 @@ void workerTask(void*) {
 
     // End the scope explicitly before deleting the task: vTaskDelete does
     // not run C++ destructors and the BLE pause must always be released.
+    if (k == JobKind::Check) checkMarker = CHECK_IN_PROGRESS;
     {
         setStatus("Preparing Wi-Fi...");
         net::Transfer transfer("cloud");
@@ -584,17 +717,21 @@ void workerTask(void*) {
             doLogout((bool)transfer);
         } else if (!transfer) {
             setStatus("Radio busy - try again", true);
-        } else if (!transfer.ensureConnected()) {
-            setStatus("Wi-Fi connection failed - check Settings", true);
+        } else if (!transfer.ensureConnected(k == JobKind::Check ? &checkCancelled : nullptr)) {
+            if (k == JobKind::Check && checkCancelled) setStatus("Session check skipped");
+            else setStatus("Wi-Fi connection failed - check Settings", true);
         } else {
             switch (k) {
                 case JobKind::RequestCode: doRequestCode(jobEmail); break;
                 case JobKind::VerifyCode: doVerifyCode(jobEmail, jobCode); break;
                 case JobKind::Upload: doUpload(jobNumber, transfer); break;
+                case JobKind::Check: doCheck(); break;
+                case JobKind::Batch: doBatch(transfer); break;
                 default: break;
             }
         }
     }
+    if (k == JobKind::Check) checkMarker = 0;
     xSemaphoreTake(mtx, portMAX_DELAY);
     job = JobKind::None;
     curUpload = -1;
@@ -617,6 +754,9 @@ bool startWorker(JobKind kind) {
 }  // namespace
 
 void begin() {
+    interruptedCheck = esp_reset_reason() != ESP_RST_POWERON && checkMarker == CHECK_IN_PROGRESS;
+    checkMarker = 0;
+    if (interruptedCheck) Serial.println("[cloud] interrupted startup check; leaving Wi-Fi off");
     mtx = xSemaphoreCreateMutex();
     Preferences p;
     if (p.begin(NVS_NS, true)) {
@@ -626,6 +766,7 @@ void begin() {
         strlcpy(savedEmail, e.c_str(), sizeof(savedEmail));
         String t = p.getString("token", "");
         strlcpy(savedToken, t.c_str(), sizeof(savedToken));
+        if (savedToken[0]) strlcpy(savedOwner, p.getString("owner", "").c_str(), sizeof(savedOwner));
         size_t got = p.getBytes("done", uploaded, sizeof(uploaded));
         uploadedCount = (int)(got / sizeof(int16_t));
         p.end();
@@ -645,6 +786,30 @@ void email(char* out, size_t len) {
     xSemaphoreGive(mtx);
 }
 
+void ownerName(char* out, size_t len) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strlcpy(out, savedOwner, len);
+    xSemaphoreGive(mtx);
+}
+
+bool setOwnerName(const char* name) {
+    if (!name || !*name || strlen(name) > OWNER_MAX) return false;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    Preferences p;
+    bool ok = savedToken[0] && job == JobKind::None && p.begin(NVS_NS, false);
+    if (ok) {
+        ok = p.putString("owner", name) == strlen(name);
+        p.end();
+        if (ok) {
+            strlcpy(savedOwner, name, sizeof(savedOwner));
+            nvs_backup::markDirty();
+            bump();
+        }
+    }
+    xSemaphoreGive(mtx);
+    return ok;
+}
+
 void serverUrl(char* out, size_t len) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(out, savedUrl, len);
@@ -653,6 +818,11 @@ void serverUrl(char* out, size_t len) {
 
 void setServerUrl(const char* url) {
     xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job != JobKind::None) {
+        xSemaphoreGive(mtx);
+        return;
+    }
+    if (strcmp(savedUrl, url && url[0] ? url : DEFAULT_URL)) clearUploads();
     strlcpy(savedUrl, url && url[0] ? url : DEFAULT_URL, sizeof(savedUrl));
     saveCreds();
     bump();
@@ -697,6 +867,69 @@ bool uploadSession(int number) {
     }
     jobNumber = number;
     return startWorker(JobKind::Upload);
+}
+
+bool sessionCheckInterrupted() { return interruptedCheck; }
+
+void cancelCheck() { checkCancelled = true; }
+
+bool checkSessions() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (!checks) checks = (session_sync::Check*)heap_caps_calloc(MAX_UPLOADED, sizeof(*checks), MALLOC_CAP_SPIRAM);
+    if (!checks || !savedToken[0] || job != JobKind::None || logger::sessionOpen()) {
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    verified = false;
+    checkCancelled = false;
+    checkCount = 0;
+    recordings::Info info;
+    for (int i = 0; recordings::get(i, info); ++i) {
+        if (info.uploadable())
+            checks[checkCount++] = {(int16_t)info.number, info.startUtc, session_sync::Match::Missing};
+    }
+    return startWorker(JobKind::Check);
+}
+
+static int countMatches(session_sync::Match match) {
+    int count = 0;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job == JobKind::None && verified)
+        for (int i = 0; i < checkCount; ++i)
+            if (checks[i].number >= 0 && checks[i].match == match) ++count;
+    xSemaphoreGive(mtx);
+    return count;
+}
+
+int pendingUploads() { return countMatches(session_sync::Match::Missing); }
+int uploadConflicts() { return countMatches(session_sync::Match::Conflict); }
+
+bool uploadPending() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job != JobKind::None || !verified || logger::sessionOpen()) {
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    stopping = false;
+    return startWorker(JobKind::Batch);
+}
+
+void stopAfterCurrent() { stopping = true; }
+
+void forgetSession(int number) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job == JobKind::None) {
+        for (int i = 0; i < checkCount; ++i)
+            if (checks[i].number == number) checks[i].number = -1;
+        for (int i = 0; i < uploadedCount; ++i) {
+            if (uploaded[i] != number) continue;
+            uploaded[i] = uploaded[--uploadedCount];
+            saveUploaded();
+            bump();
+            break;
+        }
+    }
+    xSemaphoreGive(mtx);
 }
 
 bool isUploaded(int number) {
