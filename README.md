@@ -13,7 +13,7 @@ watch broadcasting HR. The built-in camera looks toward the bow, offline
 waterway maps sit on the microSD card, and every session is logged there for
 on-device review or GPX/TCX export. Runs standalone.
 
-![Main screen](shots/main.png)
+![Home screen](shots/main.png)
 
 ## Hardware
 
@@ -106,22 +106,65 @@ on a clean build.
 
 ## Using it
 
-The right-most bottom button cycles seven screens, eight once an
-[oar sensor](#oar-sensors-experimental) is paired. **Maps** is opened with **MAPS**
-on the Map screen between sessions (Wi-Fi is only used there). **GPS diagnostics** opens from the GPS status in the centre of the top bar, or
+### First start
+
+After the OpenRowCoach splash, tap **Sign up or sign in**. The Tab5 tries
+your saved Wi-Fi network first. Otherwise, choose a 2.4 GHz network and enter
+its password. Enter your email and the six-digit code from your inbox. The
+first sign-in creates your account. **Resend code** appears after 30 seconds.
+If you're already at the water, **Row offline** takes you to the heart rate
+check without an account. You can sign in later under Settings → ACCOUNT.
+
+The welcome screen uses the name from your profile at sign-in. If there's
+no name saved (including after upgrading an already signed-in tablet), type
+the name you'd like to see or tap **Back** to skip. You can change this
+greeting under Settings → ACCOUNT → **EDIT NAME**. It's local to the tablet.
+
+Put on your strap or turn on heart rate broadcasting on your watch.
+The Tab5 looks for your saved sensor and shows its name and live reading
+when available. Tap **Pair sensor** to find one, or **Pair another** to
+replace a saved sensor. You can choose a mode without waiting for a reading.
+
+On the welcome screen, tap **Standard mode** for Home, Map and Sessions,
+or **Advanced mode** to add Efficiency, Stroke, Plot and (when an oar sensor
+is paired) Crew. Both modes record the same data. The first choice waits for
+you. On later starts with a saved name and account, the Tab5 continues in
+your last mode after 10 seconds. Tap either mode to start sooner or switch.
+
+### Startup session check
+
+When signed in, the Tab5 checks your SD recordings against your own uploads
+in the analysis app over Wi-Fi. **Upload all** sends only missing sessions
+with an IMU file. If an existing session has the same number but its start
+time can't be matched, the Tab5 skips it to avoid overwriting it. **Stop
+after this session** finishes the current upload and leaves the rest for
+later. Tap **Go to Home** to skip the check or the offer and row offline.
+
+**Clean up** shows how many recordings are shorter than 30 seconds. Only
+**Delete from SD card** removes them, including any you haven't uploaded.
+Sessions lasting 30 seconds or more, unknown durations and copies in the
+analysis app are kept. Cleanup works offline.
+
+### Navigation
+
+The arrows at the bottom right cycle through the screens in your chosen mode.
+In Standard the order is Home, Map, Sessions, then Home again. In both modes,
+**Settings** opens only from the swipe-down menu. Tap **BACK** to return.
+**Maps** is opened with **MAPS**
+on the Map screen between sessions. **GPS diagnostics** opens from the GPS status in the centre of the top bar, or
 from **OPEN** on Settings → Sensors. **TARGETS** and **SEGMENTS** on the map
 open those lists. **BACK** returns to the screen you came from. Maps, GPS
 diagnostics, the target list, the segment list and the oar seat list are not part of the cycle.
 
 | Screen | Content |
 | --- | --- |
-| Main | eight metric tiles you can rearrange; optional camera or map picture-in-picture |
+| Home | eight metric tiles you can rearrange; optional camera or map picture-in-picture |
 | Map | offline waterway map with your position, heading, track, targets and segments |
 | Efficiency | metres per stroke against rate, efficiency score, rec:drive / check / bounce, coaching hint |
 | Stroke | one stroke split into catch, drive, finish, run and approach, against acceleration and GPS speed, with one coaching hint |
 | Crew | experimental: oar angle and catch / finish timing of every seat against the stroke seat (only with oar sensors paired) |
 | Plot | last 6 s of surge acceleration with catch, finish and threshold; IMU diagnostics |
-| Settings | **STROKE**, **DISPLAY**, **SENSORS** and **WIFI** tabs |
+| Settings | **STROKE**, **DISPLAY**, **SENSORS**, **WIFI**, **ACCOUNT** and **SYSTEM** tabs |
 | Sessions | recordings on the card: review, rename, delete |
 | Maps | download a library water, draw an area, or manage maps on the card |
 
@@ -132,15 +175,15 @@ session, tap **STOP**, then tap the red **CONFIRM** button in the same spot
 within four seconds. **RESET** works the same way, only while stopped. A tap
 elsewhere cancels the pending confirmation and acts on the new tap as usual.
 
-The fourth button is **PIP** on Main and map orientation on Map. On Efficiency
+The fourth button is **PIP** on Home and map orientation on Map. On Efficiency
 and Stroke, tap **CLEAR** then **CONFIRM** to clear that screen's reference.
 On Stroke, **CREW** sits beside **CLEAR** and still takes a single tap.
-The arrows go to the previous or next screen. To return directly to Main,
-swipe down and tap **METRICS**. Screens outside the cycle show BACK instead.
+The arrows go to the previous or next screen. To return directly to Home,
+swipe down and tap **HOME**. Screens outside the cycle show BACK instead.
 
 **Overview menu.** Swipe down from the top bar (about 2 cm) to open it. The top
-half has a tile for each screen of the cycle (Crew only with an oar sensor
-paired); tap one to go there. The bottom half has quick settings: **Theme**
+half has a tile for each screen in your mode and one for **Settings**.
+Tap a tile to go there. The bottom half has quick settings: **Theme**
 (day / night), **Brightness** (`-` and `+`), **Heart rate** and **Shelly button**
 (PAIR, or FORGET once paired) and **Restart** and **Power off** (tap twice, the
 second tap within a few seconds confirms, as in Settings). Close it by swiping up,
@@ -173,7 +216,7 @@ is off.
 ### GPS
 
 Tap the centre of the top bar, or **OPEN** on the GPS row in Settings → Sensors.
-The page is the same tile layout as the main screen.
+The page is the same tile layout as the Home screen.
 
 | Tile | Shows |
 | --- | --- |
@@ -190,11 +233,11 @@ Indoors the module can be powered and talking (`GPS on, searching`, 0 satellites
 HDOP 25.5) while the fix LED stays dark. That LED blinks only once the receiver
 has a lock. Put the unit by a window or outside; a fix needs a clear view of the sky.
 
-### Main screen
+### Home screen
 
 Eight tiles. Tap the right half of a tile for the next metric, the left half
 for the previous; the layout is remembered. The
-same eight slots are used in every layout, so the four big Main tiles are the
+same eight slots are used in every layout, so the four big Home tiles are the
 same four as the strip above the Map and full-width PIP. Duplicates are allowed.
 
 Default layout: split, rate, distance, time on top; dist/stroke, avg split,
@@ -254,11 +297,11 @@ press the button once within 15 seconds. **FORGET** removes it.
 | --- | --- |
 | Single | Next screen (BACK on screens outside the cycle) |
 | Double | Previous screen |
-| Triple | Picture-in-picture: off, camera, map (goes to the main screen first) |
+| Triple | Picture-in-picture: off, camera, map (goes to the Home screen first) |
 | Long press (release after about a second) | Start a session, or stop it when one is running |
 | Keep holding (about 4 seconds, no release) | Reset a stopped session, like RESET then CONFIRM on the touchscreen |
-| Double click, then hold | Main screen |
-| Triple click, then hold | Stroke screen |
+| Double click, then hold | Home screen |
+| Triple click, then hold | Stroke screen (Advanced only) |
 
 The serial monitor logs every event (`[remote] ...`). Do not click five times
 quickly: that puts the button into Zigbee pairing mode. Over serial, `1` to `7`
@@ -625,7 +668,7 @@ on the water yet.
 
 ### Settings
 
-Five tabs. Values are kept in flash.
+Six tabs. Values are kept in flash.
 
 **STROKE**
 
@@ -666,6 +709,12 @@ keyboard (**SYM** for symbols). Tap the saved network to join it again without
 retyping. **RESCAN** looks again. The top bar shows `WIFI` once it is connected.
 Wi-Fi still turns off when you leave Settings, except while the Maps screen is
 open.
+
+**ACCOUNT**
+
+Enter your email, tap **SEND CODE**, then enter the six-digit code and tap
+**SIGN IN**. Once signed in, **EDIT NAME** changes the welcome name without
+changing your online profile. **SIGN OUT** clears the stored greeting.
 
 **SYSTEM**
 
@@ -802,7 +851,7 @@ The scripts in `tools/` do this.
 | --- | --- |
 | `N` | next screen |
 | `M` | open Maps (refused while recording) |
-| `C` | cycle PIP off / camera / map (Main) |
+| `C` | cycle PIP off / camera / map (Home) |
 | `V` | picture-in-picture ↔ full width |
 | `H` | cycle map head-up / bow-up / north-up |
 | `+` / `-` | zoom the map |

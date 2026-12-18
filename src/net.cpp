@@ -234,12 +234,13 @@ Transfer::~Transfer() {
     xSemaphoreGive(radio);
 }
 
-bool Transfer::ensureConnected() {
-    if (!acquired) return false;
+bool Transfer::ensureConnected(const std::atomic<bool>* cancelled) {
+    if (!acquired || (cancelled && *cancelled)) return false;
     if (connected()) return true;
     joinRequested = true;
     uint32_t start = millis();
     while (millis() - start < CONNECT_TIMEOUT_MS + 3000) {
+        if (cancelled && *cancelled) break;
         if (!joinRequested && state() != State::Connecting) return connected();
         vTaskDelay(pdMS_TO_TICKS(50));
     }
@@ -376,6 +377,8 @@ const Ap* ap(int index) {
 }
 
 bool hasStoredNetwork() { return !savedSsid.isEmpty(); }
+
+const char* storedSsid() { return savedSsid.c_str(); }
 
 State state() { return st; }
 

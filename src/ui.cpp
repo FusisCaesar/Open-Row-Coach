@@ -23,8 +23,10 @@
 #include "map_job.h"
 #include "map_view.h"
 #include "maps_ui.h"
+#include "navigation.h"
 #include "net.h"
 #include "oars.h"
+#include "press_feedback.h"
 #include "remote.h"
 #include "metrics.h"
 #include "race_start.h"
@@ -32,6 +34,7 @@
 #include "segments.h"
 #include "sessions_ui.h"
 #include "settings.h"
+#include "startup_ui.h"
 #include "stroke_anatomy.h"
 #include "sysinfo.h"
 #include "tap_confirm.h"
@@ -64,14 +67,7 @@ constexpr int ROW_H = 67;
 constexpr int PLOT_POINTS = 600;   // 6 s at 100 Hz
 constexpr float PLOT_RANGE_G = 0.6f;
 
-// The arrow buttons step through the first CYCLE screens. Maps opens from the Map
-// screen; GPS diagnostics opens from the top bar; the target and segment lists
-// open from the map. None of those is part of the cycle.
-// Screens from Sessions on draw their own content area (sessions_ui, maps_ui).
-// Crew (oar sensors) is part of the cycle but skipped while no oar sensor is paired. The oar seat
-// list opens from Settings -> SENSORS and from the Crew screen.
-enum class Screen { Main, Map, Efficiency, Stroke, Crew, Plot, Settings, Sessions, Maps, Gps, Targets, Segments, OarSeats };
-constexpr int CYCLE = 8;
+using navigation::Screen;
 enum PipMode : uint8_t { PipOff = 0, PipCamera = 1, PipMap = 2 };
 // Efficiency screen: chart on the left, score and technique on the right, coaching hint below.
 constexpr int EFF_H = BTN_Y - ROW_H - BAR_H;
@@ -101,10 +97,11 @@ M5Canvas crewC(&M5.Display);    // crew screen: oar fan and seat table, above th
 bool crewAvailable();
 void cancelOarPairing();
 
-Screen screen = Screen::Main;
-Screen gpsBack = Screen::Main;
-Screen tgtBack = Screen::Main;
-Screen segBack = Screen::Main;
+Screen screen = Screen::Home;
+Screen gpsBack = Screen::Home;
+Screen tgtBack = Screen::Home;
+Screen segBack = Screen::Home;
+Screen settingsBack = Screen::Home;
 const Theme* th = &NIGHT;
 bool forceRedraw = true;
 camera::Status camShown = camera::Status::Off;
@@ -387,12 +384,12 @@ int tileSlotAt(int x, int y, int* tileLeft = nullptr, int* tileW = nullptr) {
     };
     if (y < BAR_H || y >= BTN_Y) return -1;
     const Settings& s = settings::get();
-    bool topStrip = screen == Screen::Map || (screen == Screen::Main && s.pipMode != PipOff && s.camFull);
+    bool topStrip = screen == Screen::Map || (screen == Screen::Home && s.pipMode != PipOff && s.camFull);
     if (topStrip) {
         if (y < BAR_H + SMALL_H) return hit(x / SMALL_W, (x / SMALL_W) * SMALL_W, SMALL_W);
         return -1;
     }
-    if (screen != Screen::Main) return -1;
+    if (screen != Screen::Home) return -1;
     if (s.pipMode != PipOff) {
         if (x < PIP_W && y >= BAR_H && y < BAR_H + PIP_H) return -1;
         if (x >= BIG_W && y >= BAR_H && y < BAR_H + BIG_H) return hit(0, BIG_W, BIG_W);
@@ -451,6 +448,7 @@ void drawButton(int idx, const char* label, bool enabled, bool lit = false, bool
     if (!changed(btnCache[idx], key)) return;
     btnC.fillSprite(th->bg);
     buttonFace(8, BTN_W - 16, label, enabled, lit, armed);
+    if (enabled) press::outline(btnC, 8, 8, BTN_W - 16, BTN_H - 16, 18, CONTENT_H, idx * BTN_W);
     fb::push(btnC, idx * BTN_W, BTN_Y);
 }
 
@@ -464,6 +462,8 @@ void drawSplitButton(const char* primary, bool lit, const char* secondary, Actio
     constexpr int half = BTN_W / 2;
     buttonFace(8, half - 12, primary, true, lit, false);
     buttonFace(half + 4, half - 12, secondary, true, false, armed);
+    press::outline(btnC, 8, 8, half - 12, BTN_H - 16, 18, CONTENT_H, 3 * BTN_W);
+    press::outline(btnC, half + 4, 8, half - 12, BTN_H - 16, 18, CONTENT_H, 3 * BTN_W);
     fb::push(btnC, 3 * BTN_W, BTN_Y);
 }
 
@@ -484,6 +484,7 @@ void drawNavButton() {
         int cx = x0 + w / 2;
         int dir = side == 0 ? -1 : 1;
         c.fillTriangle(cx + dir * 22, cy, cx - dir * 16, cy - 30, cx - dir * 16, cy + 30, th->btnText);
+        press::outline(c, x0, top, w, h, 18, CONTENT_H, 4 * BTN_W);
     }
     fb::push(c, 4 * BTN_W, BTN_Y);
 }
@@ -676,7 +677,7 @@ void drawButtons(const metrics::View& v) {
     }
 
     // Button 3 depends on the screen: picture-in-picture mode on Main, map orientation on Map.
-    if (screen == Screen::Main) {
+    if (screen == Screen::Home) {
         const char* pip = s.pipMode == PipCamera ? "PIP: CAM" : s.pipMode == PipMap ? "PIP: MAP" : "PIP: OFF";
         drawButton(3, pip, true, s.pipMode != PipOff);
     } else if (screen == Screen::Map) {
@@ -698,7 +699,7 @@ void drawButtons(const metrics::View& v) {
         drawButton(3, "", false);
     }
 
-    if (screen == Screen::Gps || screen == Screen::Targets || screen == Screen::Segments ||
+    if (screen == Screen::Settings || screen == Screen::Gps || screen == Screen::Targets || screen == Screen::Segments ||
         screen == Screen::OarSeats) {
         drawButton(4, "BACK", true);
         return;
@@ -1398,7 +1399,7 @@ constexpr int WIFI_SUB = 52;
 int settingsTab = 0;
 Cache setTabCache, setRowCache[SET_ROWS], wifiCache, acctCache;
 bool wifiEditing = false;
-enum class AcctEdit : uint8_t { None, Email, Code, Url } acctEdit = AcctEdit::None;
+enum class AcctEdit : uint8_t { None, Email, Code, Url, Owner } acctEdit = AcctEdit::None;
 char acctEmail[96] = "";
 char acctCode[16] = "";
 char wifiJoin[33] = "";
@@ -1525,13 +1526,14 @@ void drawSettingsTabs() {
         c.fillRoundRect(i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14, on ? th->accent : th->btn);
         c.setTextColor(on ? th->bg : th->btnText);
         c.drawString(SET_TABS[i].name, i * tw + tw / 2, SET_TAB_H / 2);
+        press::outline(c, i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14);
     }
     c.drawFastHLine(0, SET_TAB_H - 1, W, th->dim);
     fb::push(c, 0, BAR_H);
 }
 
 // One setting in a cell of the row: the whole width, or half of it when two settings share the row.
-void drawSettingCell(M5Canvas& c, int r, int x0, int cw) {
+void drawSettingCell(M5Canvas& c, int r, int x0, int cw, int top) {
     char label[48], value[24];
     settingText(r, label, sizeof(label), value, sizeof(value));
     const int right = x0 + cw - 20;
@@ -1547,6 +1549,7 @@ void drawSettingCell(M5Canvas& c, int r, int x0, int cw) {
     auto iconButton = [&](int x, icons::Icon icon) {
         c.fillSmoothRoundRect(x, by, SET_ICON, SET_ICON, 16, th->btn);
         icons::draw(c, icon, x + SET_ICON / 2, by + SET_ICON / 2, 34, th->btnText, th->btn);
+        press::outline(c, x, by, SET_ICON, SET_ICON, 16, top);
     };
     if (isNumeric(r)) {
         c.drawString(value, minusX - 24, mid);
@@ -1566,9 +1569,12 @@ void drawSettingCell(M5Canvas& c, int r, int x0, int cw) {
         const char* btn = settingButton(r);
         if (c.textWidth(btn) > SET_TEXT_BTN_W - 20) c.setFont(&fonts::FreeSansBold12pt7b);
         c.drawString(btn, bx + SET_TEXT_BTN_W / 2, mid);
+        press::outline(c, bx, by, SET_TEXT_BTN_W, SET_ICON, 16, top);
     } else {
         icons::drawSwitch(c, right - SET_SWITCH_W, (SET_ROW_H - SET_SWITCH_H) / 2, SET_SWITCH_W, SET_SWITCH_H,
                           switchState(r) == 1, th->accent, th->btn, th->bg);
+        press::outline(c, right - SET_SWITCH_W, (SET_ROW_H - SET_SWITCH_H) / 2, SET_SWITCH_W, SET_SWITCH_H,
+                       SET_SWITCH_H / 2, top);
     }
 }
 
@@ -1586,17 +1592,18 @@ void drawSettingRow(int slot, int left, int rightRow) {
     if (!changed(setRowCache[slot], key)) return;
     M5Canvas& c = setC;
     c.fillSprite(th->bg);
+    int top = SET_TAB_H + slot * SET_ROW_H;
     if (left >= 0) {
         c.drawFastHLine(0, SET_ROW_H - 1, W, th->dim);
         if (rightRow >= 0) {
-            drawSettingCell(c, left, 0, W / 2);
-            drawSettingCell(c, rightRow, W / 2, W / 2);
+            drawSettingCell(c, left, 0, W / 2, top);
+            drawSettingCell(c, rightRow, W / 2, W / 2, top);
             c.drawFastVLine(W / 2, 12, SET_ROW_H - 24, th->dim);
         } else {
-            drawSettingCell(c, left, 0, W);
+            drawSettingCell(c, left, 0, W, top);
         }
     }
-    fb::push(c, 0, BAR_H + SET_TAB_H + slot * SET_ROW_H);
+    fb::push(c, 0, BAR_H + top);
 }
 void enterWifiTab() {
     wifiScroll = 0;
@@ -1620,11 +1627,13 @@ void drawWifiTabs(M5Canvas& c) {
         c.fillRoundRect(i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14, on ? th->accent : th->btn);
         c.setTextColor(on ? th->bg : th->btnText);
         c.drawString(SET_TABS[i].name, i * tw + tw / 2, SET_TAB_H / 2);
+        press::outline(c, i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14);
     }
     c.drawFastHLine(0, SET_TAB_H - 1, W, th->dim);
 }
 
 void drawWifi() {
+    if (wifiScroll > wifiMaxScroll()) wifiScroll = wifiMaxScroll();
     uint32_t passHash = 0;
     if (wifiEditing)
         for (const char* p = osk::text(); *p; ++p) passHash = passHash * 33 + (uint8_t)*p;
@@ -1645,19 +1654,35 @@ void drawWifi() {
         snprintf(title, sizeof(title), "Password for %s", wifiJoin);
         c.drawString(title, 24, 28);
         Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
-        osk::draw(c, 48, pal);
+        osk::draw(c, 48, pal, "JOIN");
         fb::push(c, 0, BAR_H);
         return;
     }
 
-    drawWifiTabs(c);
+    if (startup::wifi()) {
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextSize(1);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->fg);
+        c.drawString("Choose a 2.4 GHz Wi-Fi network to sign in", 24, SET_TAB_H / 2);
+        c.fillSmoothRoundRect(W - 210, 4, 190, SET_TAB_H - 8, 14, th->btn);
+        press::outline(c, W - 210, 4, 190, SET_TAB_H - 8, 14);
+        c.setTextColor(th->btnText);
+        c.setTextDatum(middle_center);
+        c.drawString("Back", W - 115, SET_TAB_H / 2);
+    } else drawWifiTabs(c);
     int y = SET_TAB_H;
     c.drawFastHLine(0, y + WIFI_HEAD - 1, W, th->dim);
     c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextSize(1);
     c.setTextDatum(middle_left);
     c.setTextColor(th->fg);
-    const char* saved = net::hasStoredNetwork() && net::ssid()[0] ? net::ssid() : "No network saved";
+    const char* saved = net::hasStoredNetwork() ? net::storedSsid() : "No network saved";
+    if (startup::wifi()) {
+        if (net::state() == net::State::Connecting) saved = net::ssid();
+        else if (net::state() == net::State::Failed) saved = "Can't connect. Check the password and try again.";
+        else if (!net::hasStoredNetwork()) saved = "Tap your network below.";
+    }
     c.drawString(saved, 24, y + WIFI_HEAD / 2);
     const char* status = "OFF";
     uint16_t statusColor = th->label;
@@ -1670,12 +1695,15 @@ void drawWifi() {
     int bx = W - 20 - SET_TEXT_BTN_W;
     c.setTextDatum(middle_right);
     c.setTextColor(statusColor);
-    if (net::hasStoredNetwork()) {
+    if (startup::wifi()) {
+        if (net::state() == net::State::Connecting) c.drawString("Connecting...", W - 24, y + WIFI_HEAD / 2);
+    } else if (net::hasStoredNetwork()) {
         c.drawString(status, bx - 24, y + WIFI_HEAD / 2);
         c.fillSmoothRoundRect(bx, y + (WIFI_HEAD - SET_ICON) / 2, SET_TEXT_BTN_W, SET_ICON, 16, th->btn);
         c.setTextDatum(middle_center);
         c.setTextColor(th->btnText);
         c.drawString("FORGET", bx + SET_TEXT_BTN_W / 2, y + WIFI_HEAD / 2);
+        press::outline(c, bx, y + (WIFI_HEAD - SET_ICON) / 2, SET_TEXT_BTN_W, SET_ICON, 16);
     } else {
         c.drawString(status, W - 24, y + WIFI_HEAD / 2);
     }
@@ -1695,6 +1723,7 @@ void drawWifi() {
     c.setTextDatum(middle_center);
     c.setTextColor(th->btnText);
     c.drawString(net::scanning() ? "SCAN..." : "RESCAN", rx + 85, y + WIFI_SUB / 2);
+    press::outline(c, rx, y + (WIFI_SUB - 44) / 2, 170, 44, 12);
 
     int listTop = wifiListTop();
     int n = net::apCount();
@@ -1706,9 +1735,10 @@ void drawWifi() {
     }
     for (int i = 0; i < n; i++) {
         int ry = listTop + i * WIFI_ROW - wifiScroll;
-        if (ry < listTop || ry >= c.height()) continue;
+        if (ry + WIFI_ROW <= listTop || ry >= c.height()) continue;
         const net::Ap* a = net::ap(i);
         if (!a) continue;
+        c.setClipRect(0, listTop, W, c.height() - listTop);
         c.drawFastHLine(0, ry + WIFI_ROW - 1, W, th->dim);
         bool current = net::ssid()[0] && strcmp(a->ssid, net::ssid()) == 0 &&
                        (net::connected() || net::state() == net::State::Connecting);
@@ -1722,14 +1752,17 @@ void drawWifi() {
         c.setTextDatum(middle_right);
         c.setTextColor(th->label);
         c.drawString(side, W - 24, ry + WIFI_ROW / 2);
+        if (press::touch.y >= listTop && net::state() != net::State::Connecting)
+            press::outline(c, 4, ry, W - 8, WIFI_ROW, 12);
+        c.clearClipRect();
     }
     fb::push(c, 0, BAR_H);
 }
 
 void onWifiTap(int x, int y) {
     int cy = y - BAR_H;
+    if (cy < 0 || y >= BTN_Y) return;
     if (wifiEditing) {
-        Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
         osk::Result r = osk::tap(x, cy, W, 48);
         if (r == osk::Result::Save) {
             net::connect(wifiJoin, osk::text(), Serial);
@@ -1739,6 +1772,10 @@ void onWifiTap(int x, int y) {
         }
         forceRedraw = true;
         return;
+    }
+    if (startup::wifi()) {
+        if (cy < SET_TAB_H && x >= W - 210) startup::tap(x, cy);
+        if (cy < SET_TAB_H + WIFI_HEAD || net::state() == net::State::Connecting) return;
     }
     if (cy >= SET_TAB_H && cy < SET_TAB_H + WIFI_HEAD) {
         int bx = W - 20 - SET_TEXT_BTN_W;
@@ -1763,7 +1800,8 @@ void onWifiTap(int x, int y) {
     const net::Ap* a = net::ap(i);
     if (!a) return;
     strlcpy(wifiJoin, a->ssid, sizeof(wifiJoin));
-    bool saved = net::hasStoredNetwork() && strcmp(wifiJoin, net::ssid()) == 0;
+    bool saved = strcmp(wifiJoin, net::storedSsid()) == 0 &&
+                 !(net::state() == net::State::Failed && strcmp(wifiJoin, net::ssid()) == 0);
     if (a->open || saved) net::connect(saved ? nullptr : wifiJoin, saved ? nullptr : "", Serial);
     else {
         osk::start("", 63, osk::Kind::Secret);
@@ -1791,6 +1829,7 @@ void drawAccount() {
         c.setTextColor(th->fg);
         const char* title = acctEdit == AcctEdit::Email ? "Account e-mail"
                             : acctEdit == AcctEdit::Code ? "6-digit login code"
+                            : acctEdit == AcctEdit::Owner ? "Welcome name on this Tab5"
                                                          : "Upload server URL";
         c.drawString(title, 24, 28);
         Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
@@ -1812,6 +1851,7 @@ void drawAccount() {
         c.setTextDatum(middle_center);
         c.setTextColor(accent && !busy ? th->bg : th->btnText);
         c.drawString(label, bx + 110, ry + SET_ROW_H / 2);
+        if (!busy) press::outline(c, bx, ry + (SET_ROW_H - SET_ICON) / 2, 220, SET_ICON, 16);
     };
 
     char url[96];
@@ -1840,6 +1880,20 @@ void drawAccount() {
         c.setTextColor(th->fg);
         c.drawString(url, 24, y + 60);
         drawBtn(y, "EDIT URL", false);
+        y += SET_ROW_H;
+
+        char owner[cloud::OWNER_MAX + 1];
+        cloud::ownerName(owner, sizeof(owner));
+        c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->label);
+        c.drawString("WELCOME NAME ON THIS TAB5", 24, y + 26);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        if (c.textWidth(owner) > bx - 48) c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextColor(th->fg);
+        c.drawString(owner[0] ? owner : "Tap to add your name", 24, y + 60);
+        drawBtn(y, "EDIT NAME", false);
         y += SET_ROW_H;
     } else {
         // Row 0: Email + Send code
@@ -1901,6 +1955,10 @@ void onAccountTap(int x, int y) {
             if (acctEdit == AcctEdit::Email) strlcpy(acctEmail, osk::text(), sizeof(acctEmail));
             else if (acctEdit == AcctEdit::Code) strlcpy(acctCode, osk::text(), sizeof(acctCode));
             else if (acctEdit == AcctEdit::Url) cloud::setServerUrl(osk::text());
+            else if (acctEdit == AcctEdit::Owner && !cloud::setOwnerName(osk::text())) {
+                showHint("Enter a name to save");
+                return;
+            }
             acctEdit = AcctEdit::None;
         } else if (r == osk::Result::Cancel) {
             acctEdit = AcctEdit::None;
@@ -1923,20 +1981,25 @@ void onAccountTap(int x, int y) {
             cloud::serverUrl(url, sizeof(url));
             osk::start(url, sizeof(url) - 1, osk::Kind::Plain);
             acctEdit = AcctEdit::Url;
+        } else if (row == 2) {
+            char owner[cloud::OWNER_MAX + 1];
+            cloud::ownerName(owner, sizeof(owner));
+            osk::start(owner, cloud::OWNER_MAX);
+            acctEdit = AcctEdit::Owner;
         }
     } else {
         if (row == 0) {
             if (onBtn && acctEmail[0]) {
                 cloud::requestCode(acctEmail);
             } else if (!onBtn) {
-                osk::start(acctEmail, sizeof(acctEmail) - 1, osk::Kind::Plain);
+                osk::start(acctEmail, sizeof(acctEmail) - 1, osk::Kind::Email);
                 acctEdit = AcctEdit::Email;
             }
         } else if (row == 1) {
             if (onBtn && acctEmail[0] && acctCode[0]) {
                 cloud::verifyCode(acctEmail, acctCode);
             } else if (!onBtn) {
-                osk::start(acctCode, 10, osk::Kind::Secret);
+                osk::start(acctCode, 6, osk::Kind::Code);
                 acctEdit = AcctEdit::Code;
             }
         } else if (row == 2) {
@@ -2144,8 +2207,8 @@ void clearScreen();
 
 PipMode pipMode() { return (PipMode)settings::get().pipMode; }
 
-bool cameraVisible() { return screen == Screen::Main && pipMode() == PipCamera; }
-bool mapOnMain() { return screen == Screen::Main && pipMode() == PipMap; }
+bool cameraVisible() { return !startup::active() && screen == Screen::Home && pipMode() == PipCamera; }
+bool mapOnMain() { return screen == Screen::Home && pipMode() == PipMap; }
 
 // Rectangle of the Main-screen corner content (camera or PIP map).
 void contentRect(int& x, int& y, int& w, int& h) {
@@ -2375,6 +2438,19 @@ bool placeButtonHit(int px, int py, bool save) {
 
 void pushMap(M5Canvas* cv, int sx, int sy) {
     if (modalOpen()) return;
+    // The map renderer runs on a worker. Apply touch feedback here on the
+    // UI thread, using the same canvas rectangles as the tap handlers.
+    auto highlight = [&](int x, int y, int w, int h, int radius = 10) {
+        press::outline(*cv, x, y, w, h, radius, sy - BAR_H, sx);
+    };
+    if (mapFullShown() && press::touch.visible) {
+        bool large = metrics::view().state == metrics::State::Running;
+        int x, y, w, h, r = large ? 16 : 12;
+        if (mapview::zoomInRect(*cv, x, y, w, h, large)) highlight(x, y, w, h, r);
+        if (mapview::zoomOutRect(*cv, x, y, w, h, large)) highlight(x, y, w, h, r);
+        if (mapview::orientationRect(*cv, x, y, w, h, large)) highlight(x, y, w, h, r);
+        if (!mapFollow && mapview::recenterRect(*cv, x, y, w, h, large)) highlight(x, y, w, h, r);
+    }
     cv->setFont(&fonts::FreeSansBold12pt7b);
     cv->setTextSize(1);
     cv->setTextDatum(middle_center);
@@ -2383,6 +2459,7 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
         cv->drawRoundRect(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H, 10, th->dim);
         cv->setTextColor(th->btnText);
         cv->drawString("MAPS", MAPS_BTN_X + MAPS_BTN_W / 2, MAPS_BTN_Y + MAPS_BTN_H / 2);
+        highlight(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H);
     }
     if (screen == Screen::Map) {
         int x, y, w, h;
@@ -2392,12 +2469,14 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
         cv->drawRoundRect(x, y, w, h, 10, th->dim);
         cv->setTextColor(lit ? th->bg : th->btnText);
         cv->drawString("TARGETS", x + w / 2, y + h / 2);
+        highlight(x, y, w, h);
         segmentsButtonRect(x, y, w, h);
         lit = segments::selected() >= 0 || segPlacing;
         cv->fillRoundRect(x, y, w, h, 10, lit ? th->accent : th->btn);
         cv->drawRoundRect(x, y, w, h, 10, th->dim);
         cv->setTextColor(lit ? th->bg : th->btnText);
         cv->drawString("SEGMENTS", x + w / 2, y + h / 2);
+        highlight(x, y, w, h);
         const char* segName = segments::selectedName();
         if (segName[0] && !segPlacing) {
             editButtonRect(x, y, w, h);
@@ -2405,6 +2484,7 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
             cv->drawRoundRect(x, y, w, h, 10, th->dim);
             cv->setTextColor(segMapEdit ? th->bg : th->btnText);
             cv->drawString(segMapEdit ? "EDITING" : "EDIT", x + w / 2, y + h / 2);
+            highlight(x, y, w, h);
             int nx = x + w + 16;
             int nw = cv->width() - nx - 56;
             if (nw > 80) {
@@ -2432,10 +2512,12 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
             cv->drawRoundRect(ux, uy, uw, uh, 10, th->dim);
             cv->setTextColor(segDraftN > 0 ? th->btnText : th->dim);
             cv->drawString("UNDO", ux + uw / 2, uy + uh / 2);
+            if (segDraftN > 0) highlight(ux, uy, uw, uh);
             cv->fillRoundRect(vx, vy, vw, vh, 10, ready ? th->accent : th->btn);
             cv->drawRoundRect(vx, vy, vw, vh, 10, th->dim);
             cv->setTextColor(ready ? th->bg : th->dim);
             cv->drawString("SAVE", vx + vw / 2, vy + vh / 2);
+            if (ready) highlight(vx, vy, vw, vh);
             cv->setTextDatum(middle_left);
             cv->setTextColor(th->label);
             char cap[40];
@@ -2899,6 +2981,7 @@ void drawGps() {
 // ---- input -----------------------------------------------------------------
 
 void clearScreen() {
+    press::touch.cancel();
     M5.Display.fillScreen(th->bg);
     forceRedraw = true;
 }
@@ -2943,7 +3026,7 @@ void openGps() {
 }
 
 void closeGps() {
-    setScreen(gpsBack == Screen::Gps ? Screen::Main : gpsBack);
+    setScreen(gpsBack == Screen::Gps ? Screen::Home : gpsBack);
 }
 
 constexpr int TGT_HEAD = 80;
@@ -3068,6 +3151,7 @@ void drawTargets() {
         c.drawString(dist, rx - 16, ry + TGT_ROW / 2);
         auto textBtn = [&](int x, const char* label, bool armed) {
             c.fillSmoothRoundRect(x, ry + (TGT_ROW - 52) / 2, TGT_BTN_W, 52, 12, armed ? th->warn : th->btn);
+            press::outline(c, x, ry + (TGT_ROW - 52) / 2, TGT_BTN_W, 52, 12);
             c.setTextDatum(middle_center);
             c.setTextColor(armed ? TFT_WHITE : th->btnText);
             c.drawString(label, x + TGT_BTN_W / 2, ry + TGT_ROW / 2);
@@ -3469,6 +3553,7 @@ void drawSegments() {
             c.drawString("Opposite runs the course back the other way.", 24, 156);
             auto choice = [&](int x, const char* label) {
                 c.fillSmoothRoundRect(x, 220, 460, 88, 16, th->btn);
+                press::outline(c, x, 220, 460, 88, 16);
                 c.setTextDatum(middle_center);
                 c.setFont(&fonts::FreeSansBold18pt7b);
                 c.setTextColor(th->btnText);
@@ -3534,6 +3619,7 @@ void drawSegments() {
         c.setTextDatum(middle_center);
         c.setTextColor(ready ? th->bg : th->dim);
         c.drawString("SAVE", ax + 75, 38);
+        if (ready) press::outline(c, ax, 12, 150, 52, 12);
     } else {
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextDatum(middle_left);
@@ -3544,6 +3630,7 @@ void drawSegments() {
         c.setTextDatum(middle_center);
         c.setTextColor(th->btnText);
         c.drawString("NEW", ax + 75, 36);
+        press::outline(c, ax, 10, 150, 52, 12);
     }
     c.drawFastHLine(0, segHead() - 1, W, th->dim);
 
@@ -3552,6 +3639,7 @@ void drawSegments() {
         uint16_t fill = armed ? th->warn : th->btn;
         c.fillSmoothRoundRect(x, y, SEG_ICON, SEG_ICON, 16, fill);
         icons::draw(c, icon, x + SEG_ICON / 2, y + SEG_ICON / 2, 36, armed ? TFT_WHITE : th->btnText, fill);
+        press::outline(c, x, y, SEG_ICON, SEG_ICON, 16);
     };
 
     if (segBuilding) {
@@ -3754,7 +3842,7 @@ void onSegmentsTap(int x, int y) {
 }
 
 bool rowingScreen() {
-    return screen == Screen::Main || screen == Screen::Map || screen == Screen::Efficiency ||
+    return screen == Screen::Home || screen == Screen::Map || screen == Screen::Efficiency ||
            screen == Screen::Stroke || screen == Screen::Crew || screen == Screen::Plot;
 }
 
@@ -3786,7 +3874,7 @@ void armRace() {
     }
     segMapEdit = false;
     segments::prepareStart(raceStart.armed);
-    if (screen != Screen::Map) setScreen(Screen::Main);
+    if (screen != Screen::Map) setScreen(Screen::Home);
     forceRedraw = true;
 }
 
@@ -4497,6 +4585,7 @@ void drawCrew() {
     c.setTextColor(th->fg);
     c.drawString(i18n::tr(i18n::CrewTitle), 24, CREW_HEAD / 2);
     c.fillSmoothRoundRect(LINE_UP_X, 3, LINE_UP_W, CREW_HEAD - 6, 10, v.lineUp ? th->accent : th->btn);
+    press::outline(c, LINE_UP_X, 3, LINE_UP_W, CREW_HEAD - 6, 10);
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextDatum(middle_center);
     c.setTextColor(v.lineUp ? th->bg : th->btnText);
@@ -4640,6 +4729,7 @@ struct OarButton {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_center);
         c.drawString(text, x + w / 2, y + OAR_BTN_H / 2);
+        press::outline(c, x, y, w, OAR_BTN_H, 12);
     }
 };
 
@@ -4684,6 +4774,7 @@ void drawSeatList(M5Canvas& c, const oars::View& v) {
             c.drawString(info, x, mid);
         }
         c.fillSmoothRoundRect(1144, ry + 6, 112, SEATS_ROW - 12, 12, th->btn);
+        press::outline(c, 1144, ry + 6, 112, SEATS_ROW - 12, 12);
         c.setTextDatum(middle_center);
         c.setTextColor(th->btnText);
         c.drawString("OPEN", 1200, mid);
@@ -4874,6 +4965,10 @@ void onSeatsTap(int x, int y, const TapConfirm& previous) {
     showHint(msg);
 }
 
+navigation::Screens screens() {
+    return {settings::get().advanced, crewAvailable()};
+}
+
 // BACK from the race result and the screens that are not part of the cycle. False when none is open.
 bool backFromOverlay() {
     if (race.open) {
@@ -4896,46 +4991,42 @@ bool backFromOverlay() {
         closeSegments();
         return true;
     }
+    if (screen == Screen::Settings) {
+        setScreen(screens().inCycle(settingsBack) ? settingsBack : Screen::Home);
+        return true;
+    }
+    if (screen == Screen::Maps) {
+        setScreen(Screen::Map);
+        return true;
+    }
     return false;
 }
 
 void nextScreen() {
-    if (backFromOverlay()) return;
-    if (screen == Screen::Maps) {
-        setScreen(Screen::Map);
-        return;
-    }
-    Screen n = (Screen)(((int)screen + 1) % CYCLE);
-    if (n == Screen::Crew && !crewAvailable()) n = (Screen)(((int)n + 1) % CYCLE);
-    setScreen(n);
+    if (!backFromOverlay()) setScreen(screens().step(screen, 1));
 }
 
 void prevScreen() {
-    if (backFromOverlay()) return;
-    if (screen == Screen::Maps) {
-        setScreen(Screen::Map);
-        return;
-    }
-    Screen n = (Screen)(((int)screen + CYCLE - 1) % CYCLE);
-    if (n == Screen::Crew && !crewAvailable()) n = (Screen)(((int)n + CYCLE - 1) % CYCLE);
-    setScreen(n);
+    if (!backFromOverlay()) setScreen(screens().step(screen, -1));
 }
 
-// Jump to a screen of the cycle from anywhere, closing whatever is open on top first.
+// The overview and direct remote shortcuts share the same mode restrictions.
 void goToScreen(Screen target) {
+    if (!screens().enabled(target)) return;
     if (race.open) dismissRace();
     for (int i = 0; i < 6 && screen == Screen::Targets; i++) closeTargets();
     for (int i = 0; i < 6 && screen == Screen::Segments; i++) closeSegments();
+    if (target == Screen::Settings && screen != Screen::Settings) settingsBack = screen;
     setScreen(target);
 }
 
 // ---- pull-down overview menu -------------------------------------------------
-// Swipe down from the top bar: a tile per screen of the cycle, then quick settings (theme, brightness, the
+// Swipe down from the top bar: the current mode's screens and Settings, then quick settings (theme, brightness, the
 // heart rate sensor, the Shelly button, restart, power off). Swipe up, the top bar or CLOSE closes it.
 
 constexpr int MENU_SWIPE_PX = 80;
 constexpr int MENU_GAP = 16;
-constexpr int MENU_TILE_W = (W - 5 * MENU_GAP) / 4, MENU_TILE_H = 140;
+constexpr int MENU_TILE_H = 140;
 constexpr int MENU_Q_W = (W - 4 * MENU_GAP) / 3, MENU_Q_H = 100;
 constexpr int MENU_Q_Y = 2 * MENU_GAP + 2 * MENU_TILE_H + MENU_GAP + 8;
 constexpr int MENU_STEP_W = 110;  // the - and + areas of the brightness cell
@@ -4946,7 +5037,7 @@ bool swallowTap = false;  // ... and its release must not count as a tap
 
 const char* menuScreenName(Screen sc) {
     switch (sc) {
-        case Screen::Main: return "METRICS";
+        case Screen::Home: return "HOME";
         case Screen::Map: return "MAP";
         case Screen::Efficiency: return "EFFICIENCY";
         case Screen::Stroke: return "STROKE";
@@ -4958,20 +5049,11 @@ const char* menuScreenName(Screen sc) {
     }
 }
 
-// The screens shown, in cycle order. Crew only with an oar sensor paired, as with the arrows.
-int menuTiles(Screen* out) {
-    int n = 0;
-    for (int i = 0; i < CYCLE; i++) {
-        Screen sc = (Screen)i;
-        if (sc == Screen::Crew && !crewAvailable()) continue;
-        out[n++] = sc;
-    }
-    return n;
-}
-
-void menuTileRect(int k, int& x, int& y) {
-    x = MENU_GAP + (k % 4) * (MENU_TILE_W + MENU_GAP);
-    y = MENU_GAP + (k / 4) * (MENU_TILE_H + MENU_GAP);
+void menuTileRect(int k, int count, int& x, int& y, int& width) {
+    int columns = count <= 4 ? 2 : 4;
+    width = (W - (columns + 1) * MENU_GAP) / columns;
+    x = MENU_GAP + (k % columns) * (width + MENU_GAP);
+    y = MENU_GAP + (k / columns) * (MENU_TILE_H + MENU_GAP);
 }
 
 void menuCellRect(int j, int& x, int& y) {
@@ -5011,20 +5093,21 @@ void drawMenu() {
     c.fillSprite(th->bg);
     c.setTextSize(1);
 
-    Screen tiles[CYCLE];
-    int n = menuTiles(tiles);
+    Screen tiles[navigation::MAX_TILES];
+    int n = screens().menu(tiles);
     for (int k = 0; k < n; k++) {
-        int x, y;
-        menuTileRect(k, x, y);
+        int x, y, width;
+        menuTileRect(k, n, x, y, width);
         bool cur = tiles[k] == screen;
-        c.fillRoundRect(x, y, MENU_TILE_W, MENU_TILE_H, 18, cur ? th->accent : th->btn);
-        c.drawRoundRect(x, y, MENU_TILE_W, MENU_TILE_H, 18, th->dim);
+        c.fillRoundRect(x, y, width, MENU_TILE_H, 18, cur ? th->accent : th->btn);
+        c.drawRoundRect(x, y, width, MENU_TILE_H, 18, th->dim);
         const char* name = menuScreenName(tiles[k]);
         c.setFont(&fonts::FreeSansBold24pt7b);
-        if (c.textWidth(name) > MENU_TILE_W - 24) c.setFont(&fonts::FreeSansBold18pt7b);
+        if (c.textWidth(name) > width - 24) c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextColor(cur ? th->bg : th->btnText);
         c.setTextDatum(middle_center);
-        c.drawString(name, x + MENU_TILE_W / 2, y + MENU_TILE_H / 2);
+        c.drawString(name, x + width / 2, y + MENU_TILE_H / 2);
+        press::outline(c, x, y, width, MENU_TILE_H, 18);
     }
 
     // Two lines per quick cell: a small title, then the value or the action.
@@ -5043,6 +5126,7 @@ void drawMenu() {
         c.setTextDatum(middle_left);
         c.drawString(value, x + 20, y + 66);
         c.clearClipRect();
+        press::outline(c, x, y, MENU_Q_W, MENU_Q_H, 18);
     };
 
     cell(MC_THEME, "THEME", s.dayTheme ? "DAY" : "NIGHT", th->btn, th->btnText);
@@ -5069,6 +5153,7 @@ void drawMenu() {
             c.setFont(&fonts::FreeSansBold24pt7b);
             c.setTextColor(th->btnText);
             c.drawString(side == 0 ? "-" : "+", bx + (MENU_STEP_W - 20) / 2, y + MENU_Q_H / 2);
+            press::outline(c, bx, y + 10, MENU_STEP_W - 20, MENU_Q_H - 20, 14);
         }
     }
 
@@ -5099,12 +5184,12 @@ void onMenuTap(int x, int y, const TapConfirm& previous) {
     }
     int cy = y - BAR_H;
 
-    Screen tiles[CYCLE];
-    int n = menuTiles(tiles);
+    Screen tiles[navigation::MAX_TILES];
+    int n = screens().menu(tiles);
     for (int k = 0; k < n; k++) {
-        int tx, ty;
-        menuTileRect(k, tx, ty);
-        if (x >= tx && x < tx + MENU_TILE_W && cy >= ty && cy < ty + MENU_TILE_H) {
+        int tx, ty, width;
+        menuTileRect(k, n, tx, ty, width);
+        if (x >= tx && x < tx + width && cy >= ty && cy < ty + MENU_TILE_H) {
             closeMenu();
             goToScreen(tiles[k]);
             return;
@@ -5167,7 +5252,7 @@ void handleRemote(remote::Event e) {
         case Event::Single: nextScreen(); break;
         case Event::Double: prevScreen(); break;
         case Event::Triple:
-            goToScreen(Screen::Main);  // the PIP only shows on the main screen
+            goToScreen(Screen::Home);  // the PIP only shows on Home
             cyclePip();
             {
                 static const char* const names[] = {"Picture-in-picture off", "Camera", "Map"};
@@ -5191,7 +5276,7 @@ void handleRemote(remote::Event e) {
                 showHint("Stop the session to reset");
             }
             break;
-        case Event::DoubleLong: goToScreen(Screen::Main); break;
+        case Event::DoubleLong: goToScreen(Screen::Home); break;
         case Event::TripleLong: goToScreen(Screen::Stroke); break;
         case Event::None: break;
     }
@@ -5255,6 +5340,11 @@ void cycleLang() {
 }
 
 void onTap(int x, int y) {
+    if (startup::active()) {
+        if (startup::wifi()) onWifiTap(x, y);
+        else startup::tap(x, y - BAR_H);
+        return;
+    }
     using metrics::State;
     const TapConfirm previous = pending.take();
     if (race.open) {
@@ -5364,7 +5454,7 @@ void onTap(int x, int y) {
                     metrics::reset();
                 break;
             case 3:
-                if (screen == Screen::Main) cyclePip();
+                if (screen == Screen::Home) cyclePip();
                 else if (screen == Screen::Map) cycleOrientation();
                 else if (screen == Screen::Efficiency) {
                     if (efficiency::strokeCount() > 0 && pending.confirm(previous, Action::ClearEfficiency, millis())) {
@@ -5395,7 +5485,7 @@ void onTap(int x, int y) {
                 break;
             case 4:
                 // Arrows on the screens of the cycle; BACK on the screens outside it.
-                if ((int)screen < CYCLE && x % BTN_W < BTN_W / 2) prevScreen();
+                if (screens().inCycle(screen) && x % BTN_W < BTN_W / 2) prevScreen();
                 else nextScreen();
                 break;
         }
@@ -5446,6 +5536,10 @@ void applySettings(bool full) {
     updateCamera();
 }
 
+bool wifiListShown() {
+    return !wifiEditing && (startup::wifi() || (screen == Screen::Settings && settingsTab == TAB_WIFI));
+}
+
 void dragStart(int x, int y) {
     pending = {};
     dragKind = DragKind::None;
@@ -5455,8 +5549,7 @@ void dragStart(int x, int y) {
     } else if (screen == Screen::Sessions) {
         dragKind = DragKind::Lists;
         sessionsui::dragStart(x, y);
-    } else if (screen == Screen::Settings && settingsTab == TAB_WIFI && !wifiEditing &&
-               y >= BAR_H + wifiListTop()) {
+    } else if (wifiListShown() && y >= BAR_H + wifiListTop()) {
         dragKind = DragKind::Wifi;
         wifiDragY = y;
         wifiScroll0 = wifiScroll;
@@ -5569,26 +5662,27 @@ void dragEnd(int x, int y) {
     dragKind = DragKind::None;
 }
 
+// Use the same overview gesture for physical touches and USB test swipes.
+bool overviewSwipe(int startY, int dx, int dy) {
+    if (startup::active() || race.open || abs(dy) <= abs(dx)) return false;
+    if (menuOpen && dy < -MENU_SWIPE_PX) closeMenu();
+    else if (!menuOpen && !dragging && startY < BAR_H && dy > MENU_SWIPE_PX) openMenu();
+    else return false;
+    return true;
+}
+
 void handleDrag(const m5::touch_detail_t& t) {
-    if (race.open) return;
+    if (race.open || (startup::active() && !wifiListShown())) return;
     // A swipe down from the top bar opens the overview; a swipe up closes it.
     if (t.isPressed()) {
-        bool vertical = abs(t.distanceY()) > abs(t.distanceX());
-        if (!menuSwipe && vertical) {
-            if (menuOpen && t.distanceY() < -MENU_SWIPE_PX) {
-                menuSwipe = swallowTap = true;
-                closeMenu();
-            } else if (!menuOpen && !dragging && t.base_y < BAR_H && t.distanceY() > MENU_SWIPE_PX) {
-                menuSwipe = swallowTap = true;
-                openMenu();
-            }
-        }
+        if (!menuSwipe && overviewSwipe(t.base_y, t.distanceX(), t.distanceY()))
+            menuSwipe = swallowTap = true;
     } else {
         menuSwipe = false;
     }
     if (menuOpen || menuSwipe) return;
     if (t.isPressed() && !dragging && t.base_y < BAR_H) return;  // a swipe from the top bar scrolls nothing
-    bool wifiList = screen == Screen::Settings && settingsTab == TAB_WIFI && !wifiEditing;
+    bool wifiList = wifiListShown();
     bool tgtList = screen == Screen::Targets;
     bool segList = screen == Screen::Segments;
     if (screen != Screen::Maps && screen != Screen::Sessions && !mapFullShown() && !wifiList && !tgtList && !segList)
@@ -5605,16 +5699,54 @@ void handleDrag(const m5::touch_detail_t& t) {
     }
 }
 
+void updateFeedback(int x, int y, bool down, bool clicked, bool swipe) {
+    auto previous = press::touch;
+    if (!press::touch.update(millis(), x, y - BAR_H, down, clicked, swipe)) return;
+    // Refresh both ends of a fast transition. A footer press should never
+    // invalidate a rendered map or the live rowing charts.
+    auto invalidate = [](const press::Feedback& point) {
+        if (!point.visible || point.x < 0 || point.x >= W || point.y < 0) return;
+        if (startup::active()) {
+            forceRedraw = true;
+        } else if (point.y >= CONTENT_H) {
+            btnCache[point.x / BTN_W].text[0] = '\0';
+            lastFrame = millis() - cfg::UI_FRAME_MS;
+        } else if (menuOpen || screen == Screen::Settings || screen == Screen::Sessions ||
+                   screen == Screen::Maps || screen == Screen::Crew || screen == Screen::OarSeats ||
+                   screen == Screen::Segments || screen == Screen::Targets) {
+            forceRedraw = true;
+        } else if (mapFullShown() && mapControlHit(point.x, point.y + BAR_H)) {
+            mapRedrawPending = true;
+        }
+    };
+    invalidate(previous);
+    invalidate(press::touch);
+}
+
+void touchFeedback(const m5::touch_detail_t& t) {
+    bool swipe = dragging || swallowTap || menuSwipe ||
+                 (t.isPressed() && (abs(t.distanceX()) > 12 || abs(t.distanceY()) > 12));
+    updateFeedback(t.x, t.y, t.isPressed(), t.wasClicked(), swipe);
+}
+
 }  // namespace
 
-void begin() {
+void splash() {
     const Settings& s = settings::get();
     th = s.dayTheme ? &DAY : &NIGHT;
     M5.Display.setRotation(s.flip ? 1 : 3);
+    M5.Display.setBrightness(s.brightness);
+    wifiC.setColorDepth(16);
+    wifiC.setPsram(true);
+    wifiC.createSprite(W, BTN_Y - BAR_H);
+    startup::splash(wifiC, {th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok});
+}
+
+void begin() {
     Serial.printf("[ui] display %d x %d\n", M5.Display.width(), M5.Display.height());
     M5.Touch.setHoldThresh(cfg::TOUCH_HOLD_MS);
 
-    for (M5Canvas* c : {&bigC, &smallC, &barC, &rowC, &plotC, &btnC, &setC, &setTabC, &wifiC, &mapC, &mapPipC, &effC, &effP, &crewC}) {
+    for (M5Canvas* c : {&bigC, &smallC, &barC, &rowC, &plotC, &btnC, &setC, &setTabC, &mapC, &mapPipC, &effC, &effP, &crewC}) {
         c->setColorDepth(16);
         c->setPsram(true);
     }
@@ -5626,7 +5758,6 @@ void begin() {
     btnC.createSprite(BTN_W, BTN_H);
     setC.createSprite(W, SET_ROW_H);
     setTabC.createSprite(W, SET_TAB_H);
-    wifiC.createSprite(W, BTN_Y - BAR_H);
     mapC.createSprite(W, FULL_CAM_H);
     wpHoldBytes = (size_t)mapC.width() * mapC.height() * 2;
     wpHold = (uint8_t*)heap_caps_malloc(wpHoldBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -5642,14 +5773,18 @@ void begin() {
     mapsui::begin(0, BAR_H, W, BTN_Y - BAR_H);
     sessionsui::begin(0, BAR_H, W, BTN_Y - BAR_H);
     applySettings(false);
-    clearScreen();
 }
 
-void tap(int x, int y) { onTap(x, y); }
-void hold(int x, int y) { onHold(x, y); }
+void tap(int x, int y) {
+    updateFeedback(x, y, false, true, false);
+    onTap(x, y);
+}
+void hold(int x, int y) { if (!startup::active()) onHold(x, y); }
 
 void drag(int x0, int y0, int x1, int y1) {
-    bool wifiList = screen == Screen::Settings && settingsTab == TAB_WIFI && !wifiEditing;
+    if (overviewSwipe(y0, x1 - x0, y1 - y0) || modalOpen()) return;
+    bool wifiList = wifiListShown();
+    if (startup::active() && !wifiList) return;
     bool tgtList = screen == Screen::Targets;
     bool segList = screen == Screen::Segments;
     if (screen != Screen::Maps && screen != Screen::Sessions && !mapFullShown() && !wifiList && !tgtList && !segList)
@@ -5660,6 +5795,11 @@ void drag(int x0, int y0, int x1, int y1) {
 }
 
 void command(char c) {
+    if (startup::active()) {
+        if (!strchr("NMCVH+-Ggtso", c) || !c) return;
+        startup::dismiss();
+        if (startup::active()) return;
+    }
     if (c == 'G' || c == 'X' || c == 'R' || c == 'L') pending = {};
     if (c >= '1' && c <= '7') {  // simulate the Shelly button: single, double, triple, long, double long, triple long, hold
         remote::inject((remote::Event)(c - '0'));
@@ -5676,7 +5816,7 @@ void command(char c) {
             if (metrics::view().state != metrics::State::Running) setScreen(Screen::Maps);
             break;
         case 'C':
-            if (screen == Screen::Main) cyclePip();
+            if (screen == Screen::Home) cyclePip();
             break;
         case 'V':
             if (cameraVisible() || mapOnMain()) togglePipFull();
@@ -5702,11 +5842,47 @@ void command(char c) {
 }
 
 void loop() {
+    static bool starting = true, pickingWifi = false;
+    if (starting) {
+        if (startup::active()) {
+            remote::Event event;
+            while (remote::popEvent(event)) {
+                if (event == remote::Event::Long) {
+                    startup::dismiss();
+                    if (!startup::active()) handleRemote(event);
+                }
+            }
+            auto touch = M5.Touch.getDetail();
+            if (startup::active()) {
+                handleDrag(touch);
+                touchFeedback(touch);
+                if (touch.wasClicked() && !dragging) onTap(touch.x, touch.y);
+                startup::update(touch.isPressed());
+            }
+        }
+        if (pickingWifi != startup::wifi()) {
+            pickingWifi = startup::wifi();
+            if (pickingWifi) enterWifiTab();
+            else leaveWifiTab();
+            forceRedraw = true;
+        }
+        if (startup::active()) {
+            if (pickingWifi) drawWifi();
+            else startup::draw(forceRedraw);
+            forceRedraw = false;
+            return;
+        }
+        starting = false;
+        clearScreen();
+        updateCamera();
+        return;  // don't replay the last setup tap on the rowing screen
+    }
     static bool wasPairing = false;
     bool pairingNow = hr::pairing();
     if (wasPairing && !pairingNow) {
         char text[48];
-        if (hr::hasSaved()) snprintf(text, sizeof(text), "Heart rate: %s", hr::get().name);
+        if (hr::pairFound()) snprintf(text, sizeof(text), "Heart rate: %s", hr::get().name);
+        else if (hr::hasSaved()) snprintf(text, sizeof(text), "No new sensor - kept saved sensor");
         else snprintf(text, sizeof(text), "No heart rate sensor found");
         showHint(text);
     }
@@ -5738,6 +5914,7 @@ void loop() {
 
     auto t = M5.Touch.getDetail();
     handleDrag(t);
+    touchFeedback(t);
     if (swallowTap) {
         if (!t.isPressed()) swallowTap = false;  // the release of a menu swipe is not a tap
     } else if (t.wasClicked() && !dragging) onTap(t.x, t.y);
@@ -5843,7 +6020,7 @@ void loop() {
     drawTopBar(v);
     if (!modalOpen()) {
         switch (screen) {
-            case Screen::Main: drawMain(v); break;
+            case Screen::Home: drawMain(v); break;
             case Screen::Map: drawTopTiles(v); break;
             case Screen::Efficiency: drawEfficiency(v); break;
             case Screen::Stroke: drawStroke(v); break;

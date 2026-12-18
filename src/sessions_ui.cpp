@@ -12,6 +12,7 @@
 #include "map_data.h"
 #include "map_view.h"
 #include "net.h"
+#include "press_feedback.h"
 #include "recordings.h"
 #include "review.h"
 #include "settings.h"
@@ -77,12 +78,14 @@ void button(const Rect& r, const char* label, bool lit = false, uint16_t fill = 
     cv.setTextDatum(middle_center);
     cv.setTextColor(lit || fill ? c.bg : c.btnText);
     cv.drawString(label, r.x + r.w / 2, r.y + r.h / 2);
+    press::outline(cv, r.x, r.y, r.w, r.h, rad);
 }
 
 void iconButton(const Rect& r, icons::Icon icon, uint16_t fill = 0) {
     uint16_t bg = fill ? fill : c.btn;
     cv.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 16, bg);
     icons::draw(cv, icon, r.x + r.w / 2, r.y + r.h / 2, 36, fill ? c.bg : c.btnText, bg);
+    press::outline(cv, r.x, r.y, r.w, r.h, 16);
 }
 
 void fmtBytes(char* out, size_t n, uint32_t b) {
@@ -216,7 +219,10 @@ void tapList(int x, int y) {
         if (y < ry || y >= ry + ROW_H) continue;
         recordings::Info ri;
         if (!recordings::get(r, ri)) return;
-        if (uploadBtn(r).hit(x, y)) {
+        if (cloud::busy() && (renameBtn(r).hit(x, y) || deleteBtn(r).hit(x, y))) {
+            confirmIdx = -1;
+            message("Wait for the current transfer to finish");
+        } else if (uploadBtn(r).hit(x, y)) {
             confirmIdx = -1;
             if (!cloud::isSignedIn()) {
                 message("Sign in under Settings -> ACCOUNT first");
@@ -234,6 +240,7 @@ void tapList(int x, int y) {
             if (confirmIdx == r && millis() < confirmUntil) {
                 confirmIdx = -1;
                 if (!recordings::remove(ri.number)) message("could not delete (recording in progress?)");
+                else cloud::forgetSession(ri.number);
                 scroll = std::min(scroll, maxScroll());
             } else {
                 confirmIdx = r;
@@ -397,6 +404,9 @@ void drawReview() {
         v.trackCount = review::trackCount();
         v.day = settings::get().dayTheme;
         mapview::render(revMap, v);
+        int x, y, w, h;
+        if (mapview::zoomInRect(revMap, x, y, w, h)) press::outline(revMap, x, y, w, h, 12, HEADER_H);
+        if (mapview::zoomOutRect(revMap, x, y, w, h)) press::outline(revMap, x, y, w, h, 12, HEADER_H);
         revMap.pushSprite(0, HEADER_H);
         drawLegend();
     } else {

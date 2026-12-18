@@ -9,6 +9,7 @@
 namespace recordings {
 
 constexpr int MAX_LABEL = 24;
+constexpr int MAX_SESSIONS = 400;
 
 struct Info {
     int number;
@@ -16,6 +17,12 @@ struct Info {
     char start[20];             // "2026-10-18 21:30" (local time) or empty if unknown
     float durationS;            // 0 if unknown
     uint32_t bytes;             // all files of the session
+    uint32_t startUtc;          // from info.csv, for comparison with the analysis app
+    bool hasImu;
+    bool ambiguous;            // mixed labels or unexpected files: no bulk actions
+
+    constexpr bool shortSession() const { return !ambiguous && durationS > 0 && durationS < 30; }
+    constexpr bool uploadable() const { return !ambiguous && hasImu; }
 };
 
 // Re-reads the card. Newest session first.
@@ -30,5 +37,7 @@ int listFiles(int number, char out[][96], int maxFiles);
 // Both refuse while a session is recording.
 bool rename(int number, const char* label);
 bool remove(int number);
+// Revalidate the duration before deleting. Caller rescans once after the batch.
+bool removeShort(int index);
 
 }  // namespace recordings

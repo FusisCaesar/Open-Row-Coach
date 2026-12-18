@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Print.h>
+#include <atomic>
 
 // Wi-Fi through the Tab5's ESP32-C6 co-processor (ESP-Hosted over SDIO), used to
 // download maps. Credentials are kept in NVS. The radio stays off until asked.
@@ -19,7 +20,7 @@ public:
     Transfer(const Transfer&) = delete;
     Transfer& operator=(const Transfer&) = delete;
     explicit operator bool() const { return acquired; }
-    bool ensureConnected();
+    bool ensureConnected(const std::atomic<bool>* cancelled = nullptr);
 
 private:
     const char* name;
@@ -36,6 +37,7 @@ void disconnect();
 void cancelDisconnect();  // re-entering a Wi-Fi screen while a tile request drains
 void forget();  // drop the saved network and turn the radio off
 bool hasStoredNetwork();
+const char* storedSsid();  // may differ from the most recent failed join
 
 // Nearby access points, strongest first. beginScan turns the radio on if it was off.
 struct Ap {

@@ -2,6 +2,7 @@
 
 namespace ui {
 
+void splash();
 void begin();
 void loop();
 

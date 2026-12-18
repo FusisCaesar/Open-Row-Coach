@@ -1,0 +1,579 @@
+#include "startup_ui.h"
+
+#include "cloud.h"
+#include "display_fb.h"
+#include "hr.h"
+#include "keyboard.h"
+#include "net.h"
+#include "press_feedback.h"
+#include "recordings.h"
+#include "settings.h"
+#include "startup_flow.h"
+
+namespace startup {
+namespace {
+
+constexpr int Y = 56, MID = 640, KEYS = 92;
+constexpr int LEFT = 174, RIGHT = 654, WIDTH = 452, BUTTON_Y = 438, HEIGHT = 88;
+constexpr int MODE_W = 540, MODE_H = 134, MODE_Y = 204, MODE_LEFT = MID - MODE_W - 16, MODE_RIGHT = MID + 16;
+constexpr int SENSOR_Y = 469;
+constexpr uint16_t NAVY = 0x09eb, AQUA = 0x4e9c;
+Flow flow;
+M5Canvas* cv;
+Palette pal;
+char email[96] = "", owner[cloud::OWNER_MAX + 1] = "";
+char notice[96] = "";
+bool dirty = true, confirmPair = false, triedPair = false, verifying = false;
+uint32_t sentAt = 0;
+constexpr int ACTION_Y = 275;
+enum class Task { Idle, Connecting, Checking, Uploading, Cleaning };
+Task task = Task::Idle;
+int candidates = 0, shortCount = 0, pending = 0, conflicts = 0;
+int cleanIndex = 0, cleaned = 0, failed = 0;
+bool checked = false, stopping = false;
+
+void countSessions() {
+    candidates = shortCount = 0;
+    recordings::Info info;
+    for (int i = 0; recordings::get(i, info); ++i) {
+        if (info.shortSession()) ++shortCount;
+        if (info.uploadable()) ++candidates;
+    }
+}
+
+bool offerSessions() { return shortCount || (candidates && cloud::isSignedIn()); }
+
+// Fractional setTextSize skips or repeats bitmap rows. Render a single line
+// at native resolution, then average its pixels down to the requested size.
+void label(const char* text, int x, int y, uint16_t color, int maxWidth, int px, int background = -1) {
+    M5Canvas line(cv);
+    line.setColorDepth(16);
+    line.setFont(&fonts::DejaVu72);
+    int w = line.textWidth(text) + 12;
+    int h = line.fontHeight() + 6;
+    if (!line.createSprite(w, h)) {
+        cv->setFont(&fonts::FreeSans12pt7b);
+        cv->setTextDatum(middle_center);
+        cv->setTextColor(color);
+        cv->drawString(text, x, y);
+        return;
+    }
+    line.fillSprite(background < 0 ? pal.bg : (uint16_t)background);
+    line.setTextDatum(middle_center);
+    line.setTextColor(color);
+    line.drawString(text, w / 2, h / 2);
+    // Add a little weight to headings and buttons, leaving the helper text regular.
+    if (px >= 32) line.drawString(text, w / 2 + 2, h / 2);
+    float scale = fminf(px / 72.0f, (float)maxWidth / w);
+    line.pushRotateZoomWithAA(cv, x, y, 0, scale, scale);
+}
+
+void button(int x, const char* text, bool primary, int y = BUTTON_Y) {
+    uint16_t bg = primary ? pal.accent : pal.btn;
+    uint16_t fg = primary ? pal.bg : pal.btnText;
+    if (press::touch.hit(x, y, WIDTH, HEIGHT)) {
+        bg = press::touch.held ? press::INK : press::AQUA;
+        fg = press::touch.held ? TFT_WHITE : press::INK;
+    }
+    cv->fillSmoothRoundRect(x, y, WIDTH, HEIGHT, 22, bg);
+    label(text, x + WIDTH / 2, y + HEIGHT / 2, fg, WIDTH - 36, 32, bg);
+    press::outline(*cv, x, y, WIDTH, HEIGHT, 22);
+}
+
+// The four curves and catch marker from branding/logo.svg.
+void logo(int cy, int scale) {
+    int x = MID - 32 * scale, y = cy - 32 * scale;
+    cv->fillSmoothRoundRect(x, y, 64 * scale, 64 * scale, 14 * scale, NAVY);
+    float px = 8, py = 35;
+    auto curve = [&](int ax, int ay, int bx, int by, int ex, int ey) {
+        float sx = px, sy = py;
+        for (int i = 1; i <= 16; i++) {
+            float t = i / 16.0f, u = 1 - t;
+            float nx = u*u*u*sx + 3*u*u*t*ax + 3*u*t*t*bx + t*t*t*ex;
+            float ny = u*u*u*sy + 3*u*u*t*ay + 3*u*t*t*by + t*t*t*ey;
+            cv->drawWideLine(x + px * scale, y + py * scale, x + nx * scale, y + ny * scale,
+                             5 * scale, TFT_WHITE);
+            px = nx;
+            py = ny;
+        }
+    };
+    curve(12, 35, 13, 49, 19, 49);
+    curve(27, 49, 26, 17, 36, 17);
+    curve(45, 17, 43, 35, 50, 35);
+    curve(53, 35, 54, 39, 56, 43);
+    cv->fillCircle(x + 19 * scale, y + 49 * scale, 5 * scale, AQUA);
+}
+
+void show(Page page) {
+    press::touch.cancel();
+    flow.page = page;
+    dirty = true;
+    notice[0] = '\0';
+    switch (page) {
+        case Page::Email: osk::start(email, sizeof(email) - 1, osk::Kind::Email); break;
+        case Page::Code: osk::start("", 6, osk::Kind::Code); break;
+        case Page::Name: osk::start("", cloud::OWNER_MAX); break;
+        case Page::Welcome:
+            flow.since = millis();
+            confirmPair = triedPair = false;
+            break;
+        case Page::Sessions:
+            if (!checked && candidates && cloud::isSignedIn() &&
+                (net::connected() || net::state() == net::State::Connecting)) task = Task::Connecting;
+            break;
+        default: break;
+    }
+}
+
+void openWifi(Page next) {
+    press::touch.cancel();
+    flow.wifi(next);
+    if (net::connected()) {
+        flow.connected();
+        show(flow.page);
+    } else if (net::hasStoredNetwork() && net::state() != net::State::Failed) {
+        net::connect(nullptr, nullptr, Serial);
+    }
+}
+
+bool canResend() { return millis() - sentAt >= 30000; }
+
+void submit(bool verify) {
+    if (!net::connected()) {
+        openWifi(flow.page);
+        return;
+    }
+    verifying = verify;
+    flow.waiting = verify ? cloud::verifyCode(email, osk::text()) : cloud::requestCode(email);
+    if (!flow.waiting) strcpy(notice, "Couldn't start. Please try again.");
+    else notice[0] = '\0';
+}
+
+void drawKeys() {
+    const char* action = flow.page == Page::Name ? "CONTINUE" : flow.page == Page::Code ? "VERIFY" : "SEND CODE";
+    osk::draw(*cv, KEYS, pal, action);
+}
+
+void drawEditor() {
+    if (flow.waiting) {
+        logo(185, 2);
+        label(verifying ? "Signing you in..." : "Sending your code...",
+              MID, 330, pal.fg, 1160, 46);
+        return;
+    }
+    bool code = flow.page == Page::Code;
+    bool name = flow.page == Page::Name;
+    label(name ? "What should we call you?" : code ? "Check your email" : "Sign up or sign in",
+          MID, 24, pal.fg, 740, 40);
+    if (code && canResend()) {
+        cv->fillSmoothRoundRect(1010, 0, 230, 64, 16, pal.btn);
+        label("Resend code", 1125, 32, pal.btnText, 204, 26, pal.btn);
+        press::outline(*cv, 1010, 0, 230, 64, 16);
+    }
+    char help[140];
+    if (name) strcpy(help, "This name is just for this Tab5. Tap Back to skip.");
+    else if (code) snprintf(help, sizeof(help), "Enter the 6-digit code sent to %s", email);
+    else strcpy(help, "Enter your email. We'll send a 6-digit code. No password needed.");
+    label(notice[0] ? notice : help, MID, 73, notice[0] ? pal.warn : pal.label, 1180, 26);
+    drawKeys();
+}
+
+void modeButton(int x, bool advanced) {
+    bool selected = settings::get().advanced == advanced;
+    bool down = press::touch.hit(x, MODE_Y, MODE_W, MODE_H);
+    uint16_t bg = down ? press::INK : selected ? pal.accent : pal.btn;
+    uint16_t fg = down ? TFT_WHITE : selected ? pal.bg : pal.btnText;
+    cv->fillSmoothRoundRect(x, MODE_Y, MODE_W, MODE_H, 24, bg);
+    label(advanced ? "Advanced mode" : "Standard mode", x + MODE_W / 2, MODE_Y + 44, fg, MODE_W - 36, 38, bg);
+    label(advanced ? "Adds coaching and detailed graphs" : "Home, Map and Sessions",
+          x + MODE_W / 2, MODE_Y + 94, fg, MODE_W - 40, 26, bg);
+    press::outline(*cv, x, MODE_Y, MODE_W, MODE_H, 24);
+}
+
+void drawWelcome() {
+    logo(36, 1);
+    char greeting[96], status[96];
+    const char* hello = flow.returning ? "Welcome back" : "Welcome";
+    snprintf(greeting, sizeof(greeting), "%s%s%s!", hello, owner[0] ? ", " : "", owner);
+    label(greeting, MID, 107, pal.fg, 1180, 48);
+    const auto& s = settings::get();
+    if (flow.autoStart(s.modeChosen, hr::pairing())) {
+        snprintf(status, sizeof(status), "Starting in %s mode in %lu s. Tap either mode to start now.",
+                 s.advanced ? "Advanced" : "Standard", (unsigned long)flow.secondsLeft(millis()));
+    } else strcpy(status, "Choose a mode to start.");
+    label(status, MID, 164, pal.label, 1160, 27);
+    modeButton(MODE_LEFT, false);
+    modeButton(MODE_RIGHT, true);
+
+    auto sensor = hr::get();
+    bool paired = hr::hasSaved(), online = sensor.state == hr::State::Connected;
+    const char* name = sensor.name[0] ? sensor.name : "Heart rate sensor";
+    const char* hint;
+    const char* action = nullptr;
+    if (hr::pairing()) {
+        strcpy(status, "Looking for a heart rate sensor...");
+        hint = "Keep your strap or watch close to the Tab5.";
+    } else if (online) {
+        if (sensor.bpm) snprintf(status, sizeof(status), "%s   /   %d bpm", name, sensor.bpm);
+        else snprintf(status, sizeof(status), "%s connected", name);
+        hint = sensor.bpm ? "Heart rate connected. You're ready to row." : "Waiting for the first reading.";
+    } else if (confirmPair) {
+        snprintf(status, sizeof(status), "Replace %s?", name);
+        hint = "The strongest nearby sensor will replace your saved sensor.";
+        action = "Pair new sensor";
+    } else if (paired) {
+        snprintf(status, sizeof(status), "%s %s", sensor.state == hr::State::Connecting ? "Connecting to" : "Looking for", name);
+        hint = triedPair && !hr::pairFound() ? "No new sensor found. Your saved sensor is still paired."
+                                             : "You can start rowing while we reconnect.";
+        action = "Pair another";
+    } else {
+        strcpy(status, triedPair ? "No sensor found" : "Add heart rate?");
+        hint = "Put on your chest strap or turn on heart rate broadcasting on your watch.";
+        action = triedPair ? "Try again" : "Pair sensor";
+    }
+    label(status, MID, 388, online ? pal.ok : pal.accent, 1150, 34);
+    label(hint, MID, 434, pal.label, 1170, 25);
+    if (action) {
+        button(confirmPair ? LEFT : MID - WIDTH / 2, action, false, SENSOR_Y);
+        if (confirmPair) button(RIGHT, "Keep current", true, SENSOR_Y);
+    } else label("Swipe down from the top for Settings.", MID, 514, pal.label, 1140, 26);
+}
+
+void continueWelcome() {
+    if (!offerSessions()) {
+        dismiss();
+        return;
+    }
+    bool join = flow.autoCheck(net::hasStoredNetwork(), cloud::sessionCheckInterrupted());
+    show(Page::Sessions);
+    if (candidates && cloud::isSignedIn() && !net::connected()) {
+        if (join) task = Task::Connecting;
+        else if (cloud::sessionCheckInterrupted())
+            strcpy(notice, "Wi-Fi was interrupted. You can retry or row offline.");
+    }
+}
+
+void updateSessions(bool pressed) {
+    if (task == Task::Connecting) {
+        if (hr::pairing()) return;
+        // The cloud worker's Transfer waits for BLE startup and pauses scans
+        // before requesting Wi-Fi. Never bring up both C6 clients in parallel.
+        if (cloud::checkSessions()) task = Task::Checking;
+        else {
+            task = Task::Idle;
+            strcpy(notice, "Couldn't check your sessions. Try connecting again.");
+        }
+        dirty = true;
+    } else if (task == Task::Checking || task == Task::Uploading) {
+        if (cloud::busy() || pressed) return;
+        bool error;
+        cloud::status(notice, sizeof(notice), error);
+        checked = !error;
+        pending = cloud::pendingUploads();
+        conflicts = cloud::uploadConflicts();
+        bool initial = task == Task::Checking;
+        task = Task::Idle;
+        if (initial && checked) {
+            notice[0] = '\0';
+            if (!pending && !conflicts && !shortCount) dismiss();
+        }
+        dirty = true;
+    } else if (task == Task::Cleaning) {
+        recordings::Info info;
+        while (recordings::get(cleanIndex, info)) {
+            int index = cleanIndex++;
+            if (!info.shortSession()) continue;
+            if (recordings::removeShort(index)) {
+                cloud::forgetSession(info.number);
+                ++cleaned;
+            } else ++failed;
+            return;  // service the main loop between recordings
+        }
+        recordings::scan();
+        countSessions();
+        pending = cloud::pendingUploads();
+        conflicts = cloud::uploadConflicts();
+        if (failed) {
+            checked = false;
+            snprintf(notice, sizeof(notice), "Removed %d. Couldn't fully remove %d. Check the SD card.", cleaned, failed);
+        } else snprintf(notice, sizeof(notice), "Removed %d from the SD card.", cleaned);
+        task = Task::Idle;
+        dirty = true;
+    }
+}
+
+void drawSessions() {
+    constexpr int center = MID - WIDTH / 2;
+    char text[128];
+    if (flow.page == Page::ConfirmCleanup) {
+        snprintf(text, sizeof(text), "Delete %d short session%s?", shortCount, shortCount == 1 ? "" : "s");
+        label(text, MID, 96, pal.fg, 1160, 52);
+        label("This permanently removes recordings under 30 seconds from this SD card.",
+              MID, 199, pal.label, 1160, 29);
+        label("This includes sessions you haven't uploaded.", MID, 265, pal.warn, 1160, 32);
+        label("Copies in the analysis app will stay there.", MID, 328, pal.label, 1160, 28);
+        button(LEFT, "Cancel", false);
+        button(RIGHT, "Delete from SD card", true);
+        return;
+    }
+    if (task == Task::Cleaning || task == Task::Uploading) {
+        bool upload = task == Task::Uploading;
+        label(upload ? "Uploading to the analysis app" : "Cleaning up short sessions", MID, 114, pal.fg, 1170, 49);
+        if (upload) {
+            int number = cloud::uploadingNumber();
+            if (number < 0) strcpy(text, "Preparing Wi-Fi...");
+            else snprintf(text, sizeof(text), "S%04d   /   %d%%", number, cloud::progressPct());
+        } else snprintf(text, sizeof(text), "%d of %d", cleaned + failed, shortCount);
+        label(text, MID, 230, pal.accent, 1100, 43);
+        label("Keep the Tab5 on and leave the SD card in place.", MID, 323, pal.label, 1160, 28);
+        if (upload) button(center, stopping ? "Stopping..." : "Stop after this session", false);
+        return;
+    }
+    label("Your sessions", MID, 62, pal.fg, 1100, 52);
+    const char* action = nullptr;
+    char actionText[64];
+    if (task == Task::Connecting || task == Task::Checking)
+        strcpy(text, hr::pairing() ? "Finishing sensor pairing..." :
+               net::connected() ? "Checking the analysis app..." : "Connecting to Wi-Fi...");
+    else if (!candidates) strcpy(text, "No sessions available to upload.");
+    else if (!cloud::isSignedIn()) {
+        strcpy(text, "Sign in to check for uploads.");
+        action = "Sign in";
+    } else if (!checked) {
+        strcpy(text, "Connect to check the analysis app.");
+        action = net::connected() ? "Check again" : "Connect Wi-Fi";
+    } else if (pending) {
+        snprintf(text, sizeof(text), "%d session%s ready to upload to the analysis app.", pending, pending == 1 ? "" : "s");
+        snprintf(actionText, sizeof(actionText), "Upload all (%d)", pending);
+        action = actionText;
+    } else strcpy(text, conflicts ? "No other sessions to upload." : "Your sessions are up to date.");
+    label(text, MID, 148, pal.fg, 1160, 34);
+    if (notice[0]) label(notice, MID, 210, pal.label, 1160, 26);
+    else if (conflicts) {
+        snprintf(text, sizeof(text), "Skipped %d with matching numbers but unverified start times.", conflicts);
+        label(text, MID, 210, pal.warn, 1160, 26);
+    } else if (shortCount) {
+        snprintf(text, sizeof(text), "%d recording%s under 30 seconds on your SD card.", shortCount, shortCount == 1 ? "" : "s");
+        label(text, MID, 210, pal.label, 1160, 27);
+    }
+    if (task == Task::Idle) {
+        if (shortCount) {
+            snprintf(text, sizeof(text), "Clean up (%d)", shortCount);
+            button(action ? LEFT : center, text, false, ACTION_Y);
+        }
+        if (action) button(shortCount ? RIGHT : center, action, true, ACTION_Y);
+    }
+    button(center, "Go to Home", false);
+}
+
+void tapSessions(int x, int y) {
+    bool bottom = y >= BUTTON_Y && y < BUTTON_Y + HEIGHT;
+    bool center = abs(x - MID) < WIDTH / 2;
+    bool left = x >= LEFT && x < LEFT + WIDTH;
+    bool right = x >= RIGHT && x < RIGHT + WIDTH;
+    if (flow.page == Page::ConfirmCleanup) {
+        if (bottom && left) show(Page::Sessions);
+        if (bottom && right && !cloud::busy()) {
+            flow.page = Page::Sessions;
+            cleanIndex = cleaned = failed = 0;
+            task = Task::Cleaning;
+        }
+        return;
+    }
+    if (bottom && center) {
+        if (task == Task::Uploading) {
+            stopping = true;
+            cloud::stopAfterCurrent();
+        } else dismiss();
+        return;
+    }
+    if (task != Task::Idle || y < ACTION_Y || y >= ACTION_Y + HEIGHT) return;
+    bool action = candidates && (!checked || pending);
+    if (shortCount && (action ? left : center)) show(Page::ConfirmCleanup);
+    else if (action && (shortCount ? right : center)) {
+        if (!cloud::isSignedIn()) openWifi(Page::Email);
+        else if (!checked || !net::connected()) {
+            checked = false;
+            if (net::connected() || (net::hasStoredNetwork() && net::state() != net::State::Failed)) {
+                notice[0] = '\0';
+                task = Task::Connecting;
+            } else openWifi(Page::Sessions);
+        } else if (cloud::uploadPending()) {
+            stopping = false;
+            task = Task::Uploading;
+        } else strcpy(notice, "Couldn't start the upload. Please try again.");
+    }
+}
+
+}  // namespace
+
+void splash(M5Canvas& canvas, const Palette& colors) {
+    cv = &canvas;
+    pal = colors;
+    pal.accent = pal.bg == TFT_BLACK ? AQUA : NAVY;
+    M5.Display.fillScreen(pal.bg);
+    cv->fillSprite(pal.bg);
+    logo(212, 3);
+    label("OpenRowCoach", MID, 392, pal.fg, 1100, 62);
+    fb::push(*cv, 0, Y);
+    flow.since = millis();
+}
+
+bool active() { return flow.page != Page::Done; }
+bool wifi() { return flow.page == Page::Wifi; }
+void dismiss() {
+    if (flow.waiting || task == Task::Cleaning || task == Task::Uploading) return;
+    if (wifi()) net::watchScan(false);
+    if (task == Task::Checking) cloud::cancelCheck();
+    if (wifi() || net::state() != net::State::Off || net::transferring()) net::disconnect();
+    flow.page = Page::Done;
+}
+
+void update(bool pressed) {
+    uint32_t now = millis();
+    if (flow.page == Page::Splash && now - flow.since >= 1200) {
+        recordings::scan();
+        countSessions();
+        cloud::ownerName(owner, sizeof(owner));
+        cloud::email(email, sizeof(email));
+        flow.begin(now, cloud::isSignedIn(), owner[0]);
+        show(flow.page);
+    } else if (wifi() && net::connected() && !pressed) {
+        flow.connected();
+        show(flow.page);
+    } else if (flow.waiting && !cloud::busy()) {
+        bool error;
+        cloud::status(notice, sizeof(notice), error);
+        bool signedIn = cloud::isSignedIn();
+        if (signedIn) cloud::ownerName(owner, sizeof(owner));
+        flow.completed(!error, signedIn, owner[0]);
+        if (error) {
+            if (flow.page == Page::Code) osk::start("", 6, osk::Kind::Code);
+            dirty = true;
+        } else {
+            if (!signedIn) sentAt = now;
+            show(flow.page);
+        }
+    } else if (flow.page == Page::Welcome) {
+        if (pressed) flow.interacted = true;
+        bool online = hr::get().state == hr::State::Connected;
+        if (flow.autoStart(settings::get().modeChosen, hr::pairing()) && !flow.secondsLeft(now)) continueWelcome();
+        if (online) confirmPair = false;
+    } else if (flow.page == Page::Sessions) updateSessions(pressed);
+}
+
+void draw(bool feedbackChanged) {
+    if (flow.page == Page::Splash || wifi() || !active()) return;
+    static bool resendShown = false;
+    static uint32_t lastWelcome = 0;
+    if (flow.page == Page::Code && resendShown != canResend()) dirty = true;
+    bool refresh = flow.page == Page::Welcome || task == Task::Checking ||
+                   task == Task::Uploading || task == Task::Cleaning;
+    if (refresh && millis() - lastWelcome >= 500) dirty = true;
+    if (!dirty && !feedbackChanged) return;
+    // The keyboard owns the lower part of this canvas. Reuse the antialiased
+    // header on press/release frames unless it contains a live Resend button.
+    if (!dirty && !flow.waiting && (flow.page == Page::Email || flow.page == Page::Name ||
+                                    (flow.page == Page::Code && !resendShown))) {
+        drawKeys();
+        fb::push(*cv, 0, Y);
+        return;
+    }
+    if (flow.page == Page::Code) resendShown = canResend();
+    if (refresh) lastWelcome = millis();
+    dirty = false;
+    cv->fillSprite(pal.bg);
+    if (flow.page == Page::Intro) {
+        logo(98, 2);
+        label("Welcome to OpenRowCoach", MID, 239, pal.fg, 1180, 54);
+        label("Connect to Wi-Fi to sign up or sign in with your email.", MID, 320, pal.label, 1160, 30);
+        label("New here? Your first sign-in creates your account.", MID, 367, pal.label, 1160, 26);
+        button(LEFT, "Row offline", false);
+        button(RIGHT, "Sign up or sign in", true);
+    } else if (flow.page == Page::Welcome) drawWelcome();
+    else if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) drawSessions();
+    else drawEditor();
+    fb::push(*cv, 0, Y);
+}
+
+void tap(int x, int y) {
+    if (flow.waiting || flow.page == Page::Splash) return;
+    dirty = true;
+    if (wifi()) {
+        net::disconnect();
+        show(flow.resume == Page::Sessions ? Page::Sessions : Page::Intro);
+        return;
+    }
+    if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) {
+        tapSessions(x, y);
+        return;
+    }
+    if (flow.page == Page::Intro) {
+        if (y < BUTTON_Y || y >= BUTTON_Y + HEIGHT) return;
+        if (x >= RIGHT && x < RIGHT + WIDTH) openWifi(Page::Email);
+        if (x >= LEFT && x < LEFT + WIDTH) show(Page::Welcome);
+        return;
+    }
+    if (flow.page == Page::Welcome) {
+        flow.interacted = true;
+        if (y >= MODE_Y && y < MODE_Y + MODE_H) {
+            bool advanced = x >= MODE_RIGHT && x < MODE_RIGHT + MODE_W;
+            if (!advanced && (x < MODE_LEFT || x >= MODE_LEFT + MODE_W)) return;
+            auto& s = settings::get();
+            if (!s.modeChosen || s.advanced != advanced) {
+                s.advanced = advanced;
+                s.modeChosen = true;
+                settings::save();
+            }
+            continueWelcome();
+            return;
+        }
+        if (y < SENSOR_Y || y >= SENSOR_Y + HEIGHT || hr::pairing() ||
+            hr::get().state == hr::State::Connected) return;
+        int pairX = confirmPair ? LEFT : MID - WIDTH / 2;
+        if (confirmPair && x >= RIGHT && x < RIGHT + WIDTH) confirmPair = false;
+        else if (x >= pairX && x < pairX + WIDTH) {
+            if (hr::hasSaved() && !confirmPair) confirmPair = true;
+            else {
+                confirmPair = false;
+                triedPair = true;
+                hr::startPairing();
+            }
+        }
+        return;
+    }
+    if (flow.page == Page::Code && canResend() && x >= 1010 && x < 1240 && y >= 0 && y < 64) {
+        osk::start("", 6, osk::Kind::Code);
+        submit(false);
+        return;
+    }
+    size_t previousLength = strlen(osk::text());
+    osk::Result result = osk::tap(x, y, cv->width(), KEYS);
+    if (strlen(osk::text()) != previousLength) notice[0] = '\0';
+    if (result == osk::Result::Cancel) {
+        if (flow.page == Page::Name) show(Page::Welcome);
+        else if (flow.page == Page::Code) show(Page::Email);
+        else {
+            net::disconnect();
+            show(Page::Intro);
+        }
+    } else if (result == osk::Result::Save) {
+        if (flow.page == Page::Email) {
+            strlcpy(email, osk::text(), sizeof(email));
+            if (!validEmail(email)) strcpy(notice, "Enter an email like alex@example.com.");
+            else submit(false);
+        } else if (flow.page == Page::Code) {
+            if (strlen(osk::text()) != 6) strcpy(notice, "Enter all six digits from your email.");
+            else submit(true);
+        } else if (flow.page == Page::Name) {
+            if (!osk::text()[0]) strcpy(notice, "Enter your name or tap Back to skip.");
+            else if (!cloud::setOwnerName(osk::text())) strcpy(notice, "Couldn't save your name. Please try again.");
+            else {
+                cloud::ownerName(owner, sizeof(owner));
+                show(Page::Welcome);
+            }
+        }
+    }
+}
+
+}  // namespace startup

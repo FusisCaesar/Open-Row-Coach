@@ -8,18 +8,20 @@
 
 #include "logger.h"
 #include "rtclock.h"
+#include "session_sync.h"
 
 namespace recordings {
 
 namespace {
 
 constexpr const char* DIR = "/rowing";
-constexpr int MAX_SESSIONS = 400;
 constexpr int MAX_FILES_PER_SESSION = 8;
+constexpr const char* STREAMS[] = {"imu", "oars", "oarlive", "strokes", "laps", "info", "seconds"};
 
 struct Entry {
     Info info;
     char raw[MAX_LABEL + 1];  // label as in the file names
+    uint8_t streams;
 };
 
 Entry* entries = nullptr;
@@ -66,6 +68,7 @@ void readDetails(Entry& e) {
         while (f.available()) {
             String line = f.readStringUntil('\n');
             if (line.startsWith("start_utc,")) {
+                e.info.startUtc = rtclock::parseIsoUtc(line.c_str() + 10);
                 fmtUtc(line.c_str() + 10, e.info.start, sizeof(e.info.start));
                 break;
             }
@@ -77,7 +80,7 @@ void readDetails(Entry& e) {
     sessionPath(e, "seconds", path, sizeof(path));
     f = SD_MMC.open(path);
     if (!f) return;
-    f.readStringUntil('\n');
+    String header = f.readStringUntil('\n');
     String first = f.readStringUntil('\n');
     int c1 = first.indexOf(','), c2 = first.indexOf(',', c1 + 1);
     if (!e.info.start[0] && c1 > 0 && c2 > c1) {
@@ -85,16 +88,10 @@ void readDetails(Entry& e) {
     }
     size_t size = f.size();
     if (size > 2) {
-        char tail[160];
-        size_t from = size > sizeof(tail) - 1 ? size - (sizeof(tail) - 1) : 0;
-        f.seek(from);
-        int got = f.read((uint8_t*)tail, size - from);
-        if (got > 0) {
-            tail[got] = '\0';
-            while (got > 0 && (tail[got - 1] == '\n' || tail[got - 1] == '\r')) tail[--got] = '\0';
-            const char* last = strrchr(tail, '\n');
-            e.info.durationS = (float)atof(last ? last + 1 : tail);
-        }
+        char tail[512];
+        size_t from = size > sizeof(tail) ? size - sizeof(tail) : 0;
+        if (f.seek(from) && f.read((uint8_t*)tail, size - from) == size - from)
+            e.info.durationS = session_sync::elapsed(header.c_str(), {tail, size - from});
     }
     f.close();
 }
@@ -137,10 +134,24 @@ void scan() {
                 e = &entries[n++];
                 memset(e, 0, sizeof(*e));
                 e->info.number = number;
+                strlcpy(e->raw, raw, sizeof(e->raw));
             }
             if (e) {
                 e->info.bytes += f.size();
-                if (raw[0] && !e->raw[0]) strlcpy(e->raw, raw, sizeof(e->raw));
+                uint8_t bit = 1;
+                bool known = false;
+                for (auto suffix : STREAMS) {
+                    if (strcmp(suffix, stream) == 0) {
+                        known = true;
+                        break;
+                    }
+                    bit <<= 1;
+                }
+                if (!known || strcmp(e->raw, raw) || (e->streams & bit)) e->info.ambiguous = true;
+                else {
+                    e->streams |= bit;
+                    if (strcmp(stream, "imu") == 0 && f.size()) e->info.hasImu = true;
+                }
             }
         }
         f.close();
@@ -225,6 +236,31 @@ bool remove(int number) {
     Serial.printf("[rec] delete S%04d (%d files): %s\n", number, count, ok ? "OK" : "failed");
     scan();
     return ok;
+}
+
+bool removeShort(int index) {
+    if (logger::sessionOpen() || index < 0 || index >= n) return false;
+    const Entry& e = entries[index];
+    if (!e.info.shortSession()) return false;
+    Entry current = e;
+    current.info.durationS = 0;
+    current.info.startUtc = 0;
+    readDetails(current);
+    if (!current.info.shortSession() || current.info.durationS != e.info.durationS ||
+        current.info.startUtc != e.info.startUtc) return false;
+
+    // Only touch the exact streams we counted, and keep the seconds file
+    // until last so a failed cleanup can be retried.
+    char path[96];
+    uint8_t bit = 1;
+    for (auto stream : STREAMS) {
+        if (e.streams & bit) {
+            sessionPath(e, stream, path, sizeof(path));
+            if (!SD_MMC.remove(path)) return false;
+        }
+        bit <<= 1;
+    }
+    return true;
 }
 
 }  // namespace recordings

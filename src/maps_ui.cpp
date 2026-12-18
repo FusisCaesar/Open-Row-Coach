@@ -13,6 +13,7 @@
 #include "map_job.h"
 #include "map_library.h"
 #include "net.h"
+#include "press_feedback.h"
 #include "tiles.h"
 
 namespace mapsui {
@@ -113,6 +114,7 @@ void button(const Rect& r, const char* label, bool enabled, bool lit = false, ui
     cv.setTextDatum(middle_center);
     cv.setTextColor(lit || fill ? c.bg : enabled ? c.btnText : c.dim);
     cv.drawString(label, r.x + r.w / 2, r.y + r.h / 2);
+    if (enabled) press::outline(cv, r.x, r.y, r.w, r.h, rad);
 }
 
 void iconButton(const Rect& r, icons::Icon icon, bool enabled = true, uint16_t fill = 0) {
@@ -120,6 +122,7 @@ void iconButton(const Rect& r, icons::Icon icon, bool enabled = true, uint16_t f
     cv.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 16, bg);
     if (!enabled && !fill) cv.drawRoundRect(r.x, r.y, r.w, r.h, 16, c.dim);
     icons::draw(cv, icon, r.x + r.w / 2, r.y + r.h / 2, 36, fill ? c.bg : enabled ? c.btnText : c.dim, bg);
+    if (enabled) press::outline(cv, r.x, r.y, r.w, r.h, 16);
 }
 
 // Name on the first line of a list row, details below it.
@@ -511,6 +514,8 @@ void drawPicker() {
     cv.drawRoundRect(zoomInBtn().x, zoomInBtn().y, 64, 64, 10, TFT_DARKGREY);
     cv.fillRoundRect(zoomOutBtn().x, zoomOutBtn().y, 64, 64, 10, TFT_WHITE);
     cv.drawRoundRect(zoomOutBtn().x, zoomOutBtn().y, 64, 64, 10, TFT_DARKGREY);
+    press::outline(cv, zoomInBtn().x, zoomInBtn().y, 64, 64, 10);
+    press::outline(cv, zoomOutBtn().x, zoomOutBtn().y, 64, 64, 10);
     cv.setFont(&fonts::FreeSansBold18pt7b);
     cv.setTextColor(TFT_BLACK);
     cv.setTextDatum(middle_center);
