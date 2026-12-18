@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'stick/platformio.ini') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      # platformio.ini pins a Windows core directory so the toolchain stays
+      # under the MAX_PATH limit. This override points CI back at the default
+      # ~/.platformio without editing the tracked .ini: editing it would leave
+      # the checkout dirty, which version.py reports as a "+" on the build id.
+      - name: Use the default PlatformIO core directory
+        run: echo "PLATFORMIO_CORE_DIR=$HOME/.platformio" >> "$GITHUB_ENV"
+
+      - name: Build both Tab5 variants
+        run: pio run -e tab5 -e tab5x
+
+      - name: Build the oar sensor (StickS3)
+        working-directory: stick
+        run: pio run -e sticks3
+
+      - name: Stage the firmware images
+        run: |
+          mkdir -p web/firmware
+          # Keep the single-file factory images for the GitHub Release assets.
+          cp .pio/build/tab5/firmware.factory.bin web/firmware/tab5.factory.bin
+          cp .pio/build/tab5x/firmware.factory.bin web/firmware/tab5x.factory.bin
+          cp stick/.pio/build/sticks3/firmware.factory.bin web/firmware/sticks3.factory.bin
+          # Split images for the browser installer so flashing skips the NVS partition (0x9000..0xe000)
+          # and preserves Wi-Fi, account, sensor, and UI settings across updates.
+          for env in tab5 tab5x; do
+            cp ".pio/build/$env/bootloader.bin" "web/firmware/$env.bootloader.bin"
+            cp ".pio/build/$env/partitions.bin" "web/firmware/$env.partitions.bin"
+            cp ".pio/build/$env/firmware.bin" "web/firmware/$env.firmware.bin"
+          done
+          cp stick/.pio/build/sticks3/bootloader.bin web/firmware/sticks3.bootloader.bin
+          cp stick/.pio/build/sticks3/partitions.bin web/firmware/sticks3.partitions.bin
+          cp stick/.pio/build/sticks3/firmware.bin web/firmware/sticks3.firmware.bin
+          python -c "open('web/firmware/boot_app0.bin','wb').write(open('.pio/build/tab5/firmware.factory.bin','rb').read()[0xe000:0x10000])"
+
+      - name: Stamp the manifest version
+        env:
+          FW_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ["FW_VERSION"]
+          if os.environ["REF_TYPE"] == "tag":
+              version = version[1:] if version.startswith("v") else version
+          else:
+              version = "dev-" + version[:7]
+
+          for name in ("manifest-tab5.json", "manifest-tab5x.json", "manifest-sticks3.json"):
+              path = Path("web") / name
+              data = json.loads(path.read_text(encoding="utf-8"))
+              data["version"] = version
+              path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          print(f"Stamped {version}")
+          PY
+
+      - name: Attach the images to the GitHub release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          fail_on_unmatched_files: true
+          body: |
+            Factory images for the browser installer.
+
+            - `tab5.factory.bin` is the original Tab5 (chip revision below 300), the tested build.
+            - `tab5x.factory.bin` is the newer Tab5 (chip revision 300 and above). It has not been run on hardware.
+            - `sticks3.factory.bin` is the experimental oar sensor for the M5Stack StickS3.
+
+            Built from `${{ github.sha }}`. The installer site at
+            https://fusiscaesar.github.io/Open-Row-Coach/ is deployed from the same build.
+          files: |
+            web/firmware/tab5.factory.bin
+            web/firmware/tab5x.factory.bin
+            web/firmware/sticks3.factory.bin
+
+      - name: Upload the installer site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

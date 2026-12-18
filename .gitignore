@@ -1,0 +1,8 @@
+.pio/
+.vscode/
+*.pyc
+__pycache__/
+*.log
+screen.png
+recordings/
+web/firmware/*.bin

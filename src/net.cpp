@@ -1,0 +1,435 @@
+#include "net.h"
+
+#include <DNSServer.h>
+#include <Preferences.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include <esp_heap_caps.h>
+#include <mbedtls/platform.h>
+
+#include <atomic>
+
+#include "hr.h"
+#include "nvs_backup.h"
+
+namespace net {
+namespace {
+
+constexpr uint32_t CONNECT_TIMEOUT_MS = 20000;
+constexpr uint32_t SCAN_INTERVAL_MS = 15000;
+
+std::atomic<State> st{State::Off};
+SemaphoreHandle_t radio = nullptr;
+std::atomic<bool> active{false}, joinRequested{false};
+bool disconnectPending = false;
+String savedSsid;
+
+// The bundled P4 libraries force TLS into internal memory. After using the
+// map picker, even 100 KiB free may not fit both 16 KiB TLS record buffers.
+void* tlsCalloc(size_t n, size_t size) {
+    if (!n || !size || size > SIZE_MAX / n) return nullptr;
+    uint32_t caps = n * size >= 16 * 1024 ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL;
+    return heap_caps_calloc(n, size, caps | MALLOC_CAP_8BIT);
+}
+
+// The UI may never wait behind a network request. Only the main loop
+// changes the station configuration, including retries requested by workers.
+struct Control {
+    bool locked = radio && xSemaphoreTake(radio, 0) == pdTRUE;
+    ~Control() { if (locked) xSemaphoreGive(radio); }
+};
+
+uint32_t connectStartMs = 0;
+String pendingSsid, pendingPass, currentSsid;
+
+WebServer* server = nullptr;
+DNSServer* dns = nullptr;
+char apName[24] = "";
+uint32_t lastScanMs = 0;
+uint32_t connectedInSetupMs = 0;
+bool connectFromPage = false;  // only a network chosen on the setup page closes the setup network
+
+constexpr int MAX_APS = 20;
+Ap aps[MAX_APS];
+int apN = 0;
+std::atomic<bool> scanWanted{false};
+bool scanWatch = false;
+uint32_t scanGen = 0;
+uint32_t lastAutoScan = 0;
+
+void collectScan(int n) {
+    Ap tmp[32];
+    int tn = 0;
+    for (int i = 0; i < n; i++) {
+        String s = WiFi.SSID(i);
+        if (!s.length() || s.length() > 32) continue;
+        int rssi = WiFi.RSSI(i);
+        bool open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+        int found = -1;
+        for (int j = 0; j < tn; j++)
+            if (strcmp(tmp[j].ssid, s.c_str()) == 0) found = j;
+        if (found >= 0) {
+            if (rssi > tmp[found].rssi) {
+                tmp[found].rssi = (int8_t)rssi;
+                tmp[found].open = open;
+            }
+            continue;
+        }
+        if (tn >= (int)(sizeof(tmp) / sizeof(tmp[0]))) continue;
+        strlcpy(tmp[tn].ssid, s.c_str(), sizeof(tmp[tn].ssid));
+        tmp[tn].rssi = (int8_t)rssi;
+        tmp[tn].open = open;
+        tn++;
+    }
+    for (int i = 1; i < tn; i++) {
+        Ap key = tmp[i];
+        int j = i;
+        while (j > 0 && tmp[j - 1].rssi < key.rssi) {
+            tmp[j] = tmp[j - 1];
+            j--;
+        }
+        tmp[j] = key;
+    }
+    apN = tn < MAX_APS ? tn : MAX_APS;
+    for (int i = 0; i < apN; i++) aps[i] = tmp[i];
+    scanGen++;
+}
+
+String htmlEscape(const String& s) {
+    String o;
+    for (size_t i = 0; i < s.length(); i++) {
+        char c = s[i];
+        if (c == '<') o += "&lt;";
+        else if (c == '>') o += "&gt;";
+        else if (c == '&') o += "&amp;";
+        else if (c == '"') o += "&quot;";
+        else o += c;
+    }
+    return o;
+}
+
+const char* PAGE_HEAD =
+    "<!DOCTYPE html><html><head><meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>Tab5 rowing Wi-Fi</title><style>body{font-family:sans-serif;margin:24px;max-width:420px}"
+    "input,button{font-size:18px;width:100%;padding:10px;margin:6px 0 14px;box-sizing:border-box}"
+    "button{background:#1565c0;color:#fff;border:0;border-radius:6px}</style></head><body>";
+
+void handleRoot() {
+    String page = PAGE_HEAD;
+    page += "<h2>Tab5 rowing monitor</h2><p>Choose the Wi-Fi network the Tab5 should use to download maps "
+            "(2.4 GHz only).</p><form method=post action=/save><label>Network</label>"
+            "<input name=s list=nets autocomplete=off required><datalist id=nets>";
+    int n = WiFi.scanComplete();
+    for (int i = 0; i < n; i++) {
+        String s = WiFi.SSID(i);
+        if (s.length()) page += "<option value=\"" + htmlEscape(s) + "\">";
+    }
+    page += "</datalist><label>Password</label><input name=p type=password autocomplete=off>"
+            "<button>Connect</button></form>";
+    if (n > 0) {
+        page += "<p>Networks in range:<br>";
+        for (int i = 0; i < n && i < 15; i++) page += htmlEscape(WiFi.SSID(i)) + " (" + WiFi.RSSI(i) + " dBm)<br>";
+        page += "</p>";
+    }
+    page += "</body></html>";
+    server->send(200, "text/html", page);
+}
+
+void handleSave() {
+    String s = server->arg("s"), p = server->arg("p");
+    s.trim();
+    if (s.isEmpty()) {
+        server->sendHeader("Location", "/");
+        server->send(302);
+        return;
+    }
+    String page = PAGE_HEAD;
+    page += "<h2>Connecting...</h2><p>The Tab5 is joining <b>" + htmlEscape(s) +
+            "</b>. Watch its screen: the top bar shows WIFI when it worked. This setup network then "
+            "closes; if the password was wrong, it stays open so you can try again.</p></body></html>";
+    server->send(200, "text/html", page);
+    connect(s.c_str(), p.c_str(), Serial);
+    connectFromPage = true;
+}
+
+// Phones probe a fixed URL to detect a captive portal; send everything to the form.
+void handleOther() {
+    server->sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/");
+    server->send(302);
+}
+
+bool startConnection(const char* ssid, const char* pass, Print& out) {
+    String s = ssid ? ssid : "", p = pass ? pass : "";
+    if (s.isEmpty()) {
+        Preferences prefs;
+        prefs.begin("net", true);
+        s = prefs.getString("ssid", "");
+        p = prefs.getString("pass", "");
+        prefs.end();
+        if (s.isEmpty()) {
+            out.println("[wifi] ERR no stored network; send W <ssid> <password>");
+            st = State::Failed;
+            return false;
+        }
+    }
+
+    out.printf("[wifi] connecting to '%s' (password %u chars)...\n", s.c_str(), (unsigned)p.length());
+    connectFromPage = false;
+    pendingSsid = s;
+    pendingPass = p;
+    currentSsid = s;
+    WiFi.mode(server ? WIFI_AP_STA : WIFI_STA);
+    WiFi.begin(s.c_str(), p.c_str());
+    connectStartMs = millis();
+    st = State::Connecting;
+    return true;
+}
+
+}  // namespace
+
+void begin() {
+    // Process-wide hook: install once before starting any network workers.
+    if (ESP.getPsramSize()) mbedtls_platform_set_calloc_free(tlsCalloc, heap_caps_free);
+    radio = xSemaphoreCreateMutex();
+    Preferences prefs;
+    if (prefs.begin("net", true)) {
+        savedSsid = prefs.getString("ssid", "");
+        prefs.end();
+    }
+}
+
+void logMemory(const char* stage) {
+    Serial.printf("[radio] %s heap=%u largest=%u stackMin=%u\n", stage,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+}
+
+Transfer::Transfer(const char* label) : name(label) {
+    if (!radio || xSemaphoreTake(radio, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        Serial.printf("[radio] %s: busy\n", name);
+        return;
+    }
+    // Setup owns its own scans. Let an existing settings scan finish first.
+    active = true;
+    uint32_t start = millis();
+    while (scanWanted && millis() - start < 8000) vTaskDelay(pdMS_TO_TICKS(50));
+    if (server || scanWanted || !hr::pauseForWifi()) {
+        Serial.printf("[radio] %s: radio unavailable\n", name);
+        active = false;
+        xSemaphoreGive(radio);
+        return;
+    }
+    acquired = true;
+    Serial.printf("[radio] %s: BLE scan paused after %lu ms\n", name, (unsigned long)(millis() - start));
+    logMemory(name);
+}
+
+Transfer::~Transfer() {
+    if (!acquired) return;
+    logMemory(name);
+    hr::resumeAfterWifi();
+    Serial.printf("[radio] %s: BLE resume requested\n", name);
+    active = false;
+    xSemaphoreGive(radio);
+}
+
+bool Transfer::ensureConnected() {
+    if (!acquired) return false;
+    if (connected()) return true;
+    joinRequested = true;
+    uint32_t start = millis();
+    while (millis() - start < CONNECT_TIMEOUT_MS + 3000) {
+        if (!joinRequested && state() != State::Connecting) return connected();
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    joinRequested = false;
+    return false;
+}
+
+bool transferring() { return active; }
+
+bool connect(const char* ssid, const char* pass, Print& out) {
+    Control control;
+    if (!control.locked) return false;
+    disconnectPending = false;
+    return startConnection(ssid, pass, out);
+}
+
+void loop(Print& out) {
+    if (disconnectPending) disconnect();
+    if (joinRequested) {
+        if (st != State::Connecting && !connected()) startConnection(nullptr, nullptr, out);
+        joinRequested = false;
+    }
+    if (st == State::Connecting) {
+        if (WiFi.status() == WL_CONNECTED) {
+            out.printf("[wifi] OK %s rssi %d dBm in %lu ms\n", WiFi.localIP().toString().c_str(), WiFi.RSSI(),
+                       (unsigned long)(millis() - connectStartMs));
+            Preferences prefs;
+            if (prefs.begin("net", false)) {
+                bool changed = savedSsid != pendingSsid || prefs.getString("pass", "") != pendingPass;
+                if (changed) {
+                    prefs.putString("ssid", pendingSsid);
+                    prefs.putString("pass", pendingPass);
+                    savedSsid = pendingSsid;
+                    nvs_backup::markDirty();
+                }
+                prefs.end();
+            }
+            st = State::Connected;
+            if (server && connectFromPage) connectedInSetupMs = millis();
+            connectFromPage = false;
+        } else if (millis() - connectStartMs > CONNECT_TIMEOUT_MS) {
+            // 1 = network not found (or 5 GHz only), 4 = connect failed (usually wrong password).
+            out.printf("[wifi] ERR not connected after %lu ms (status %d)\n",
+                       (unsigned long)(millis() - connectStartMs), (int)WiFi.status());
+            WiFi.disconnect(false);
+            if (!server) WiFi.mode(WIFI_OFF);
+            st = State::Failed;
+        }
+    } else if (st == State::Connected && WiFi.status() != WL_CONNECTED) {
+        out.println("[wifi] connection lost");
+        st = State::Failed;
+    }
+
+    if (server) {
+        dns->processNextRequest();
+        server->handleClient();
+        if (WiFi.scanComplete() != WIFI_SCAN_RUNNING && millis() - lastScanMs > SCAN_INTERVAL_MS &&
+            st != State::Connecting) {
+            lastScanMs = millis();
+            WiFi.scanNetworks(true);
+        }
+        // Give the phone a moment to load the reply before the setup network closes.
+        if (connectedInSetupMs && millis() - connectedInSetupMs > 5000) stopSetup();
+    }
+
+    if (scanWanted) {
+        int n = WiFi.scanComplete();
+        if (n >= 0) {
+            collectScan(n);
+            WiFi.scanDelete();
+            scanWanted = false;
+        } else if (n == WIFI_SCAN_FAILED) {
+            scanWanted = false;
+            scanGen++;
+        }
+    } else if (scanWatch && !server && st != State::Connecting &&
+               WiFi.scanComplete() != WIFI_SCAN_RUNNING && millis() - lastAutoScan > SCAN_INTERVAL_MS) {
+        beginScan();
+    }
+}
+
+void disconnect() {
+    if (server) stopSetup();
+    Control control;
+    disconnectPending = !control.locked;
+    if (disconnectPending) return;
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    st = State::Off;
+}
+
+void cancelDisconnect() { disconnectPending = false; }
+
+void forget() {
+    if (transferring()) return;
+    disconnect();
+    if (disconnectPending) return;
+    Preferences prefs;
+    prefs.begin("net", false);
+    prefs.remove("ssid");
+    prefs.remove("pass");
+    prefs.end();
+    nvs_backup::markDirty();
+    savedSsid = "";
+    currentSsid = "";
+    pendingSsid = "";
+    pendingPass = "";
+}
+
+void beginScan() {
+    Control control;
+    if (!control.locked || st == State::Connecting) return;
+    if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return;
+    if (!server && WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
+    lastAutoScan = millis();
+    scanWanted = true;
+    WiFi.scanNetworks(true);
+}
+
+void watchScan(bool on) {
+    scanWatch = on;
+    if (on) beginScan();
+}
+
+bool scanning() { return scanWanted || WiFi.scanComplete() == WIFI_SCAN_RUNNING; }
+
+uint32_t scanGeneration() { return scanGen; }
+
+int apCount() { return apN; }
+
+const Ap* ap(int index) {
+    if (index < 0 || index >= apN) return nullptr;
+    return &aps[index];
+}
+
+bool hasStoredNetwork() { return !savedSsid.isEmpty(); }
+
+State state() { return st; }
+
+bool connected() { return st == State::Connected && WiFi.status() == WL_CONNECTED; }
+
+const char* ssid() {
+    return currentSsid.isEmpty() ? savedSsid.c_str() : currentSsid.c_str();
+}
+
+void startSetup(Print& out) {
+    Control control;
+    if (!control.locked || server) return;
+    disconnectPending = false;
+    snprintf(apName, sizeof(apName), "TabRowing-%04X", (unsigned)(ESP.getEfuseMac() & 0xFFFF));
+    WiFi.mode(WIFI_AP_STA);
+    if (!WiFi.softAP(apName)) {
+        out.println("[wifi] ERR could not start the setup network");
+        WiFi.mode(st == State::Off || st == State::Failed ? WIFI_OFF : WIFI_STA);
+        return;
+    }
+    dns = new DNSServer();
+    dns->start(53, "*", WiFi.softAPIP());
+    server = new WebServer(80);
+    server->on("/", HTTP_GET, handleRoot);
+    server->on("/save", HTTP_POST, handleSave);
+    server->onNotFound(handleOther);
+    server->begin();
+    connectedInSetupMs = 0;
+    lastScanMs = millis();
+    WiFi.scanNetworks(true);
+    out.printf("[wifi] setup network '%s' open, page at http://%s/\n", apName,
+               WiFi.softAPIP().toString().c_str());
+}
+
+void stopSetup() {
+    Control control;
+    if (!control.locked || !server) return;
+    server->stop();
+    delete server;
+    server = nullptr;
+    dns->stop();
+    delete dns;
+    dns = nullptr;
+    WiFi.scanDelete();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(st == State::Connected || st == State::Connecting ? WIFI_STA : WIFI_OFF);
+    connectedInSetupMs = 0;
+    Serial.println("[wifi] setup network closed");
+}
+
+bool setupActive() { return server != nullptr; }
+
+bool setupClosing() { return server && connectedInSetupMs; }
+
+const char* setupName() { return apName; }
+
+}  // namespace net
