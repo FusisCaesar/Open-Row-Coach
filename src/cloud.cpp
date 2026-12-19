@@ -22,6 +22,7 @@
 #include "logger.h"
 #include "net.h"
 #include "nvs_backup.h"
+#include "ota.h"
 #include "recordings.h"
 #include "rtclock.h"
 #include "session_sync.h"
@@ -494,6 +495,7 @@ void doCheck() {
             }
             cJSON_Delete(root);
         }
+        if (!checkCancelled) ota::checkWhileConnected();
     }
     setStatus("Session check complete");
 }

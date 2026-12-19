@@ -1,6 +1,7 @@
 # PlatformIO pre-script: puts the git commit and build date in the firmware as FW_BUILD
 # ("6dc772d 30 Nov 18:32"). Settings -> SYSTEM shows it on the Build row, so you can check
 # the tablet runs the build you think it does. A + after the commit means uncommitted changes.
+import os
 import subprocess
 import time
 
@@ -20,4 +21,20 @@ commit = git("rev-parse", "--short=7", "HEAD") or "nogit"
 if git("status", "--porcelain", "--untracked-files=no"):
     commit += "+"  # built from uncommitted changes
 stamp = time.strftime("%d %b %H:%M").lstrip("0")
-env.Append(CPPDEFINES=[("FW_BUILD", env.StringifyMacro(f"{commit} {stamp}"))])  # noqa: F821
+
+version = os.environ.get("FW_VERSION", "").strip()
+if not version:
+    version = git("describe", "--tags", "--exact-match") or "0.0.0-dev"
+if version.startswith("v"):
+    version = version[1:]
+variant = env.subst("$PIOENV")  # noqa: F821
+if variant not in ("tab5", "tab5x"):
+    variant = "tab5"
+
+env.Append(  # noqa: F821
+    CPPDEFINES=[
+        ("FW_BUILD", env.StringifyMacro(f"{commit} {stamp}")),  # noqa: F821
+        ("FW_VERSION", env.StringifyMacro(version)),  # noqa: F821
+        ("FW_VARIANT", env.StringifyMacro(variant)),  # noqa: F821
+    ]
+)

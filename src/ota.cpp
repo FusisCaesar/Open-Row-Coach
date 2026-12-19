@@ -1,0 +1,384 @@
+#include "ota.h"
+
+#include <Arduino.h>
+#include <HTTPClient.h>
+#include <Update.h>
+#include <WiFiClientSecure.h>
+#include <cJSON.h>
+#include <esp_ota_ops.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <mbedtls/sha256.h>
+
+#include <atomic>
+#include <cstring>
+
+#include "logger.h"
+#include "metrics.h"
+#include "net.h"
+#include "ota_version.h"
+
+#ifndef FW_VERSION
+#define FW_VERSION "0.0.0-dev"
+#endif
+#ifndef FW_VARIANT
+#define FW_VARIANT "tab5"
+#endif
+
+namespace ota {
+namespace {
+
+constexpr const char* MANIFEST_URL = "https://fusiscaesar.github.io/Open-Row-Coach/ota.json";
+constexpr int MIN_BATTERY_PCT = 20;
+
+enum class JobKind : uint8_t { None, Check, Install };
+
+SemaphoreHandle_t mtx = nullptr;
+JobKind job = JobKind::None;
+bool available = false;
+char remoteVer[24] = "";
+char remoteUrl[192] = "";
+char remoteSha[65] = "";
+size_t remoteSize = 0;
+
+int curPct = 0;
+char statusMsg[96] = "";
+bool statusErr = false;
+std::atomic<uint32_t> gen{1};
+
+void bump() { gen++; }
+
+void setStatus(const char* msg, bool err = false) {
+    Serial.printf("[ota] %s%s\n", err ? "ERROR: " : "", msg);
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strlcpy(statusMsg, msg, sizeof(statusMsg));
+    statusErr = err;
+    bump();
+    xSemaphoreGive(mtx);
+}
+
+const char* jsonStr(const cJSON* obj, const char* key) {
+    const cJSON* it = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsString(it) && it->valuestring ? it->valuestring : "";
+}
+
+bool fetchManifest(bool quiet) {
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(15000);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    if (!http.begin(client, MANIFEST_URL)) {
+        if (!quiet) setStatus("Couldn't reach update server", true);
+        return false;
+    }
+    int code = http.GET();
+    String body = code == 200 ? http.getString() : String();
+    http.end();
+    if (code != 200) {
+        if (!quiet) {
+            char err[64];
+            snprintf(err, sizeof(err), "Update check failed (HTTP %d)", code);
+            setStatus(err, true);
+        }
+        return false;
+    }
+
+    cJSON* root = cJSON_ParseWithOpts(body.c_str(), nullptr, true);
+    if (!root) {
+        if (!quiet) setStatus("Invalid update manifest", true);
+        return false;
+    }
+    const char* ver = jsonStr(root, "version");
+    const cJSON* var = cJSON_GetObjectItemCaseSensitive(root, FW_VARIANT);
+    const char* url = var ? jsonStr(var, "url") : "";
+    const char* sha = var ? jsonStr(var, "sha256") : "";
+    const cJSON* jsize = var ? cJSON_GetObjectItemCaseSensitive(var, "size") : nullptr;
+    size_t sz = cJSON_IsNumber(jsize) && jsize->valuedouble > 0 ? (size_t)jsize->valuedouble : 0;
+
+    bool newer = *ver && *url && strlen(sha) == 64 && sz > 0 && isNewer(ver, FW_VERSION);
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    available = newer;
+    strlcpy(remoteVer, ver, sizeof(remoteVer));
+    strlcpy(remoteUrl, url, sizeof(remoteUrl));
+    strlcpy(remoteSha, sha, sizeof(remoteSha));
+    remoteSize = sz;
+    bump();
+    xSemaphoreGive(mtx);
+    cJSON_Delete(root);
+
+    if (newer) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Update v%s available", ver);
+        setStatus(msg);
+    } else if (!quiet) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Up to date (v%s)", FW_VERSION);
+        setStatus(msg);
+    }
+    return true;
+}
+
+void doInstall() {
+    if (metrics::view().state == metrics::State::Running) {
+        setStatus("Stop recording before updating", true);
+        return;
+    }
+    int bat = metrics::view().battery;
+    if (bat >= 0 && bat < MIN_BATTERY_PCT) {
+        setStatus("Charge battery above 20% to update", true);
+        return;
+    }
+
+    char url[192], expectSha[65], ver[24];
+    size_t expectSize = 0;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strlcpy(url, remoteUrl, sizeof(url));
+    strlcpy(expectSha, remoteSha, sizeof(expectSha));
+    strlcpy(ver, remoteVer, sizeof(ver));
+    expectSize = remoteSize;
+    curPct = 0;
+    bump();
+    xSemaphoreGive(mtx);
+
+    if (!url[0] || !expectSize) {
+        if (!fetchManifest(false)) return;
+        xSemaphoreTake(mtx, portMAX_DELAY);
+        bool ok = available;
+        strlcpy(url, remoteUrl, sizeof(url));
+        strlcpy(expectSha, remoteSha, sizeof(expectSha));
+        strlcpy(ver, remoteVer, sizeof(ver));
+        expectSize = remoteSize;
+        xSemaphoreGive(mtx);
+        if (!ok) return;
+    }
+
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Downloading v%s...", ver);
+    setStatus(msg);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(30000);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    if (!http.begin(client, url)) {
+        setStatus("Couldn't connect for firmware download", true);
+        return;
+    }
+    int code = http.GET();
+    if (code != 200) {
+        http.end();
+        snprintf(msg, sizeof(msg), "Download failed (HTTP %d)", code);
+        setStatus(msg, true);
+        return;
+    }
+
+    int contentLen = http.getSize();
+    size_t total = contentLen > 0 ? (size_t)contentLen : expectSize;
+    if (expectSize > 0 && contentLen > 0 && (size_t)contentLen != expectSize) {
+        http.end();
+        setStatus("Firmware size mismatch", true);
+        return;
+    }
+    if (!Update.begin(total, U_FLASH)) {
+        http.end();
+        setStatus("Not enough OTA flash space", true);
+        return;
+    }
+
+    mbedtls_sha256_context shaCtx;
+    mbedtls_sha256_init(&shaCtx);
+    mbedtls_sha256_starts(&shaCtx, 0);
+
+    uint8_t buf[4096];
+    auto* stream = http.getStreamPtr();
+    size_t written = 0;
+    uint32_t lastReadMs = millis();
+    int lastPct = -1;
+
+    while (written < total) {
+        if (!http.connected() && !stream->available()) break;
+        size_t avail = stream->available();
+        if (!avail) {
+            if (millis() - lastReadMs > 20000) break;
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        size_t want = avail < sizeof(buf) ? avail : sizeof(buf);
+        if (want > total - written) want = total - written;
+        int got = stream->readBytes(buf, want);
+        if (got <= 0) break;
+        lastReadMs = millis();
+        mbedtls_sha256_update(&shaCtx, buf, (size_t)got);
+        if (Update.write(buf, (size_t)got) != (size_t)got) {
+            Update.abort();
+            http.end();
+            mbedtls_sha256_free(&shaCtx);
+            setStatus("Flash write failed", true);
+            return;
+        }
+        written += (size_t)got;
+        int pct = (int)((uint64_t)written * 100 / total);
+        if (pct != lastPct) {
+            lastPct = pct;
+            xSemaphoreTake(mtx, portMAX_DELAY);
+            curPct = pct;
+            bump();
+            xSemaphoreGive(mtx);
+        }
+    }
+    http.end();
+
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&shaCtx, digest);
+    mbedtls_sha256_free(&shaCtx);
+
+    if (written != total) {
+        Update.abort();
+        setStatus("Download interrupted - try again", true);
+        return;
+    }
+
+    char hex[65];
+    for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    if (strcasecmp(hex, expectSha) != 0) {
+        Update.abort();
+        setStatus("Firmware checksum mismatch", true);
+        return;
+    }
+
+    if (!Update.end(true)) {
+        setStatus("Failed to finalize firmware update", true);
+        return;
+    }
+
+    setStatus("Update installed - restarting...");
+    logger::flushAll(2000);
+    vTaskDelay(pdMS_TO_TICKS(800));
+    ESP.restart();
+}
+
+void workerTask(void*) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    JobKind k = job;
+    curPct = 0;
+    bump();
+    xSemaphoreGive(mtx);
+
+    {
+        setStatus(k == JobKind::Install ? "Preparing Wi-Fi for update..." : "Checking for updates...");
+        net::Transfer transfer("ota");
+        if (!transfer) {
+            setStatus("Radio busy - try again", true);
+        } else if (!transfer.ensureConnected()) {
+            setStatus("Couldn't connect to Wi-Fi", true);
+        } else if (k == JobKind::Check) {
+            fetchManifest(false);
+        } else if (k == JobKind::Install) {
+            doInstall();
+        }
+    }
+
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    job = JobKind::None;
+    bump();
+    xSemaphoreGive(mtx);
+    vTaskDelete(nullptr);
+}
+
+bool startJob(JobKind k) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job != JobKind::None) {
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    job = k;
+    bump();
+    xSemaphoreGive(mtx);
+    BaseType_t ok = xTaskCreatePinnedToCore(workerTask, "ota", 10240, nullptr, 1, nullptr, 0);
+    if (ok != pdPASS) {
+        xSemaphoreTake(mtx, portMAX_DELAY);
+        job = JobKind::None;
+        bump();
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+void begin() {
+    mtx = xSemaphoreCreateMutex();
+    // Confirm the current OTA slot is healthy so the bootloader won't roll back.
+    esp_ota_mark_app_valid_cancel_rollback();
+}
+
+const char* currentVersion() { return FW_VERSION; }
+
+bool updateAvailable() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool r = available;
+    xSemaphoreGive(mtx);
+    return r;
+}
+
+void availableVersion(char* out, size_t len) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strlcpy(out, remoteVer, len);
+    xSemaphoreGive(mtx);
+}
+
+bool check() { return startJob(JobKind::Check); }
+
+void checkWhileConnected() {
+    if (!mtx || !net::connected()) return;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool running = job != JobKind::None;
+    xSemaphoreGive(mtx);
+    if (!running) fetchManifest(true);
+}
+
+bool install() { return startJob(JobKind::Install); }
+
+bool busy() {
+    if (!mtx) return false;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool r = job != JobKind::None;
+    xSemaphoreGive(mtx);
+    return r;
+}
+
+bool installing() {
+    if (!mtx) return false;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool r = job == JobKind::Install;
+    xSemaphoreGive(mtx);
+    return r;
+}
+
+int progressPct() {
+    if (!mtx) return 0;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    int r = curPct;
+    xSemaphoreGive(mtx);
+    return r;
+}
+
+uint32_t generation() { return gen; }
+
+void status(char* out, size_t len, bool& isError) {
+    if (!mtx) {
+        if (len) out[0] = '\0';
+        isError = false;
+        return;
+    }
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    strlcpy(out, statusMsg, len);
+    isError = statusErr;
+    xSemaphoreGive(mtx);
+}
+
+}  // namespace ota
