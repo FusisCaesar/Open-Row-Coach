@@ -2,11 +2,13 @@
 
 #include <Arduino.h>
 #include <HTTPClient.h>
+#include <WiFi.h>
 #include <Update.h>
 #include <WiFiClientSecure.h>
 #include <cJSON.h>
 #include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
+#include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -171,75 +173,93 @@ void doInstall() {
 
     WiFiClientSecure client;
     client.setInsecure();
+    client.setHandshakeTimeout(30000);
     HTTPClient http;
     http.setTimeout(30000);
+    http.setConnectTimeout(20000);
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    if (!http.begin(client, url)) {
-        setStatus("Couldn't connect for firmware download", true);
-        return;
-    }
+
+    // The manifest request is tiny and can succeed while the firmware connection dies or stalls
+    // part way. Try the whole download more than once before reporting a failure.
     uint32_t t0 = millis();
-    int code = http.GET();
-    if (code != 200) {
-        http.end();
-        snprintf(msg, sizeof(msg), "Download failed (HTTP %d)", code);
-        setStatus(msg, true);
-        return;
-    }
-
-    int contentLen = http.getSize();
-    size_t total = contentLen > 0 ? (size_t)contentLen : expectSize;
-    if (expectSize > 0 && contentLen > 0 && (size_t)contentLen != expectSize) {
-        http.end();
-        setStatus("Firmware size mismatch", true);
-        return;
-    }
-    if (total == 0) {
-        http.end();
-        setStatus("Empty firmware download", true);
-        return;
-    }
-    uint8_t* image = (uint8_t*)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!image) {
-        http.end();
-        setStatus("Not enough memory for the update", true);
-        return;
-    }
-    Serial.printf("[ota] response %u bytes after %lu ms\n", (unsigned)total, (unsigned long)(millis() - t0));
-
-    auto* stream = http.getStreamPtr();
+    uint8_t* image = nullptr;
+    size_t total = 0;
     size_t written = 0;
-    uint32_t lastReadMs = millis();
-    int lastPct = -1;
-    while (written < total) {
-        if (!http.connected() && !stream->available()) break;
-        int avail = stream->available();
-        if (avail <= 0) {
-            if (millis() - lastReadMs > 20000) break;
-            vTaskDelay(pdMS_TO_TICKS(5));
+    int code = -1;
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        if (attempt > 1) {
+            http.end();
+            client.stop();
+            heap_caps_free(image);
+            image = nullptr;
+            written = 0;
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            setStatus("Download interrupted - retrying...");
+        }
+        if (!http.begin(client, url)) continue;
+        Serial.printf("[ota] connect attempt %d, wifi %d, rssi %d dBm, largest block %u\n", attempt,
+                      (int)WiFi.status(), WiFi.RSSI(),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        code = http.GET();
+        if (code != 200) {
+            Serial.printf("[ota] connect attempt %d returned %d\n", attempt, code);
             continue;
         }
-        size_t want = min((size_t)avail, total - written);
-        int got = stream->readBytes(image + written, want);
-        if (got <= 0) break;
-        lastReadMs = millis();
-        written += (size_t)got;
-        int pct = (int)((uint64_t)written * 100 / total);
-        if (pct != lastPct) {
-            lastPct = pct;
-            setPct(pct);
-            if (pct % 10 == 0) {
-                Serial.printf("[ota] %d%% (%u of %u bytes, %lu ms)\n", pct, (unsigned)written, (unsigned)total,
-                              (unsigned long)(millis() - t0));
+        int contentLen = http.getSize();
+        total = contentLen > 0 ? (size_t)contentLen : expectSize;
+        if (expectSize > 0 && contentLen > 0 && (size_t)contentLen != expectSize) {
+            http.end();
+            setStatus("Firmware size mismatch", true);
+            return;
+        }
+        if (total == 0) {
+            http.end();
+            setStatus("Empty firmware download", true);
+            return;
+        }
+        image = (uint8_t*)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!image) {
+            http.end();
+            setStatus("Not enough memory for the update", true);
+            return;
+        }
+        Serial.printf("[ota] response %u bytes after %lu ms\n", (unsigned)total, (unsigned long)(millis() - t0));
+        auto* stream = http.getStreamPtr();
+        uint32_t lastReadMs = millis();
+        int lastPct = -1;
+        while (written < total) {
+            if (!http.connected() && !stream->available()) break;
+            int avail = stream->available();
+            if (avail <= 0) {
+                if (millis() - lastReadMs > 8000) break;
+                vTaskDelay(pdMS_TO_TICKS(5));
+                continue;
+            }
+            size_t want = min((size_t)avail, total - written);
+            int got = stream->readBytes(image + written, want);
+            if (got <= 0) break;
+            lastReadMs = millis();
+            written += (size_t)got;
+            int pct = (int)((uint64_t)written * 100 / total);
+            if (pct != lastPct) {
+                lastPct = pct;
+                setPct(pct);
+                if (pct % 10 == 0)
+                    Serial.printf("[ota] %d%% (%u of %u bytes, %lu ms)\n", pct, (unsigned)written, (unsigned)total,
+                                  (unsigned long)(millis() - t0));
             }
         }
+        http.end();
+        if (written == total && total > 0) break;
+        Serial.printf("[ota] stopped at %u of %u bytes\n", (unsigned)written, (unsigned)total);
     }
-    http.end();
-
     if (written != total) {
         heap_caps_free(image);
-        Serial.printf("[ota] stopped at %u of %u bytes\n", (unsigned)written, (unsigned)total);
-        setStatus("Download interrupted - try again", true);
+        if (code < 0) setStatus("Couldn't connect to the update server. Try again.", true);
+        else if (code != 200) {
+            snprintf(msg, sizeof(msg), "Download failed (HTTP %d)", code);
+            setStatus(msg, true);
+        } else setStatus("Couldn't finish the download. Try again.", true);
         return;
     }
 
@@ -260,24 +280,37 @@ void doInstall() {
     }
 
     // The image is verified. From here on the OTA slot is erased and written.
+    // Erasing and writing about 2.6 MB takes longer than the 5 s task watchdog, which reset the
+    // Tab5 mid-write and left the previous firmware running. Stretch the watchdog for this stretch only.
     setStatus("Writing firmware...");
     setPct(0);
+    esp_task_wdt_config_t wdtSlow = {};
+    wdtSlow.timeout_ms = 60000;
+    wdtSlow.idle_core_mask = (1u << 0) | (1u << 1);
+    wdtSlow.trigger_panic = true;
+    esp_task_wdt_config_t wdtNormal = wdtSlow;
+    wdtNormal.timeout_ms = 5000;
+    esp_task_wdt_reconfigure(&wdtSlow);
     if (!Update.begin(total, U_FLASH)) {
+        esp_task_wdt_reconfigure(&wdtNormal);
         heap_caps_free(image);
         setStatus("Not enough OTA flash space", true);
         return;
     }
     size_t done = 0;
     int flashPct = -1;
+    unsigned chunks = 0;
     while (done < total) {
         size_t n = min((size_t)4096, total - done);
         if (Update.write(image + done, n) != n) {
             Update.abort();
             heap_caps_free(image);
+            esp_task_wdt_reconfigure(&wdtNormal);
             setStatus("Flash write failed", true);
             return;
         }
         done += n;
+        if (++chunks % 16 == 0) vTaskDelay(1);  // let the idle tasks pet the watchdog between sectors
         int pct = (int)((uint64_t)done * 100 / total);
         if (pct != flashPct) {
             flashPct = pct;
@@ -285,6 +318,7 @@ void doInstall() {
         }
     }
     heap_caps_free(image);
+    esp_task_wdt_reconfigure(&wdtNormal);
 
     if (!Update.end(true)) {
         setStatus("Failed to finalize firmware update", true);
