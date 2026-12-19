@@ -5,6 +5,7 @@
 #include <Update.h>
 #include <WiFiClientSecure.h>
 #include <cJSON.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -54,6 +55,13 @@ void setStatus(const char* msg, bool err = false) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(statusMsg, msg, sizeof(statusMsg));
     statusErr = err;
+    bump();
+    xSemaphoreGive(mtx);
+}
+
+void setPct(int pct) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    curPct = pct;
     bump();
     xSemaphoreGive(mtx);
 }
@@ -120,6 +128,9 @@ bool fetchManifest(bool quiet) {
     return true;
 }
 
+// Downloads the whole image into PSRAM, checks its SHA-256, and only then erases and writes the OTA slot.
+// Erasing a 2.6 MB slot takes seconds; doing that in the middle of the download left the connection idle.
+// A bad or interrupted download therefore never touches the running firmware's flash.
 void doInstall() {
     if (metrics::view().state == metrics::State::Running) {
         setStatus("Stop recording before updating", true);
@@ -167,6 +178,7 @@ void doInstall() {
         setStatus("Couldn't connect for firmware download", true);
         return;
     }
+    uint32_t t0 = millis();
     int code = http.GET();
     if (code != 200) {
         http.end();
@@ -182,72 +194,97 @@ void doInstall() {
         setStatus("Firmware size mismatch", true);
         return;
     }
-    if (!Update.begin(total, U_FLASH)) {
+    if (total == 0) {
         http.end();
-        setStatus("Not enough OTA flash space", true);
+        setStatus("Empty firmware download", true);
         return;
     }
+    uint8_t* image = (uint8_t*)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!image) {
+        http.end();
+        setStatus("Not enough memory for the update", true);
+        return;
+    }
+    Serial.printf("[ota] response %u bytes after %lu ms\n", (unsigned)total, (unsigned long)(millis() - t0));
 
-    mbedtls_sha256_context shaCtx;
-    mbedtls_sha256_init(&shaCtx);
-    mbedtls_sha256_starts(&shaCtx, 0);
-
-    uint8_t buf[4096];
     auto* stream = http.getStreamPtr();
     size_t written = 0;
     uint32_t lastReadMs = millis();
     int lastPct = -1;
-
     while (written < total) {
         if (!http.connected() && !stream->available()) break;
-        size_t avail = stream->available();
-        if (!avail) {
+        int avail = stream->available();
+        if (avail <= 0) {
             if (millis() - lastReadMs > 20000) break;
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
-        size_t want = avail < sizeof(buf) ? avail : sizeof(buf);
-        if (want > total - written) want = total - written;
-        int got = stream->readBytes(buf, want);
+        size_t want = min((size_t)avail, total - written);
+        int got = stream->readBytes(image + written, want);
         if (got <= 0) break;
         lastReadMs = millis();
-        mbedtls_sha256_update(&shaCtx, buf, (size_t)got);
-        if (Update.write(buf, (size_t)got) != (size_t)got) {
-            Update.abort();
-            http.end();
-            mbedtls_sha256_free(&shaCtx);
-            setStatus("Flash write failed", true);
-            return;
-        }
         written += (size_t)got;
         int pct = (int)((uint64_t)written * 100 / total);
         if (pct != lastPct) {
             lastPct = pct;
-            xSemaphoreTake(mtx, portMAX_DELAY);
-            curPct = pct;
-            bump();
-            xSemaphoreGive(mtx);
+            setPct(pct);
+            if (pct % 10 == 0) {
+                Serial.printf("[ota] %d%% (%u of %u bytes, %lu ms)\n", pct, (unsigned)written, (unsigned)total,
+                              (unsigned long)(millis() - t0));
+            }
         }
     }
     http.end();
 
-    uint8_t digest[32];
-    mbedtls_sha256_finish(&shaCtx, digest);
-    mbedtls_sha256_free(&shaCtx);
-
     if (written != total) {
-        Update.abort();
+        heap_caps_free(image);
+        Serial.printf("[ota] stopped at %u of %u bytes\n", (unsigned)written, (unsigned)total);
         setStatus("Download interrupted - try again", true);
         return;
     }
 
+    uint8_t digest[32];
+    mbedtls_sha256_context shaCtx;
+    mbedtls_sha256_init(&shaCtx);
+    mbedtls_sha256_starts(&shaCtx, 0);
+    mbedtls_sha256_update(&shaCtx, image, total);
+    mbedtls_sha256_finish(&shaCtx, digest);
+    mbedtls_sha256_free(&shaCtx);
+
     char hex[65];
     for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
     if (strcasecmp(hex, expectSha) != 0) {
-        Update.abort();
+        heap_caps_free(image);
         setStatus("Firmware checksum mismatch", true);
         return;
     }
+
+    // The image is verified. From here on the OTA slot is erased and written.
+    setStatus("Writing firmware...");
+    setPct(0);
+    if (!Update.begin(total, U_FLASH)) {
+        heap_caps_free(image);
+        setStatus("Not enough OTA flash space", true);
+        return;
+    }
+    size_t done = 0;
+    int flashPct = -1;
+    while (done < total) {
+        size_t n = min((size_t)4096, total - done);
+        if (Update.write(image + done, n) != n) {
+            Update.abort();
+            heap_caps_free(image);
+            setStatus("Flash write failed", true);
+            return;
+        }
+        done += n;
+        int pct = (int)((uint64_t)done * 100 / total);
+        if (pct != flashPct) {
+            flashPct = pct;
+            setPct(pct);
+        }
+    }
+    heap_caps_free(image);
 
     if (!Update.end(true)) {
         setStatus("Failed to finalize firmware update", true);

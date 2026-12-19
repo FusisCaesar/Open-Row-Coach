@@ -25,6 +25,7 @@ Palette pal;
 char email[96] = "", owner[cloud::OWNER_MAX + 1] = "";
 char notice[96] = "";
 bool dirty = true, confirmPair = false, triedPair = false, verifying = false;
+bool installTapped = false;  // the Welcome update pill was tapped, so a failure is shown on this screen
 uint32_t sentAt = 0;
 constexpr int ACTION_Y = 275;
 enum class Task { Idle, Connecting, Checking, Uploading, Cleaning };
@@ -209,18 +210,43 @@ void modeButton(int x, bool advanced) {
     press::outline(*cv, x, MODE_Y, MODE_W, MODE_H, 24);
 }
 
+constexpr int UPDATE_X = 970, UPDATE_Y = 16, UPDATE_W = 286, UPDATE_H = 48;
+
+// Top-right pill on the Welcome screen, shown when a newer firmware was found at boot.
+void drawUpdatePill() {
+    char ver[24], lbl[48];
+    ota::availableVersion(ver, sizeof(ver));
+    snprintf(lbl, sizeof(lbl), "Update v%s", ver);
+    cv->fillRoundRect(UPDATE_X, UPDATE_Y, UPDATE_W, UPDATE_H, 12, pal.accent);
+    cv->setFont(&fonts::FreeSansBold12pt7b);
+    cv->setTextDatum(middle_center);
+    cv->setTextColor(pal.bg);
+    cv->drawString(lbl, UPDATE_X + UPDATE_W / 2, UPDATE_Y + UPDATE_H / 2);
+}
+
 void drawWelcome() {
     logo(36, 1);
     char greeting[96], status[96];
     const char* hello = flow.returning ? "Welcome back" : "Welcome";
     snprintf(greeting, sizeof(greeting), "%s%s%s!", hello, owner[0] ? ", " : "", owner);
     label(greeting, MID, 107, pal.fg, 1180, 48);
+    if (ota::installing()) {
+        // The update owns the screen until the device restarts.
+        snprintf(status, sizeof(status), "Installing firmware update... %d%%", ota::progressPct());
+        label(status, MID, 240, pal.accent, 1160, 40);
+        return;
+    }
+    if (ota::updateAvailable()) drawUpdatePill();
+    char otaStatus[96] = "";
+    bool otaErr = false;
+    ota::status(otaStatus, sizeof(otaStatus), otaErr);
     const auto& s = settings::get();
     if (flow.autoStart(s.modeChosen, hr::pairing())) {
         snprintf(status, sizeof(status), "Starting in %s mode in %lu s. Tap either mode to start now.",
                  s.advanced ? "Advanced" : "Standard", (unsigned long)flow.secondsLeft(millis()));
     } else strcpy(status, "Choose a mode to start.");
-    label(status, MID, 164, pal.label, 1160, 27);
+    if (installTapped && otaErr && otaStatus[0]) label(otaStatus, MID, 164, pal.warn, 1160, 27);
+    else label(status, MID, 164, pal.label, 1160, 27);
     modeButton(MODE_LEFT, false);
     modeButton(MODE_RIGHT, true);
 
@@ -619,6 +645,9 @@ void splash(M5Canvas& canvas, const Palette& colors) {
     cv->fillSprite(pal.bg);
     logo(212, 3);
     label("OpenRowCoach", MID, 392, pal.fg, 1100, 62);
+    char version[48];
+    snprintf(version, sizeof(version), "Version %s", ota::currentVersion());
+    label(version, MID, 470, pal.label, 1000, 30);
     fb::push(*cv, 0, Y);
     flow.since = millis();
 }
@@ -641,6 +670,9 @@ void update(bool pressed) {
         cloud::ownerName(owner, sizeof(owner));
         cloud::email(email, sizeof(email));
         flow.begin(now, cloud::isSignedIn(), owner[0]);
+        // Look for a new firmware once per boot, so the Welcome screen can announce it. Needs a saved Wi-Fi
+        // network; the worker waits for the radio if the session check starts at the same time.
+        if (net::hasStoredNetwork()) ota::check();
         show(flow.page);
     } else if (wifi() && net::connected() && !pressed) {
         flow.connected();
@@ -703,6 +735,12 @@ void draw(bool feedbackChanged) {
 void tap(int x, int y) {
     if (flow.waiting || flow.page == Page::Splash) return;
     dirty = true;
+    if (flow.page == Page::Welcome && !ota::installing() && ota::updateAvailable() && x >= UPDATE_X &&
+        x < UPDATE_X + UPDATE_W && y >= UPDATE_Y && y < UPDATE_Y + UPDATE_H) {
+        installTapped = true;
+        ota::install();  // leaves the mode countdown running
+        return;
+    }
     if (wifi()) {
         net::disconnect();
         show(flow.resume == Page::Sessions ? Page::Sessions : Page::Intro);
