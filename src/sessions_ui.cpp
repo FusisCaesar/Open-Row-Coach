@@ -44,6 +44,9 @@ uint32_t confirmUntil = 0;
 bool editingName = false;
 int editNumber = 0;
 
+bool bulkOpen = false;
+bool bulkStopping = false;
+
 int reviewNumber = -1;
 const char* revError = nullptr;
 M5Canvas revMap(&cv);
@@ -115,6 +118,7 @@ void drawHeader() {
     cv.setTextColor(c.label);
     char title[32];
     if (editingName) snprintf(title, sizeof(title), "RENAME RECORDING");
+    else if (bulkOpen) snprintf(title, sizeof(title), "BULK UPLOAD");
     else if (reviewNumber >= 0) snprintf(title, sizeof(title), "SESSION");
     else snprintf(title, sizeof(title), "RECORDINGS (%d)", recordings::count());
     cv.drawString(title, 20, HEADER_H / 2);
@@ -134,18 +138,26 @@ void drawHeader() {
         char cmsg[96];
         bool cerr = false;
         cloud::status(cmsg, sizeof(cmsg), cerr);
-        if (cmsg[0] && reviewNumber < 0 && !editingName) {
+        if (cmsg[0] && reviewNumber < 0 && !editingName && !bulkOpen) {
             cv.setTextDatum(middle_center);
             cv.setTextColor(cerr ? c.warn : c.ok);
             cv.drawString(cmsg, W / 2, HEADER_H / 2);
         }
     }
-    if (reviewNumber < 0 && !editingName) {
-        cv.setFont(&fonts::FreeSans12pt7b);
-        cv.setTextDatum(middle_right);
-        cv.setTextColor(c.label);
-        cv.drawString(cloud::isSignedIn() ? "Wi-Fi upload ready" : "Sign in: Settings -> ACCOUNT", W - 20,
-                      HEADER_H / 2);
+    if (reviewNumber < 0 && !editingName && !bulkOpen) {
+        if (cloud::isSignedIn()) {
+            Rect b = {W - 210, 6, 194, HEADER_H - 12};
+            cv.fillRoundRect(b.x, b.y, b.w, b.h, 10, c.accent);
+            cv.setFont(&fonts::FreeSansBold12pt7b);
+            cv.setTextDatum(middle_center);
+            cv.setTextColor(c.bg);
+            cv.drawString("UPLOAD ALL", b.x + b.w / 2, b.y + b.h / 2);
+        } else {
+            cv.setFont(&fonts::FreeSans12pt7b);
+            cv.setTextDatum(middle_right);
+            cv.setTextColor(c.label);
+            cv.drawString("Sign in: Settings -> ACCOUNT", W - 20, HEADER_H / 2);
+        }
     }
 }
 
@@ -213,7 +225,20 @@ void drawList() {
 void openReview(int number);
 
 void tapList(int x, int y) {
-    if (y < HEADER_H) return;
+    if (y < HEADER_H) {
+        Rect b = {W - 210, 6, 194, HEADER_H - 12};
+        if (cloud::isSignedIn() && b.hit(x, y)) {
+            if (!net::connected() && !net::hasStoredNetwork()) {
+                message("Set up Wi-Fi under Settings -> WI-FI first");
+            } else {
+                bulkOpen = true;
+                bulkStopping = false;
+                if (!cloud::busy()) cloud::checkSessions();
+                dirty = true;
+            }
+        }
+        return;
+    }
     for (int r = 0; r < recordings::count(); r++) {
         int ry = HEADER_H + r * ROW_H - scroll;
         if (y < ry || y >= ry + ROW_H) continue;
@@ -520,8 +545,248 @@ void tapKeyboard(int x, int y) {
     dirty = true;
 }
 
+// ---- bulk upload & crew/boat picker ----------------------------------------
+
+struct ChipHit {
+    Rect r;
+    int kind;  // 0 = team, 1 = boat, 2 = member
+    int id;
+    int clubId;
+};
+constexpr int MAX_CHIPS = 64;
+ChipHit chips[MAX_CHIPS];
+int chipCount = 0;
+
+bool crewHas(const cloud::UploadMeta& m, int id) {
+    for (int i = 0; i < m.crewCount; ++i)
+        if (m.crewIds[i] == id) return true;
+    return false;
+}
+
+void drawBulkBtn(Rect r, const char* text, bool primary, bool enabled) {
+    uint16_t fill = !enabled ? c.bg : primary ? c.accent : c.btn;
+    uint16_t fg = !enabled ? c.dim : primary ? c.bg : c.btnText;
+    cv.fillRoundRect(r.x, r.y, r.w, r.h, 12, fill);
+    cv.drawRoundRect(r.x, r.y, r.w, r.h, 12, enabled ? (primary ? c.accent : c.dim) : c.dim);
+    cv.setFont(&fonts::FreeSansBold12pt7b);
+    cv.setTextDatum(middle_center);
+    cv.setTextColor(fg);
+    cv.drawString(text, r.x + r.w / 2, r.y + r.h / 2);
+}
+
+void drawBulk() {
+    cv.fillRect(0, HEADER_H, W, bodyH(), c.bg);
+    chipCount = 0;
+
+    bool busy = cloud::busy();
+    int upNum = cloud::uploadingNumber();
+    int pending = cloud::pendingUploads();
+    int conflicts = cloud::uploadConflicts();
+    if (!busy) bulkStopping = false;
+
+    int y = HEADER_H + 18;
+    cv.setFont(&fonts::FreeSansBold12pt7b);
+    cv.setTextDatum(top_left);
+    char line[96];
+    if (upNum >= 0) {
+        snprintf(line, sizeof(line), "Uploading S%04d... %d%%", upNum, cloud::progressPct());
+        cv.setTextColor(c.accent);
+    } else if (busy) {
+        snprintf(line, sizeof(line), "Checking sessions, teams and boats...");
+        cv.setTextColor(c.label);
+    } else if (pending > 0) {
+        snprintf(line, sizeof(line), "%d session%s ready to upload", pending, pending == 1 ? "" : "s");
+        cv.setTextColor(c.ok);
+    } else if (conflicts > 0) {
+        snprintf(line, sizeof(line), "No new sessions ready (%d name conflict%s)", conflicts, conflicts == 1 ? "" : "s");
+        cv.setTextColor(c.warn);
+    } else {
+        snprintf(line, sizeof(line), "All sessions are up to date");
+        cv.setTextColor(c.label);
+    }
+    cv.drawString(line, 24, y);
+
+    if (upNum >= 0) {
+        int bx = 24, by = y + 34, bw = W - 48, bh = 12;
+        cv.fillRoundRect(bx, by, bw, bh, 6, c.btn);
+        int fillW = bw * std::max(0, std::min(100, cloud::progressPct())) / 100;
+        if (fillW > 0) cv.fillRoundRect(bx, by, fillW, bh, 6, c.accent);
+    }
+    y += 58;
+
+    cloud::UploadMeta meta = cloud::uploadMeta();
+    int tc = cloud::teamCount();
+    cloud::TeamContext activeTeam{};
+    bool haveTeam = false;
+
+    auto drawChip = [&](int& cx, int& cy, int maxY, const char* text, bool selected, int kind, int id, int clubId) {
+        cv.setFont(&fonts::FreeSans12pt7b);
+        int tw = cv.textWidth(text);
+        int cw = std::min(320, std::max(88, tw + 28));
+        constexpr int CH = 42, GAP = 10;
+        if (cx + cw > W - 24) {
+            cx = 24;
+            cy += CH + GAP;
+        }
+        if (cy + CH > maxY) return;
+        cv.fillRoundRect(cx, cy, cw, CH, 10, selected ? c.accent : c.btn);
+        cv.drawRoundRect(cx, cy, cw, CH, 10, selected ? c.accent : c.dim);
+        cv.setTextDatum(middle_center);
+        cv.setTextColor(selected ? c.bg : c.fg);
+        cv.setClipRect(cx + 6, cy, cw - 12, CH);
+        cv.drawString(text, cx + cw / 2, cy + CH / 2);
+        cv.clearClipRect();
+        if (chipCount < MAX_CHIPS) chips[chipCount++] = {{cx, cy, cw, CH}, kind, id, clubId};
+        cx += cw + GAP;
+    };
+
+    const int bottomY = H - 78;
+
+    // 1. Team selector
+    cv.setFont(&fonts::FreeSansBold9pt7b);
+    cv.setTextDatum(top_left);
+    cv.setTextColor(c.label);
+    cv.drawString("TEAM", 24, y);
+    y += 22;
+    int cx = 24;
+    if (tc == 0) {
+        cv.setFont(&fonts::FreeSans12pt7b);
+        cv.setTextColor(c.label);
+        cv.drawString(cloud::hasContext() ? "No teams on your account (uploads stay personal)" : "Waiting for teams...",
+                      24, y + 6);
+        y += 50;
+    } else {
+        drawChip(cx, y, bottomY - 120, "Personal", meta.teamId == 0, 0, 0, 0);
+        for (int i = 0; i < tc; ++i) {
+            cloud::TeamContext t;
+            if (!cloud::getTeam(i, t)) continue;
+            bool sel = (meta.teamId == t.id && meta.clubId == t.clubId);
+            if (sel) {
+                activeTeam = t;
+                haveTeam = true;
+            }
+            drawChip(cx, y, bottomY - 120, t.name, sel, 0, t.id, t.clubId);
+        }
+        y += 54;
+    }
+
+    // 2. Boat selector (for the selected team's club)
+    if (haveTeam) {
+        cv.setFont(&fonts::FreeSansBold9pt7b);
+        cv.setTextDatum(top_left);
+        cv.setTextColor(c.label);
+        cv.drawString("BOAT", 24, y);
+        y += 22;
+        cx = 24;
+        drawChip(cx, y, bottomY - 70, "None", meta.boatId == 0, 1, 0, activeTeam.clubId);
+        for (int i = 0; i < activeTeam.boatCount; ++i) {
+            char bname[60];
+            if (activeTeam.boats[i].extra[0])
+                snprintf(bname, sizeof(bname), "%s (%s)", activeTeam.boats[i].name, activeTeam.boats[i].extra);
+            else
+                strlcpy(bname, activeTeam.boats[i].name, sizeof(bname));
+            drawChip(cx, y, bottomY - 70, bname, meta.boatId == activeTeam.boats[i].id, 1, activeTeam.boats[i].id,
+                     activeTeam.clubId);
+        }
+        y += 54;
+
+        // 3. Rowers selector (multi-select from selected team's members)
+        cv.setFont(&fonts::FreeSansBold9pt7b);
+        cv.setTextDatum(top_left);
+        cv.setTextColor(c.label);
+        cv.drawString("ROWERS (TAP TO SELECT)", 24, y);
+        y += 22;
+        cx = 24;
+        for (int i = 0; i < activeTeam.memberCount; ++i) {
+            bool sel = crewHas(meta, activeTeam.members[i].id);
+            drawChip(cx, y, bottomY - 10, activeTeam.members[i].name, sel, 2, activeTeam.members[i].id,
+                     activeTeam.clubId);
+        }
+    }
+
+    // Bottom action bar
+    cv.drawFastHLine(0, bottomY - 10, W, c.dim);
+    drawBulkBtn({24, bottomY, 160, 56}, "BACK", false, true);
+    drawBulkBtn({200, bottomY, 180, 56}, "REFRESH", false, !busy);
+    if (upNum >= 0) {
+        drawBulkBtn({W - 304, bottomY, 280, 56}, bulkStopping ? "STOPPING..." : "STOP AFTER THIS", false,
+                    !bulkStopping);
+    } else {
+        char upLbl[32];
+        if (pending > 0) snprintf(upLbl, sizeof(upLbl), "UPLOAD ALL (%d)", pending);
+        else snprintf(upLbl, sizeof(upLbl), "UPLOAD ALL");
+        drawBulkBtn({W - 304, bottomY, 280, 56}, upLbl, true, !busy && pending > 0);
+    }
+}
+
+void tapBulk(int x, int y) {
+    const int bottomY = H - 78;
+    Rect backR = {24, bottomY, 160, 56};
+    Rect refreshR = {200, bottomY, 180, 56};
+    Rect uploadR = {W - 304, bottomY, 280, 56};
+
+    if (backR.hit(x, y)) {
+        bulkOpen = false;
+        dirty = true;
+        return;
+    }
+    if (refreshR.hit(x, y)) {
+        if (!cloud::busy()) {
+            recordings::scan();
+            cloud::checkSessions();
+            dirty = true;
+        }
+        return;
+    }
+    if (uploadR.hit(x, y)) {
+        if (cloud::uploadingNumber() >= 0) {
+            if (!bulkStopping) {
+                bulkStopping = true;
+                cloud::stopAfterCurrent();
+                dirty = true;
+            }
+        } else if (!cloud::busy() && cloud::pendingUploads() > 0) {
+            bulkStopping = false;
+            cloud::uploadPending();
+            dirty = true;
+        }
+        return;
+    }
+
+    if (cloud::uploadingNumber() >= 0) return;  // lock selections while actively uploading
+    for (int i = 0; i < chipCount; ++i) {
+        if (!chips[i].r.hit(x, y)) continue;
+        cloud::UploadMeta meta = cloud::uploadMeta();
+        if (chips[i].kind == 0) {
+            if (meta.teamId != chips[i].id || meta.clubId != chips[i].clubId) {
+                meta = cloud::UploadMeta{};
+                meta.teamId = chips[i].id;
+                meta.clubId = chips[i].clubId;
+                cloud::setUploadMeta(meta);
+            }
+        } else if (chips[i].kind == 1) {
+            meta.boatId = chips[i].id;
+            cloud::setUploadMeta(meta);
+        } else if (chips[i].kind == 2) {
+            int pos = -1;
+            for (int k = 0; k < meta.crewCount; ++k)
+                if (meta.crewIds[k] == chips[i].id) pos = k;
+            if (pos >= 0) {
+                for (int k = pos; k + 1 < meta.crewCount; ++k) meta.crewIds[k] = meta.crewIds[k + 1];
+                meta.crewCount--;
+            } else if (meta.crewCount < cloud::MAX_CREW_SELECT) {
+                meta.crewIds[meta.crewCount++] = chips[i].id;
+            }
+            cloud::setUploadMeta(meta);
+        }
+        dirty = true;
+        return;
+    }
+}
+
 uint32_t signature() {
-    uint32_t s = recordings::count() * 7907 ^ (uint32_t)editingName << 28 ^ (uint32_t)(reviewNumber + 1) * 92821u;
+    uint32_t s = recordings::count() * 7907 ^ (uint32_t)editingName << 28 ^ (uint32_t)bulkOpen << 27 ^
+                 (uint32_t)(reviewNumber + 1) * 92821u;
     s ^= (millis() < msgUntil) << 20 ^ (confirmIdx + 1) << 22;
     s ^= cloud::generation() * 2654435761u;
     return s;
@@ -546,20 +811,23 @@ void enter() {
     scroll = 0;
     confirmIdx = -1;
     editingName = false;
+    bulkOpen = false;
     drag = Drag::None;
     dirty = true;
 }
 
 void leave() {
     editingName = false;
+    bulkOpen = false;
     if (reviewNumber >= 0) closeReview();
 }
 
-bool reviewing() { return reviewNumber >= 0; }
+bool reviewing() { return reviewNumber >= 0 || bulkOpen; }
 bool editing() { return editingName; }
 
 void back() {
     if (editingName) editingName = false;
+    else if (bulkOpen) bulkOpen = false;
     else if (reviewNumber >= 0) closeReview();
     dirty = true;
 }
@@ -574,6 +842,7 @@ void draw(bool force) {
 
     drawHeader();
     if (editingName) osk::draw(cv, HEADER_H, c);
+    else if (bulkOpen) drawBulk();
     else if (reviewNumber >= 0) drawReview();
     else drawList();
     fb::push(cv, X0, Y0);
@@ -582,6 +851,7 @@ void draw(bool force) {
 void tap(int x, int y) {
     x -= X0, y -= Y0;
     if (editingName) tapKeyboard(x, y);
+    else if (bulkOpen) tapBulk(x, y);
     else if (reviewNumber >= 0) tapReview(x, y);
     else tapList(x, y);
 }
@@ -589,7 +859,7 @@ void tap(int x, int y) {
 void dragStart(int x, int y) {
     x -= X0, y -= Y0;
     dragX0 = x, dragY0 = y;
-    if (editingName || y < HEADER_H) {
+    if (editingName || bulkOpen || y < HEADER_H) {
         drag = Drag::None;
     } else if (reviewNumber >= 0) {
         bool map = !revError && review::summary().hasGps && x < REV_MAP_W;

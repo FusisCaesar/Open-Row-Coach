@@ -22,7 +22,7 @@ struct ArcCentre {
     constexpr void add(float catchDeg, float finishDeg, float drive) {
         if (manual) return;
         float arc = catchDeg - finishDeg;
-        // Ignore handling movements and long pauses.
+        // As in the analysis site, ignore handling movements and long pauses.
         // Do accept displaced endpoints: their offset is what we need to learn.
         if (!(arc >= 45 && arc <= 130 && drive >= 0.2f && drive <= 4)) return;
         halfArc = arc * 0.5f;
