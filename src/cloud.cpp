@@ -80,6 +80,11 @@ int checkCount = 0;
 bool verified = false;
 std::atomic<bool> stopping{false};
 
+TeamContext* teams = nullptr;
+int cachedTeamCount = 0;
+bool contextLoaded = false;
+UploadMeta savedMeta{};
+
 JobKind job = JobKind::None;
 char jobEmail[96] = "";
 char jobCode[16] = "";
@@ -118,6 +123,14 @@ void saveUploaded() {
     if (!p.begin(NVS_NS, false)) return;
     if (uploadedCount) p.putBytes("done", uploaded, uploadedCount * sizeof(int16_t));
     else p.remove("done");
+    p.end();
+    nvs_backup::markDirty();
+}
+
+void saveMeta() {
+    Preferences p;
+    if (!p.begin(NVS_NS, false)) return;
+    p.putBytes("meta", &savedMeta, sizeof(savedMeta));
     p.end();
     nvs_backup::markDirty();
 }
@@ -405,6 +418,83 @@ void doCheck() {
     if (changed) saveUploaded();
     verified = true;
     xSemaphoreGive(mtx);
+
+    if (!checkCancelled) {
+        body = "";
+        if (requestJson("/api/upload/context", nullptr, savedToken, body) == 200) {
+            cJSON* root = cJSON_ParseWithOpts(body.c_str(), nullptr, true);
+            cJSON* arr = cJSON_GetObjectItemCaseSensitive(root, "teams");
+            if (cJSON_IsArray(arr)) {
+                if (!teams) teams = (TeamContext*)heap_caps_calloc(MAX_TEAMS, sizeof(TeamContext), MALLOC_CAP_SPIRAM);
+                if (teams) {
+                    xSemaphoreTake(mtx, portMAX_DELAY);
+                    cachedTeamCount = 0;
+                    cJSON* item = nullptr;
+                    cJSON_ArrayForEach(item, arr) {
+                        if (cachedTeamCount >= MAX_TEAMS) break;
+                        TeamContext& t = teams[cachedTeamCount];
+                        t = TeamContext{};
+                        cJSON* jid = cJSON_GetObjectItemCaseSensitive(item, "id");
+                        cJSON* jcid = cJSON_GetObjectItemCaseSensitive(item, "club_id");
+                        if (!cJSON_IsNumber(jid) || !cJSON_IsNumber(jcid)) continue;
+                        t.id = jid->valueint;
+                        t.clubId = jcid->valueint;
+                        strlcpy(t.name, jsonString(item, "name"), sizeof(t.name));
+                        strlcpy(t.clubName, jsonString(item, "club_name"), sizeof(t.clubName));
+                        cJSON* jm = cJSON_GetObjectItemCaseSensitive(item, "members");
+                        if (cJSON_IsArray(jm)) {
+                            cJSON* m = nullptr;
+                            cJSON_ArrayForEach(m, jm) {
+                                if (t.memberCount >= MAX_TEAM_MEMBERS) break;
+                                cJSON* mid = cJSON_GetObjectItemCaseSensitive(m, "id");
+                                if (!cJSON_IsNumber(mid)) continue;
+                                NamedItem& dst = t.members[t.memberCount++];
+                                dst.id = mid->valueint;
+                                strlcpy(dst.name, jsonString(m, "name"), sizeof(dst.name));
+                                dst.extra[0] = '\0';
+                            }
+                        }
+                        cJSON* jb = cJSON_GetObjectItemCaseSensitive(item, "boats");
+                        if (cJSON_IsArray(jb)) {
+                            cJSON* b = nullptr;
+                            cJSON_ArrayForEach(b, jb) {
+                                if (t.boatCount >= MAX_TEAM_BOATS) break;
+                                cJSON* bid = cJSON_GetObjectItemCaseSensitive(b, "id");
+                                if (!cJSON_IsNumber(bid)) continue;
+                                NamedItem& dst = t.boats[t.boatCount++];
+                                dst.id = bid->valueint;
+                                strlcpy(dst.name, jsonString(b, "name"), sizeof(dst.name));
+                                strlcpy(dst.extra, jsonString(b, "class"), sizeof(dst.extra));
+                            }
+                        }
+                        cachedTeamCount++;
+                    }
+                    contextLoaded = true;
+                    // Validate saved team selection against the live list; default to first team if none saved.
+                    bool found = false;
+                    for (int i = 0; i < cachedTeamCount; ++i) {
+                        if (teams[i].id == savedMeta.teamId && teams[i].clubId == savedMeta.clubId) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        if (cachedTeamCount > 0) {
+                            savedMeta = UploadMeta{};
+                            savedMeta.clubId = teams[0].clubId;
+                            savedMeta.teamId = teams[0].id;
+                        } else {
+                            savedMeta = UploadMeta{};
+                        }
+                        saveMeta();
+                    }
+                    bump();
+                    xSemaphoreGive(mtx);
+                }
+            }
+            cJSON_Delete(root);
+        }
+    }
     setStatus("Session check complete");
 }
 
@@ -638,7 +728,30 @@ void doUpload(int number, net::Transfer& transfer) {
         body += bases[i];
         body += "\"";
     }
-    body += "]}";
+    body += "]";
+    UploadMeta meta = uploadMeta();
+    if (meta.clubId > 0) {
+        body += ",\"club_id\":";
+        body += String(meta.clubId);
+        if (meta.teamId > 0) {
+            body += ",\"team_id\":";
+            body += String(meta.teamId);
+            body += ",\"visibility\":\"team\"";
+        }
+        if (meta.boatId > 0) {
+            body += ",\"boat_id\":";
+            body += String(meta.boatId);
+        }
+        if (meta.crewCount > 0) {
+            body += ",\"crew\":[";
+            for (int i = 0; i < meta.crewCount && i < MAX_CREW_SELECT; ++i) {
+                if (i > 0) body += ",";
+                body += String(meta.crewIds[i]);
+            }
+            body += "]";
+        }
+    }
+    body += "}";
 
     char finishUrl[160];
     snprintf(finishUrl, sizeof(finishUrl), "%s/api/upload/finish", baseUrl);
@@ -769,6 +882,10 @@ void begin() {
         if (savedToken[0]) strlcpy(savedOwner, p.getString("owner", "").c_str(), sizeof(savedOwner));
         size_t got = p.getBytes("done", uploaded, sizeof(uploaded));
         uploadedCount = (int)(got / sizeof(int16_t));
+        if (p.getBytesLength("meta") == sizeof(savedMeta)) {
+            p.getBytes("meta", &savedMeta, sizeof(savedMeta));
+            if (savedMeta.crewCount < 0 || savedMeta.crewCount > MAX_CREW_SELECT) savedMeta.crewCount = 0;
+        }
         p.end();
     }
 }
@@ -972,6 +1089,45 @@ void status(char* out, size_t len, bool& isError) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(out, statusMsg, len);
     isError = statusErr;
+    xSemaphoreGive(mtx);
+}
+
+int teamCount() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    int r = cachedTeamCount;
+    xSemaphoreGive(mtx);
+    return r;
+}
+
+bool getTeam(int index, TeamContext& out) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool ok = teams && index >= 0 && index < cachedTeamCount;
+    if (ok) out = teams[index];
+    xSemaphoreGive(mtx);
+    return ok;
+}
+
+bool hasContext() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool r = contextLoaded;
+    xSemaphoreGive(mtx);
+    return r;
+}
+
+UploadMeta uploadMeta() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    UploadMeta m = savedMeta;
+    xSemaphoreGive(mtx);
+    return m;
+}
+
+void setUploadMeta(const UploadMeta& meta) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    savedMeta = meta;
+    if (savedMeta.crewCount < 0) savedMeta.crewCount = 0;
+    if (savedMeta.crewCount > MAX_CREW_SELECT) savedMeta.crewCount = MAX_CREW_SELECT;
+    saveMeta();
+    bump();
     xSemaphoreGive(mtx);
 }
 

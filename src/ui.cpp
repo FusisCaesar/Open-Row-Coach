@@ -38,6 +38,7 @@
 #include "stroke_anatomy.h"
 #include "sysinfo.h"
 #include "tap_confirm.h"
+#include "target_eta.h"
 #include "targets.h"
 #include "track.h"
 
@@ -137,6 +138,7 @@ struct RaceResult {
     int maxHr = 0;
 } race;
 RaceStart raceStart;
+TargetEta targetEta;
 float offerMetres = 0;
 bool raceTiles() { return raceStart.armed >= 0 || race.live; }
 
@@ -321,11 +323,25 @@ void fillMetric(TileMetric m, const metrics::View& v, char* label, char* unit, c
                 if (!course) d = targets::distanceFrom(blat, blon);
                 else d = toFinish ? segments::remaining(blat, blon) : segments::distanceToStart(blat, blon);
             }
-            if (d < 0) snprintf(value, vn, "--");
-            else if (m == TileMetric::Dtt) snprintf(value, vn, "%d", (int)lroundf(d));
-            else if (m == TileMetric::Ttt) {
-                if (v.speed > cfg::GPS_SPEED_ZERO_MPS) fmtTime(value, vn, d / v.speed);
-                else snprintf(value, vn, "--");
+            if (m == TileMetric::Ttt) {
+                int id = course ? segments::selected() : targets::selected();
+                targetEta.update(course, toFinish, id, imu::live().strokes, d, v.split,
+                                 v.state == metrics::State::Running, v.elapsed);
+                if (targetEta.valid) {
+                    fmtTime(value, vn, targetEta.etaS);
+                    if (targetEta.finishS >= 0) {
+                        char fin[24];
+                        fmtTime(fin, sizeof(fin), targetEta.finishS);
+                        snprintf(unit, 40, "FIN %s", fin);
+                        unitColor = (int)th->accent;
+                    }
+                } else {
+                    snprintf(value, vn, "--");
+                }
+            } else if (d < 0) {
+                snprintf(value, vn, "--");
+            } else if (m == TileMetric::Dtt) {
+                snprintf(value, vn, "%d", (int)lroundf(d));
             } else if (v.avgSplit > 0) {
                 fmtTime(value, vn, d * v.avgSplit / 500.0f);
             } else {
@@ -1830,7 +1846,7 @@ void drawAccount() {
         const char* title = acctEdit == AcctEdit::Email ? "Account e-mail"
                             : acctEdit == AcctEdit::Code ? "6-digit login code"
                             : acctEdit == AcctEdit::Owner ? "Welcome name on this Tab5"
-                                                         : "Upload server URL";
+                                                         : "Analysis server URL";
         c.drawString(title, 24, 28);
         Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
         osk::draw(c, 48, pal);

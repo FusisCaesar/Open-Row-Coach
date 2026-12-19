@@ -17,6 +17,7 @@ namespace anatomy {
 namespace {
 
 // Thresholds for the phase split and for which hint is worth saying.
+// tools/anatomy.py repeats these; keep the two together.
 constexpr float MIN_CATCH_DEPTH_G = 0.05f;
 constexpr float HALF_DEPTH = 0.50f;
 constexpr float DIP_START_FRAC = 0.25f;

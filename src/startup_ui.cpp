@@ -32,6 +32,24 @@ int candidates = 0, shortCount = 0, pending = 0, conflicts = 0;
 int cleanIndex = 0, cleaned = 0, failed = 0;
 bool checked = false, stopping = false;
 
+struct PickerChip {
+    int x, y, w, h;
+    int kind;  // 0 = team, 1 = boat, 2 = member
+    int id, clubId;
+    bool hit(int px, int py) const { return px >= x && px < x + w && py >= y && py < y + h; }
+};
+constexpr int MAX_PICKER_CHIPS = 64;
+PickerChip pickerChips[MAX_PICKER_CHIPS];
+int pickerChipCount = 0;
+
+bool showUploadPicker() { return task == Task::Idle && checked && pending > 0 && cloud::teamCount() > 0; }
+
+bool pickerCrewHas(const cloud::UploadMeta& m, int id) {
+    for (int i = 0; i < m.crewCount; ++i)
+        if (m.crewIds[i] == id) return true;
+    return false;
+}
+
 void countSessions() {
     candidates = shortCount = 0;
     recordings::Info info;
@@ -329,6 +347,106 @@ void drawSessions() {
         if (upload) button(center, stopping ? "Stopping..." : "Stop after this session", false);
         return;
     }
+    if (showUploadPicker()) {
+        pickerChipCount = 0;
+        label("Your sessions", MID, 20, pal.fg, 1100, 42);
+        snprintf(text, sizeof(text), "%d session%s ready to upload to the analysis app.", pending, pending == 1 ? "" : "s");
+        label(text, MID, 72, pal.ok, 1160, 26);
+
+        cloud::UploadMeta meta = cloud::uploadMeta();
+        int tc = cloud::teamCount();
+        cloud::TeamContext activeTeam{};
+        bool haveTeam = false;
+
+        constexpr int PICK_BOTTOM = 434;
+        auto drawChip = [&](int& cx, int& cy, int maxY, const char* txt, bool selected, int kind, int id, int clubId) {
+            cv->setFont(&fonts::FreeSans12pt7b);
+            int tw = cv->textWidth(txt);
+            int cw = std::min(320, std::max(88, tw + 28));
+            constexpr int CH = 40, GAP = 10;
+            if (cx + cw > 1256) {
+                cx = 24;
+                cy += CH + GAP;
+            }
+            if (cy + CH > maxY) return;
+            cv->fillRoundRect(cx, cy, cw, CH, 10, selected ? pal.accent : pal.btn);
+            cv->drawRoundRect(cx, cy, cw, CH, 10, selected ? pal.accent : pal.dim);
+            cv->setTextDatum(middle_center);
+            cv->setTextColor(selected ? pal.bg : pal.fg);
+            cv->setClipRect(cx + 6, cy, cw - 12, CH);
+            cv->drawString(txt, cx + cw / 2, cy + CH / 2);
+            cv->clearClipRect();
+            if (pickerChipCount < MAX_PICKER_CHIPS)
+                pickerChips[pickerChipCount++] = {cx, cy, cw, CH, kind, id, clubId};
+            cx += cw + GAP;
+        };
+
+        int py = 110;
+        cv->setFont(&fonts::FreeSansBold9pt7b);
+        cv->setTextDatum(top_left);
+        cv->setTextColor(pal.label);
+        cv->drawString("TEAM", 24, py);
+        py += 20;
+        int cx = 24;
+        drawChip(cx, py, PICK_BOTTOM - 120, "Personal", meta.teamId == 0, 0, 0, 0);
+        for (int i = 0; i < tc; ++i) {
+            cloud::TeamContext t;
+            if (!cloud::getTeam(i, t)) continue;
+            bool sel = (meta.teamId == t.id && meta.clubId == t.clubId);
+            if (sel) {
+                activeTeam = t;
+                haveTeam = true;
+            }
+            drawChip(cx, py, PICK_BOTTOM - 120, t.name, sel, 0, t.id, t.clubId);
+        }
+        py += 50;
+
+        if (haveTeam) {
+            cv->setFont(&fonts::FreeSansBold9pt7b);
+            cv->setTextDatum(top_left);
+            cv->setTextColor(pal.label);
+            cv->drawString("BOAT", 24, py);
+            py += 20;
+            cx = 24;
+            drawChip(cx, py, PICK_BOTTOM - 65, "None", meta.boatId == 0, 1, 0, activeTeam.clubId);
+            for (int i = 0; i < activeTeam.boatCount; ++i) {
+                char bname[60];
+                if (activeTeam.boats[i].extra[0])
+                    snprintf(bname, sizeof(bname), "%s (%s)", activeTeam.boats[i].name, activeTeam.boats[i].extra);
+                else
+                    strlcpy(bname, activeTeam.boats[i].name, sizeof(bname));
+                drawChip(cx, py, PICK_BOTTOM - 65, bname, meta.boatId == activeTeam.boats[i].id, 1,
+                         activeTeam.boats[i].id, activeTeam.clubId);
+            }
+            py += 50;
+
+            cv->setFont(&fonts::FreeSansBold9pt7b);
+            cv->setTextDatum(top_left);
+            cv->setTextColor(pal.label);
+            cv->drawString("ROWERS (TAP TO SELECT)", 24, py);
+            py += 20;
+            cx = 24;
+            for (int i = 0; i < activeTeam.memberCount; ++i) {
+                bool sel = pickerCrewHas(meta, activeTeam.members[i].id);
+                drawChip(cx, py, PICK_BOTTOM, activeTeam.members[i].name, sel, 2, activeTeam.members[i].id,
+                         activeTeam.clubId);
+            }
+        }
+
+        snprintf(text, sizeof(text), "Upload all (%d)", pending);
+        if (shortCount) {
+            char cleanLbl[48];
+            snprintf(cleanLbl, sizeof(cleanLbl), "Clean up (%d)", shortCount);
+            button(LEFT, cleanLbl, false, 444);
+            button(RIGHT, text, true, 444);
+            button(center, "Go to Home", false, 544);
+        } else {
+            button(LEFT, "Go to Home", false, 444);
+            button(RIGHT, text, true, 444);
+        }
+        return;
+    }
+    pickerChipCount = 0;
     label("Your sessions", MID, 62, pal.fg, 1100, 52);
     const char* action = nullptr;
     char actionText[64];
@@ -377,6 +495,61 @@ void tapSessions(int x, int y) {
             flow.page = Page::Sessions;
             cleanIndex = cleaned = failed = 0;
             task = Task::Cleaning;
+        }
+        return;
+    }
+    if (showUploadPicker()) {
+        bool row1 = y >= 444 && y < 444 + HEIGHT;
+        bool row2 = shortCount && y >= 544 && y < 544 + HEIGHT;
+        if (row2 && center) {
+            dismiss();
+            return;
+        }
+        if (row1 && left) {
+            if (shortCount) show(Page::ConfirmCleanup);
+            else dismiss();
+            return;
+        }
+        if (row1 && right) {
+            if (!net::connected()) {
+                checked = false;
+                if (net::hasStoredNetwork() && net::state() != net::State::Failed) {
+                    notice[0] = '\0';
+                    task = Task::Connecting;
+                } else openWifi(Page::Sessions);
+            } else if (cloud::uploadPending()) {
+                stopping = false;
+                task = Task::Uploading;
+            } else strcpy(notice, "Couldn't start the upload. Please try again.");
+            return;
+        }
+        for (int i = 0; i < pickerChipCount; ++i) {
+            if (!pickerChips[i].hit(x, y)) continue;
+            cloud::UploadMeta meta = cloud::uploadMeta();
+            if (pickerChips[i].kind == 0) {
+                if (meta.teamId != pickerChips[i].id || meta.clubId != pickerChips[i].clubId) {
+                    meta = cloud::UploadMeta{};
+                    meta.teamId = pickerChips[i].id;
+                    meta.clubId = pickerChips[i].clubId;
+                    cloud::setUploadMeta(meta);
+                }
+            } else if (pickerChips[i].kind == 1) {
+                meta.boatId = pickerChips[i].id;
+                cloud::setUploadMeta(meta);
+            } else if (pickerChips[i].kind == 2) {
+                int pos = -1;
+                for (int k = 0; k < meta.crewCount; ++k)
+                    if (meta.crewIds[k] == pickerChips[i].id) pos = k;
+                if (pos >= 0) {
+                    for (int k = pos; k + 1 < meta.crewCount; ++k) meta.crewIds[k] = meta.crewIds[k + 1];
+                    meta.crewCount--;
+                } else if (meta.crewCount < cloud::MAX_CREW_SELECT) {
+                    meta.crewIds[meta.crewCount++] = pickerChips[i].id;
+                }
+                cloud::setUploadMeta(meta);
+            }
+            dirty = true;
+            return;
         }
         return;
     }
