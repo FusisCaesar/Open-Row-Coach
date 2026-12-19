@@ -2029,6 +2029,10 @@ void onAccountTap(int x, int y) {
     forceRedraw = true;
 }
 
+// Top of the System information block: below the Restart / Power off row (slot 0). Rows are drawn at
+// sysInfoTop() + k * ROW_H, and the tap handler uses the same origin.
+int sysInfoTop() { return BAR_H + SET_TAB_H + SET_ROW_H; }
+
 void drawSettings() {
     if (settingsTab == TAB_WIFI) {
         drawWifi();
@@ -2045,7 +2049,7 @@ void drawSettings() {
     if (settingsTab != TAB_SYSTEM) return;
     // System information, one line per row under the Restart / Power off row (rowCache slots 8..13).
     sysinfo::Info si = sysinfo::get();
-    int y = BAR_H + SET_TAB_H + SET_ROW_H;
+    int y = sysInfoTop();
 
     char cpu[64];
     uint16_t cpuColor = th->fg;
@@ -2176,7 +2180,7 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
         return;
     }
     if (settingsTab == TAB_SYSTEM) {
-        int otaY = BAR_H + SET_TAB_H + 5 * ROW_H;
+        int otaY = sysInfoTop() + 5 * ROW_H;  // the Firmware update row, see drawSettings()
         if (y >= otaY && y < otaY + ROW_H) {
             if (ota::busy()) return;
             if (!net::connected() && !net::hasStoredNetwork()) {
