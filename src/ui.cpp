@@ -26,6 +26,7 @@
 #include "navigation.h"
 #include "net.h"
 #include "oars.h"
+#include "ota.h"
 #include "press_feedback.h"
 #include "remote.h"
 #include "metrics.h"
@@ -2067,27 +2068,54 @@ void drawSettings() {
     drawRow(10, y + 2 * ROW_H, "PSRAM", psram, th->fg, true);
 
     bool sd = logger::sdReady();
-    drawRow(11, y + 3 * ROW_H, "SD card", sd ? "OK" : "not found", sd ? th->ok : th->warn, true);
-    char drops[16];
-    snprintf(drops, sizeof(drops), "%lu", (unsigned long)logger::dropped());
-    drawRow(12, y + 4 * ROW_H, "Log drops", drops, th->fg, true);
+    char sdLine[48];
+    snprintf(sdLine, sizeof(sdLine), "%s     log drops: %lu", sd ? "OK" : "not found",
+             (unsigned long)logger::dropped());
+    drawRow(11, y + 3 * ROW_H, "SD card", sdLine, sd ? th->ok : th->warn, true);
 
     // FW_BUILD is the git short commit and build time, put in by version.py when PlatformIO builds.
 #ifndef FW_BUILD
 #define FW_BUILD "unknown"
 #endif
-    char build[96], up[24];
+    char build[112], up[24];
     uint32_t h = si.uptimeS / 3600, m = si.uptimeS / 60 % 60;
     if (h) snprintf(up, sizeof(up), "%lu h %02lu min", (unsigned long)h, (unsigned long)m);
     else snprintf(up, sizeof(up), "%lu min %02lu s", (unsigned long)m, (unsigned long)(si.uptimeS % 60));
     snprintf(build, sizeof(build),
 #if SIM_MODE
-             "%s     SIM     up %s     start: %s",
+             "v%s (%s)     SIM     up %s     start: %s",
 #else
-             "%s     up %s     start: %s",
+             "v%s (%s)     up %s     start: %s",
 #endif
-             FW_BUILD, up, sysinfo::resetReason());
-    drawRow(13, y + 5 * ROW_H, "Build", build, th->fg, true);
+             ota::currentVersion(), FW_BUILD, up, sysinfo::resetReason());
+    drawRow(12, y + 4 * ROW_H, "Build", build, th->fg, true);
+
+    char otaVal[96];
+    uint16_t otaCol = th->fg;
+    if (ota::installing()) {
+        snprintf(otaVal, sizeof(otaVal), "Installing update... %d%%", ota::progressPct());
+        otaCol = th->accent;
+    } else if (ota::busy()) {
+        snprintf(otaVal, sizeof(otaVal), "Checking for updates...");
+        otaCol = th->label;
+    } else if (ota::updateAvailable()) {
+        char ver[24];
+        ota::availableVersion(ver, sizeof(ver));
+        snprintf(otaVal, sizeof(otaVal), "v%s available  -  tap to install", ver);
+        otaCol = th->accent;
+    } else {
+        char st[80];
+        bool err = false;
+        ota::status(st, sizeof(st), err);
+        if (st[0]) {
+            snprintf(otaVal, sizeof(otaVal), "%s  -  tap to check", st);
+            otaCol = err ? th->warn : th->ok;
+        } else {
+            snprintf(otaVal, sizeof(otaVal), "Tap to check for updates");
+            otaCol = th->label;
+        }
+    }
+    drawRow(13, y + 5 * ROW_H, "Firmware update", otaVal, otaCol, true);
 }
 
 // A full-screen note, then the device goes down. A running session is stopped first and its files closed on the
@@ -2145,6 +2173,25 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
     }
     if (settingsTab == TAB_ACCOUNT) {
         onAccountTap(x, y);
+        return;
+    }
+    if (settingsTab == TAB_SYSTEM) {
+        int otaY = BAR_H + SET_TAB_H + 5 * ROW_H;
+        if (y >= otaY && y < otaY + ROW_H) {
+            if (ota::busy()) return;
+            if (!net::connected() && !net::hasStoredNetwork()) {
+                showHint("Set up Wi-Fi under Settings -> WI-FI first");
+            } else if (ota::updateAvailable()) {
+                if (metrics::view().state == metrics::State::Running) {
+                    showHint("Stop recording before updating");
+                } else {
+                    ota::install();
+                }
+            } else {
+                ota::check();
+            }
+            forceRedraw = true;
+        }
         return;
     }
     int slot = (y - BAR_H - SET_TAB_H) / SET_ROW_H;

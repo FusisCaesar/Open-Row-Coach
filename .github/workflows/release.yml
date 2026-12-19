@@ -44,6 +44,8 @@ jobs:
         run: echo "PLATFORMIO_CORE_DIR=$HOME/.platformio" >> "$GITHUB_ENV"
 
       - name: Build both Tab5 variants
+        env:
+          FW_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: pio run -e tab5 -e tab5x
 
       - name: Build the oar sensor (StickS3)
@@ -75,6 +77,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
         run: |
           python - <<'PY'
+          import hashlib
           import json
           import os
           from pathlib import Path
@@ -90,6 +93,18 @@ jobs:
               data = json.loads(path.read_text(encoding="utf-8"))
               data["version"] = version
               path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+          base = "https://fusiscaesar.github.io/Open-Row-Coach/firmware"
+          ota = {"version": version}
+          for variant in ("tab5", "tab5x"):
+              bin_path = Path("web/firmware") / f"{variant}.firmware.bin"
+              raw = bin_path.read_bytes()
+              ota[variant] = {
+                  "url": f"{base}/{variant}.firmware.bin",
+                  "size": len(raw),
+                  "sha256": hashlib.sha256(raw).hexdigest(),
+              }
+          (Path("web") / "ota.json").write_text(json.dumps(ota, indent=2) + "\n", encoding="utf-8")
           print(f"Stamped {version}")
           PY
 

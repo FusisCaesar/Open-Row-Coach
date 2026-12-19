@@ -5,6 +5,7 @@
 #include "hr.h"
 #include "keyboard.h"
 #include "net.h"
+#include "ota.h"
 #include "press_feedback.h"
 #include "recordings.h"
 #include "settings.h"
@@ -293,7 +294,7 @@ void updateSessions(bool pressed) {
         task = Task::Idle;
         if (initial && checked) {
             notice[0] = '\0';
-            if (!pending && !conflicts && !shortCount) dismiss();
+            if (!pending && !conflicts && !shortCount && !ota::updateAvailable()) dismiss();
         }
         dirty = true;
     } else if (task == Task::Cleaning) {
@@ -323,6 +324,28 @@ void updateSessions(bool pressed) {
 void drawSessions() {
     constexpr int center = MID - WIDTH / 2;
     char text[128];
+    if (ota::installing()) {
+        char st[96];
+        bool err = false;
+        ota::status(st, sizeof(st), err);
+        label("Installing firmware update", MID, 114, pal.fg, 1170, 49);
+        snprintf(text, sizeof(text), "%d%%", ota::progressPct());
+        label(text, MID, 230, pal.accent, 1100, 52);
+        label(st[0] ? st : "Keep the Tab5 on. It will restart when done.", MID, 328, err ? pal.warn : pal.label, 1160,
+              28);
+        return;
+    }
+    auto drawOtaPill = [&]() {
+        if (task != Task::Idle || !ota::updateAvailable()) return;
+        char ver[24], lbl[48];
+        ota::availableVersion(ver, sizeof(ver));
+        snprintf(lbl, sizeof(lbl), "Update v%s", ver);
+        cv->fillRoundRect(970, 16, 286, 48, 12, pal.accent);
+        cv->setFont(&fonts::FreeSansBold12pt7b);
+        cv->setTextDatum(middle_center);
+        cv->setTextColor(pal.bg);
+        cv->drawString(lbl, 970 + 143, 16 + 24);
+    };
     if (flow.page == Page::ConfirmCleanup) {
         snprintf(text, sizeof(text), "Delete %d short session%s?", shortCount, shortCount == 1 ? "" : "s");
         label(text, MID, 96, pal.fg, 1160, 52);
@@ -350,6 +373,7 @@ void drawSessions() {
     if (showUploadPicker()) {
         pickerChipCount = 0;
         label("Your sessions", MID, 20, pal.fg, 1100, 42);
+        drawOtaPill();
         snprintf(text, sizeof(text), "%d session%s ready to upload to the analysis app.", pending, pending == 1 ? "" : "s");
         label(text, MID, 72, pal.ok, 1160, 26);
 
@@ -448,6 +472,7 @@ void drawSessions() {
     }
     pickerChipCount = 0;
     label("Your sessions", MID, 62, pal.fg, 1100, 52);
+    drawOtaPill();
     const char* action = nullptr;
     char actionText[64];
     if (task == Task::Connecting || task == Task::Checking)
@@ -485,6 +510,12 @@ void drawSessions() {
 }
 
 void tapSessions(int x, int y) {
+    if (ota::installing()) return;
+    if (task == Task::Idle && ota::updateAvailable() && x >= 970 && x < 1256 && y >= 16 && y < 64) {
+        ota::install();
+        dirty = true;
+        return;
+    }
     bool bottom = y >= BUTTON_Y && y < BUTTON_Y + HEIGHT;
     bool center = abs(x - MID) < WIDTH / 2;
     bool left = x >= LEFT && x < LEFT + WIDTH;
@@ -595,7 +626,7 @@ void splash(M5Canvas& canvas, const Palette& colors) {
 bool active() { return flow.page != Page::Done; }
 bool wifi() { return flow.page == Page::Wifi; }
 void dismiss() {
-    if (flow.waiting || task == Task::Cleaning || task == Task::Uploading) return;
+    if (flow.waiting || task == Task::Cleaning || task == Task::Uploading || ota::installing()) return;
     if (wifi()) net::watchScan(false);
     if (task == Task::Checking) cloud::cancelCheck();
     if (wifi() || net::state() != net::State::Off || net::transferring()) net::disconnect();
@@ -641,7 +672,7 @@ void draw(bool feedbackChanged) {
     static uint32_t lastWelcome = 0;
     if (flow.page == Page::Code && resendShown != canResend()) dirty = true;
     bool refresh = flow.page == Page::Welcome || task == Task::Checking ||
-                   task == Task::Uploading || task == Task::Cleaning;
+                   task == Task::Uploading || task == Task::Cleaning || ota::busy();
     if (refresh && millis() - lastWelcome >= 500) dirty = true;
     if (!dirty && !feedbackChanged) return;
     // The keyboard owns the lower part of this canvas. Reuse the antialiased

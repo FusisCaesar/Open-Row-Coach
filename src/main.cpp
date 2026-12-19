@@ -13,6 +13,7 @@
 #include "net.h"
 #include "nvs_backup.h"
 #include "oars.h"
+#include "ota.h"
 #include "remote.h"
 #include "rtclock.h"
 #include "segments.h"
@@ -68,6 +69,7 @@ void setup() {
     hr::begin();
     metrics::begin();
     ui::begin();
+    ota::begin();
 }
 
 static void printStatus() {
