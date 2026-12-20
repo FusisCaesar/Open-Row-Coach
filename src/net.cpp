@@ -17,12 +17,28 @@ namespace {
 
 constexpr uint32_t CONNECT_TIMEOUT_MS = 20000;
 constexpr uint32_t SCAN_INTERVAL_MS = 15000;
+constexpr int MAX_SAVED = 8;
+
+struct SavedNet {
+    char ssid[33];
+    char pass[65];
+};
 
 std::atomic<State> st{State::Off};
 SemaphoreHandle_t radio = nullptr;
 std::atomic<bool> active{false}, joinRequested{false};
 bool disconnectPending = false;
-String savedSsid;
+SavedNet savedNets[MAX_SAVED];
+int savedN = 0;
+
+// Auto-join state when multiple networks are saved: scan first, then try each matching
+// saved network in order of signal strength.
+bool autoJoining = false;
+bool autoJoinScanning = false;
+int autoQueue[MAX_SAVED];
+int autoQueueN = 0;
+int autoQueuePos = 0;
+uint32_t lastScanCompleteMs = 0;
 
 // The bundled P4 libraries force TLS into internal memory. After using the
 // map picker, even 100 KiB free may not fit both 16 KiB TLS record buffers.
@@ -92,6 +108,7 @@ void collectScan(int n) {
     }
     apN = tn < MAX_APS ? tn : MAX_APS;
     for (int i = 0; i < apN; i++) aps[i] = tmp[i];
+    lastScanCompleteMs = millis();
     scanGen++;
 }
 
@@ -158,21 +175,93 @@ void handleOther() {
     server->send(302);
 }
 
-bool startConnection(const char* ssid, const char* pass, Print& out) {
-    String s = ssid ? ssid : "", p = pass ? pass : "";
-    if (s.isEmpty()) {
-        Preferences prefs;
-        prefs.begin("net", true);
-        s = prefs.getString("ssid", "");
-        p = prefs.getString("pass", "");
-        prefs.end();
-        if (s.isEmpty()) {
-            out.println("[wifi] ERR no stored network; send W <ssid> <password>");
-            st = State::Failed;
-            return false;
+int findSaved(const char* ssid) {
+    if (!ssid || !ssid[0]) return -1;
+    for (int i = 0; i < savedN; i++)
+        if (strcmp(savedNets[i].ssid, ssid) == 0) return i;
+    return -1;
+}
+
+void loadSaved() {
+    savedN = 0;
+    Preferences prefs;
+    if (!prefs.begin("net", true)) return;
+    int n = prefs.getUChar("n", 0);
+    if (n > MAX_SAVED) n = MAX_SAVED;
+    for (int i = 0; i < n; i++) {
+        char sk[8], pk[8];
+        snprintf(sk, sizeof(sk), "s%d", i);
+        snprintf(pk, sizeof(pk), "p%d", i);
+        String s = prefs.getString(sk, "");
+        if (s.isEmpty() || s.length() > 32) continue;
+        String p = prefs.getString(pk, "");
+        strlcpy(savedNets[savedN].ssid, s.c_str(), sizeof(savedNets[savedN].ssid));
+        strlcpy(savedNets[savedN].pass, p.c_str(), sizeof(savedNets[savedN].pass));
+        savedN++;
+    }
+    if (savedN == 0) {
+        // Migrate legacy single-network storage.
+        String s = prefs.getString("ssid", "");
+        if (!s.isEmpty() && s.length() <= 32) {
+            String p = prefs.getString("pass", "");
+            strlcpy(savedNets[0].ssid, s.c_str(), sizeof(savedNets[0].ssid));
+            strlcpy(savedNets[0].pass, p.c_str(), sizeof(savedNets[0].pass));
+            savedN = 1;
         }
     }
+    prefs.end();
+}
 
+void persistSaved() {
+    Preferences prefs;
+    if (!prefs.begin("net", false)) return;
+    prefs.putUChar("n", (uint8_t)savedN);
+    for (int i = 0; i < MAX_SAVED; i++) {
+        char sk[8], pk[8];
+        snprintf(sk, sizeof(sk), "s%d", i);
+        snprintf(pk, sizeof(pk), "p%d", i);
+        if (i < savedN) {
+            prefs.putString(sk, savedNets[i].ssid);
+            prefs.putString(pk, savedNets[i].pass);
+        } else {
+            prefs.remove(sk);
+            prefs.remove(pk);
+        }
+    }
+    if (savedN > 0) {
+        prefs.putString("ssid", savedNets[0].ssid);
+        prefs.putString("pass", savedNets[0].pass);
+    } else {
+        prefs.remove("ssid");
+        prefs.remove("pass");
+    }
+    prefs.end();
+    nvs_backup::markDirty();
+}
+
+void rememberNetwork(const String& s, const String& p) {
+    if (s.isEmpty() || s.length() > 32) return;
+    int idx = findSaved(s.c_str());
+    if (idx == 0 && strcmp(savedNets[0].pass, p.c_str()) == 0) return;  // already first with same password
+    SavedNet entry = {};
+    strlcpy(entry.ssid, s.c_str(), sizeof(entry.ssid));
+    strlcpy(entry.pass, p.c_str(), sizeof(entry.pass));
+    if (idx > 0) {
+        for (int i = idx; i > 0; i--) savedNets[i] = savedNets[i - 1];
+        savedNets[0] = entry;
+    } else if (idx < 0) {
+        int move = savedN < MAX_SAVED ? savedN : MAX_SAVED - 1;
+        for (int i = move; i > 0; i--) savedNets[i] = savedNets[i - 1];
+        savedNets[0] = entry;
+        if (savedN < MAX_SAVED) savedN++;
+    } else {
+        savedNets[0] = entry;
+    }
+    persistSaved();
+}
+
+bool beginJoin(const char* ssid, const char* pass, Print& out) {
+    String s = ssid ? ssid : "", p = pass ? pass : "";
     out.printf("[wifi] connecting to '%s' (password %u chars)...\n", s.c_str(), (unsigned)p.length());
     connectFromPage = false;
     pendingSsid = s;
@@ -185,17 +274,70 @@ bool startConnection(const char* ssid, const char* pass, Print& out) {
     return true;
 }
 
+void buildAutoQueue() {
+    autoQueueN = 0;
+    autoQueuePos = 0;
+    // aps[] is sorted strongest-first; add any saved network seen in the scan in that order.
+    for (int i = 0; i < apN; i++) {
+        int idx = findSaved(aps[i].ssid);
+        if (idx >= 0 && autoQueueN < MAX_SAVED) autoQueue[autoQueueN++] = idx;
+    }
+    // If nothing matched (e.g. hidden SSID or empty scan), fall back to most-recently-used order.
+    if (autoQueueN == 0) {
+        for (int i = 0; i < savedN && autoQueueN < MAX_SAVED; i++) autoQueue[autoQueueN++] = i;
+    }
+}
+
+bool startNextAutoJoin(Print& out) {
+    if (autoQueuePos >= autoQueueN) {
+        autoJoining = false;
+        return false;
+    }
+    int idx = autoQueue[autoQueuePos++];
+    return beginJoin(savedNets[idx].ssid, savedNets[idx].pass, out);
+}
+
+bool startConnection(const char* ssid, const char* pass, Print& out) {
+    autoJoining = false;
+    autoJoinScanning = false;
+    if (ssid && ssid[0]) {
+        if (!pass) {
+            int idx = findSaved(ssid);
+            if (idx >= 0) return beginJoin(savedNets[idx].ssid, savedNets[idx].pass, out);
+            pass = "";
+        }
+        return beginJoin(ssid, pass, out);
+    }
+    if (savedN == 0) {
+        out.println("[wifi] ERR no stored network; send W <ssid> <password>");
+        st = State::Failed;
+        return false;
+    }
+    if (savedN == 1) {
+        return beginJoin(savedNets[0].ssid, savedNets[0].pass, out);
+    }
+    // Multiple saved networks: pick the strongest one in range.
+    autoJoining = true;
+    if (apN > 0 && lastScanCompleteMs && millis() - lastScanCompleteMs < 30000) {
+        buildAutoQueue();
+        return startNextAutoJoin(out);
+    }
+    out.printf("[wifi] scanning for %d saved networks...\n", savedN);
+    WiFi.mode(server ? WIFI_AP_STA : WIFI_STA);
+    WiFi.scanNetworks(true);
+    autoJoinScanning = true;
+    connectStartMs = millis();
+    st = State::Connecting;
+    return true;
+}
+
 }  // namespace
 
 void begin() {
     // Process-wide hook: install once before starting any network workers.
     if (ESP.getPsramSize()) mbedtls_platform_set_calloc_free(tlsCalloc, heap_caps_free);
     radio = xSemaphoreCreateMutex();
-    Preferences prefs;
-    if (prefs.begin("net", true)) {
-        savedSsid = prefs.getString("ssid", "");
-        prefs.end();
-    }
+    loadSaved();
 }
 
 void logMemory(const char* stage) {
@@ -239,7 +381,8 @@ bool Transfer::ensureConnected(const std::atomic<bool>* cancelled) {
     if (connected()) return true;
     joinRequested = true;
     uint32_t start = millis();
-    while (millis() - start < CONNECT_TIMEOUT_MS + 3000) {
+    uint32_t limit = savedN > 1 ? CONNECT_TIMEOUT_MS + 10000 : CONNECT_TIMEOUT_MS + 3000;
+    while (millis() - start < limit) {
         if (cancelled && *cancelled) break;
         if (!joinRequested && state() != State::Connecting) return connected();
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -264,30 +407,46 @@ void loop(Print& out) {
         joinRequested = false;
     }
     if (st == State::Connecting) {
-        if (WiFi.status() == WL_CONNECTED) {
+        if (autoJoinScanning) {
+            int n = WiFi.scanComplete();
+            if (n >= 0) {
+                collectScan(n);
+                WiFi.scanDelete();
+                autoJoinScanning = false;
+                buildAutoQueue();
+                if (!startNextAutoJoin(out)) {
+                    if (!server) WiFi.mode(WIFI_OFF);
+                    st = State::Failed;
+                }
+            } else if (n == WIFI_SCAN_FAILED || millis() - connectStartMs > 10000) {
+                autoJoinScanning = false;
+                buildAutoQueue();
+                if (!startNextAutoJoin(out)) {
+                    if (!server) WiFi.mode(WIFI_OFF);
+                    st = State::Failed;
+                }
+            }
+        } else if (WiFi.status() == WL_CONNECTED) {
             out.printf("[wifi] OK %s rssi %d dBm in %lu ms\n", WiFi.localIP().toString().c_str(), WiFi.RSSI(),
                        (unsigned long)(millis() - connectStartMs));
-            Preferences prefs;
-            if (prefs.begin("net", false)) {
-                bool changed = savedSsid != pendingSsid || prefs.getString("pass", "") != pendingPass;
-                if (changed) {
-                    prefs.putString("ssid", pendingSsid);
-                    prefs.putString("pass", pendingPass);
-                    savedSsid = pendingSsid;
-                    nvs_backup::markDirty();
-                }
-                prefs.end();
-            }
+            autoJoining = false;
+            rememberNetwork(pendingSsid, pendingPass);
             st = State::Connected;
             if (server && connectFromPage) connectedInSetupMs = millis();
             connectFromPage = false;
-        } else if (millis() - connectStartMs > CONNECT_TIMEOUT_MS) {
+        } else if (millis() - connectStartMs > CONNECT_TIMEOUT_MS ||
+                   (autoJoining && WiFi.status() == WL_NO_SSID_AVAIL && millis() - connectStartMs > 3000)) {
             // 1 = network not found (or 5 GHz only), 4 = connect failed (usually wrong password).
-            out.printf("[wifi] ERR not connected after %lu ms (status %d)\n",
+            out.printf("[wifi] ERR not connected to '%s' after %lu ms (status %d)\n", pendingSsid.c_str(),
                        (unsigned long)(millis() - connectStartMs), (int)WiFi.status());
             WiFi.disconnect(false);
-            if (!server) WiFi.mode(WIFI_OFF);
-            st = State::Failed;
+            if (autoJoining && startNextAutoJoin(out)) {
+                // Trying the next saved network in range.
+            } else {
+                autoJoining = false;
+                if (!server) WiFi.mode(WIFI_OFF);
+                st = State::Failed;
+            }
         }
     } else if (st == State::Connected && WiFi.status() != WL_CONNECTED) {
         out.println("[wifi] connection lost");
@@ -327,6 +486,8 @@ void disconnect() {
     Control control;
     disconnectPending = !control.locked;
     if (disconnectPending) return;
+    autoJoining = false;
+    autoJoinScanning = false;
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     st = State::Off;
@@ -338,13 +499,8 @@ void forget() {
     if (transferring()) return;
     disconnect();
     if (disconnectPending) return;
-    Preferences prefs;
-    prefs.begin("net", false);
-    prefs.remove("ssid");
-    prefs.remove("pass");
-    prefs.end();
-    nvs_backup::markDirty();
-    savedSsid = "";
+    savedN = 0;
+    persistSaved();
     currentSsid = "";
     pendingSsid = "";
     pendingPass = "";
@@ -376,16 +532,20 @@ const Ap* ap(int index) {
     return &aps[index];
 }
 
-bool hasStoredNetwork() { return !savedSsid.isEmpty(); }
+bool hasStoredNetwork() { return savedN > 0; }
 
-const char* storedSsid() { return savedSsid.c_str(); }
+int storedCount() { return savedN; }
+
+bool isStored(const char* ssid) { return findSaved(ssid) >= 0; }
+
+const char* storedSsid() { return savedN > 0 ? savedNets[0].ssid : ""; }
 
 State state() { return st; }
 
 bool connected() { return st == State::Connected && WiFi.status() == WL_CONNECTED; }
 
 const char* ssid() {
-    return currentSsid.isEmpty() ? savedSsid.c_str() : currentSsid.c_str();
+    return currentSsid.isEmpty() ? storedSsid() : currentSsid.c_str();
 }
 
 void startSetup(Print& out) {
