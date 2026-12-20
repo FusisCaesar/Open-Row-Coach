@@ -24,6 +24,7 @@ bool install();
 
 bool busy();
 bool installing();
+bool writing();         // true while erasing/writing the OTA flash slot (UI should stay static)
 int progressPct();      // 0..100 while downloading/flashing
 uint32_t generation();  // bumps whenever state, progress, or status changes
 void status(char* out, size_t len, bool& isError);

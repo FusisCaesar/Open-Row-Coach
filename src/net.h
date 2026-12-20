@@ -31,13 +31,16 @@ bool transferring();
 void logMemory(const char* stage);
 
 // Starts connecting to `ssid` in the background; the credentials are stored once
-// it succeeds. With an empty ssid, uses the stored credentials.
+// it succeeds. With an empty ssid, connects to the strongest saved network in range.
+// With a non-empty ssid and null pass, uses the stored password for that ssid.
 bool connect(const char* ssid, const char* pass, Print& out);
 void disconnect();
 void cancelDisconnect();  // re-entering a Wi-Fi screen while a tile request drains
-void forget();  // drop the saved network and turn the radio off
+void forget();  // drop all saved networks and turn the radio off
 bool hasStoredNetwork();
-const char* storedSsid();  // may differ from the most recent failed join
+int storedCount();
+bool isStored(const char* ssid);
+const char* storedSsid();  // most recently used saved network
 
 // Nearby access points, strongest first. beginScan turns the radio on if it was off.
 struct Ap {

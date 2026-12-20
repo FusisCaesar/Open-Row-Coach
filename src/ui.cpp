@@ -1694,7 +1694,17 @@ void drawWifi() {
     c.setTextSize(1);
     c.setTextDatum(middle_left);
     c.setTextColor(th->fg);
-    const char* saved = net::hasStoredNetwork() ? net::storedSsid() : "No network saved";
+    char savedBuf[64];
+    const char* saved = "No network saved";
+    if (net::hasStoredNetwork()) {
+        int sc = net::storedCount();
+        if (sc > 1) {
+            snprintf(savedBuf, sizeof(savedBuf), "%s (+%d saved)", net::ssid()[0] ? net::ssid() : net::storedSsid(), sc - 1);
+            saved = savedBuf;
+        } else {
+            saved = net::storedSsid();
+        }
+    }
     if (startup::wifi()) {
         if (net::state() == net::State::Connecting) saved = net::ssid();
         else if (net::state() == net::State::Failed) saved = "Can't connect. Check the password and try again.";
@@ -1764,7 +1774,8 @@ void drawWifi() {
         c.setTextColor(current ? th->accent : th->fg);
         c.drawString(a->ssid, 24, ry + WIFI_ROW / 2);
         char side[24];
-        snprintf(side, sizeof(side), "%d   %s", a->rssi, a->open ? "open" : "lock");
+        bool known = net::isStored(a->ssid);
+        snprintf(side, sizeof(side), "%d   %s", a->rssi, known ? "saved" : (a->open ? "open" : "lock"));
         c.setFont(&fonts::FreeSans12pt7b);
         c.setTextDatum(middle_right);
         c.setTextColor(th->label);
@@ -1817,9 +1828,9 @@ void onWifiTap(int x, int y) {
     const net::Ap* a = net::ap(i);
     if (!a) return;
     strlcpy(wifiJoin, a->ssid, sizeof(wifiJoin));
-    bool saved = strcmp(wifiJoin, net::storedSsid()) == 0 &&
+    bool saved = net::isStored(wifiJoin) &&
                  !(net::state() == net::State::Failed && strcmp(wifiJoin, net::ssid()) == 0);
-    if (a->open || saved) net::connect(saved ? nullptr : wifiJoin, saved ? nullptr : "", Serial);
+    if (a->open || saved) net::connect(wifiJoin, saved ? nullptr : "", Serial);
     else {
         osk::start("", 63, osk::Kind::Secret);
         wifiEditing = true;
@@ -5945,6 +5956,27 @@ void command(char c) {
 }
 
 void loop() {
+    static bool otaWriteScreen = false;
+    if (ota::writing()) {
+        if (!otaWriteScreen) {
+            otaWriteScreen = true;
+            M5.Display.fillScreen(th->bg);
+            M5.Display.setFont(&fonts::FreeSansBold24pt7b);
+            M5.Display.setTextSize(1);
+            M5.Display.setTextDatum(middle_center);
+            M5.Display.setTextColor(th->fg, th->bg);
+            M5.Display.drawString("Writing firmware", W / 2, H / 2 - 28);
+            M5.Display.setFont(&fonts::FreeSansBold18pt7b);
+            M5.Display.setTextColor(th->label, th->bg);
+            M5.Display.drawString("Do not power off. The Tab5 will restart shortly.", W / 2, H / 2 + 34);
+        }
+        return;
+    }
+    if (otaWriteScreen) {
+        otaWriteScreen = false;
+        M5.Display.fillScreen(th->bg);
+        forceRedraw = true;
+    }
     static bool starting = true, pickingWifi = false;
     if (starting) {
         if (startup::active()) {

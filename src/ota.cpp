@@ -49,6 +49,7 @@ int curPct = 0;
 char statusMsg[96] = "";
 bool statusErr = false;
 std::atomic<uint32_t> gen{1};
+std::atomic<bool> writingFlash{false};
 
 void bump() { gen++; }
 
@@ -284,6 +285,8 @@ void doInstall() {
     // Tab5 mid-write and left the previous firmware running. Stretch the watchdog for this stretch only.
     setStatus("Writing firmware...");
     setPct(0);
+    writingFlash = true;
+    vTaskDelay(pdMS_TO_TICKS(150));  // let the UI draw the static screen and stop redrawing before flash erase
     esp_task_wdt_config_t wdtSlow = {};
     wdtSlow.timeout_ms = 60000;
     wdtSlow.idle_core_mask = (1u << 0) | (1u << 1);
@@ -293,6 +296,7 @@ void doInstall() {
     esp_task_wdt_reconfigure(&wdtSlow);
     if (!Update.begin(total, U_FLASH)) {
         esp_task_wdt_reconfigure(&wdtNormal);
+        writingFlash = false;
         heap_caps_free(image);
         setStatus("Not enough OTA flash space", true);
         return;
@@ -306,6 +310,7 @@ void doInstall() {
             Update.abort();
             heap_caps_free(image);
             esp_task_wdt_reconfigure(&wdtNormal);
+            writingFlash = false;
             setStatus("Flash write failed", true);
             return;
         }
@@ -321,6 +326,7 @@ void doInstall() {
     esp_task_wdt_reconfigure(&wdtNormal);
 
     if (!Update.end(true)) {
+        writingFlash = false;
         setStatus("Failed to finalize firmware update", true);
         return;
     }
@@ -429,6 +435,8 @@ bool installing() {
     xSemaphoreGive(mtx);
     return r;
 }
+
+bool writing() { return writingFlash.load(); }
 
 int progressPct() {
     if (!mtx) return 0;
