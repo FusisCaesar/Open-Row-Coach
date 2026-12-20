@@ -2029,9 +2029,9 @@ void onAccountTap(int x, int y) {
     forceRedraw = true;
 }
 
-// Top of the System information block: below the Restart / Power off row (slot 0). Rows are drawn at
-// sysInfoTop() + k * ROW_H, and the tap handler uses the same origin.
-int sysInfoTop() { return BAR_H + SET_TAB_H + SET_ROW_H; }
+// Firmware row on the System tab sits in slot 1 (right below Restart / Power off) with a button on the right.
+constexpr int FW_BTN_W = 220, FW_BTN_X = W - 20 - FW_BTN_W;
+int fwRowTop() { return BAR_H + SET_TAB_H + SET_ROW_H; }
 
 void drawSettings() {
     if (settingsTab == TAB_WIFI) {
@@ -2043,13 +2043,80 @@ void drawSettings() {
         return;
     }
     drawSettingsTabs();
-    for (int i = 0; i < SET_ROWS; i++)
-        drawSettingRow(i, SET_TABS[settingsTab].rows[i][0], SET_TABS[settingsTab].rows[i][1]);
+    if (settingsTab != TAB_SYSTEM) {
+        for (int i = 0; i < SET_ROWS; i++)
+            drawSettingRow(i, SET_TABS[settingsTab].rows[i][0], SET_TABS[settingsTab].rows[i][1]);
+        return;
+    }
 
-    if (settingsTab != TAB_SYSTEM) return;
-    // System information, one line per row under the Restart / Power off row (rowCache slots 8..13).
+    // Slot 0: Restart | Power off
+    drawSettingRow(0, SET_TABS[TAB_SYSTEM].rows[0][0], SET_TABS[TAB_SYSTEM].rows[0][1]);
+
+    // Slot 1: Firmware version + status on the left, CHECK / UPDATE button on the right.
+#ifndef FW_BUILD
+#define FW_BUILD "unknown"
+#endif
+    char fwLine[112], fwBtn[24];
+    uint16_t fwCol = th->fg;
+    bool otaBusy = ota::busy();
+    bool otaAvail = ota::updateAvailable();
+    if (ota::installing()) {
+        snprintf(fwLine, sizeof(fwLine), "Installing update... %d%%", ota::progressPct());
+        snprintf(fwBtn, sizeof(fwBtn), "%d%%", ota::progressPct());
+        fwCol = th->accent;
+    } else if (otaBusy) {
+        snprintf(fwLine, sizeof(fwLine), "Checking for updates...");
+        snprintf(fwBtn, sizeof(fwBtn), "CHECKING");
+        fwCol = th->label;
+    } else if (otaAvail) {
+        char ver[24];
+        ota::availableVersion(ver, sizeof(ver));
+        snprintf(fwLine, sizeof(fwLine), "v%s   ->   v%s available", ota::currentVersion(), ver);
+        snprintf(fwBtn, sizeof(fwBtn), "UPDATE");
+        fwCol = th->accent;
+    } else {
+        char st[80];
+        bool err = false;
+        ota::status(st, sizeof(st), err);
+        if (st[0]) {
+            snprintf(fwLine, sizeof(fwLine), "v%s (%s)   -   %s", ota::currentVersion(), FW_BUILD, st);
+            fwCol = err ? th->warn : th->ok;
+        } else {
+            snprintf(fwLine, sizeof(fwLine), "v%s (%s)", ota::currentVersion(), FW_BUILD);
+            fwCol = th->fg;
+        }
+        snprintf(fwBtn, sizeof(fwBtn), "CHECK");
+    }
+    char fwKey[160];
+    snprintf(fwKey, sizeof(fwKey), "fw|%s|%s|%d|%d", fwLine, fwBtn, (int)otaBusy, (int)otaAvail);
+    if (changed(setRowCache[1], fwKey)) {
+        M5Canvas& c = setC;
+        c.fillSprite(th->bg);
+        c.drawFastHLine(0, SET_ROW_H - 1, W, th->dim);
+        c.setTextSize(1);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->label);
+        c.drawString("FIRMWARE", 24, 26);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        if (c.textWidth(fwLine) > FW_BTN_X - 48) c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextColor(fwCol);
+        c.drawString(fwLine, 24, 60);
+
+        int by = (SET_ROW_H - SET_ICON) / 2;
+        uint16_t bg = otaBusy ? th->dim : (otaAvail ? th->accent : th->btn);
+        c.fillSmoothRoundRect(FW_BTN_X, by, FW_BTN_W, SET_ICON, 16, bg);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextDatum(middle_center);
+        c.setTextColor(otaAvail && !otaBusy ? th->bg : th->btnText);
+        c.drawString(fwBtn, FW_BTN_X + FW_BTN_W / 2, SET_ROW_H / 2);
+        if (!otaBusy) press::outline(c, FW_BTN_X, by, FW_BTN_W, SET_ICON, 16);
+        fb::push(c, 0, fwRowTop());
+    }
+
+    // System diagnostics: 4 compact rows with breathing room below the Firmware row (rowCache slots 8..11).
     sysinfo::Info si = sysinfo::get();
-    int y = sysInfoTop();
+    int y = fwRowTop() + SET_ROW_H + 12;
 
     char cpu[64];
     uint16_t cpuColor = th->fg;
@@ -2060,66 +2127,32 @@ void drawSettings() {
                  si.cpuMhz);
         if (fmaxf(si.cpuPct[0], si.cpuPct[1]) >= 90) cpuColor = th->caution;
     }
-    drawRow(8, y, "CPU load", cpu, cpuColor, true);
+    drawRow(8, y, "CPU", cpu, cpuColor, true);
 
-    char ram[96];
-    snprintf(ram, sizeof(ram), "%lu KB free     largest %lu KB     lowest %lu KB", (unsigned long)(si.heapFree / 1024),
-             (unsigned long)(si.heapLargest / 1024), (unsigned long)(si.heapLowest / 1024));
-    drawRow(9, y + ROW_H, "Internal RAM", ram, th->fg, true);
-
-    char psram[48];
-    snprintf(psram, sizeof(psram), "%.1f of %.1f MB free", si.psramFree / 1048576.0f, si.psramTotal / 1048576.0f);
-    drawRow(10, y + 2 * ROW_H, "PSRAM", psram, th->fg, true);
+    char mem[112];
+    snprintf(mem, sizeof(mem), "RAM %lu KB free (min %lu)     PSRAM %.1f / %.1f MB",
+             (unsigned long)(si.heapFree / 1024), (unsigned long)(si.heapLowest / 1024),
+             si.psramFree / 1048576.0f, si.psramTotal / 1048576.0f);
+    drawRow(9, y + ROW_H, "Memory", mem, th->fg, true);
 
     bool sd = logger::sdReady();
     char sdLine[48];
     snprintf(sdLine, sizeof(sdLine), "%s     log drops: %lu", sd ? "OK" : "not found",
              (unsigned long)logger::dropped());
-    drawRow(11, y + 3 * ROW_H, "SD card", sdLine, sd ? th->ok : th->warn, true);
+    drawRow(10, y + 2 * ROW_H, "SD card", sdLine, sd ? th->ok : th->warn, true);
 
-    // FW_BUILD is the git short commit and build time, put in by version.py when PlatformIO builds.
-#ifndef FW_BUILD
-#define FW_BUILD "unknown"
-#endif
-    char build[112], up[24];
+    char upLine[96], up[24];
     uint32_t h = si.uptimeS / 3600, m = si.uptimeS / 60 % 60;
     if (h) snprintf(up, sizeof(up), "%lu h %02lu min", (unsigned long)h, (unsigned long)m);
     else snprintf(up, sizeof(up), "%lu min %02lu s", (unsigned long)m, (unsigned long)(si.uptimeS % 60));
-    snprintf(build, sizeof(build),
+    snprintf(upLine, sizeof(upLine),
 #if SIM_MODE
-             "v%s (%s)     SIM     up %s     start: %s",
+             "SIM     %s     start: %s",
 #else
-             "v%s (%s)     up %s     start: %s",
+             "%s     start: %s",
 #endif
-             ota::currentVersion(), FW_BUILD, up, sysinfo::resetReason());
-    drawRow(12, y + 4 * ROW_H, "Build", build, th->fg, true);
-
-    char otaVal[96];
-    uint16_t otaCol = th->fg;
-    if (ota::installing()) {
-        snprintf(otaVal, sizeof(otaVal), "Installing update... %d%%", ota::progressPct());
-        otaCol = th->accent;
-    } else if (ota::busy()) {
-        snprintf(otaVal, sizeof(otaVal), "Checking for updates...");
-        otaCol = th->label;
-    } else if (ota::updateAvailable()) {
-        char ver[24];
-        ota::availableVersion(ver, sizeof(ver));
-        snprintf(otaVal, sizeof(otaVal), "v%s available  -  tap to install", ver);
-        otaCol = th->accent;
-    } else {
-        char st[80];
-        bool err = false;
-        ota::status(st, sizeof(st), err);
-        if (st[0]) {
-            snprintf(otaVal, sizeof(otaVal), "%s  -  tap to check", st);
-            otaCol = err ? th->warn : th->ok;
-        } else {
-            snprintf(otaVal, sizeof(otaVal), "Tap to check for updates");
-            otaCol = th->label;
-        }
-    }
-    drawRow(13, y + 5 * ROW_H, "Firmware update", otaVal, otaCol, true);
+             up, sysinfo::resetReason());
+    drawRow(11, y + 3 * ROW_H, "Uptime", upLine, th->fg, true);
 }
 
 // A full-screen note, then the device goes down. A running session is stopped first and its files closed on the
@@ -2180,23 +2213,26 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
         return;
     }
     if (settingsTab == TAB_SYSTEM) {
-        int otaY = sysInfoTop() + 5 * ROW_H;  // the Firmware update row, see drawSettings()
-        if (y >= otaY && y < otaY + ROW_H) {
-            if (ota::busy()) return;
-            if (!net::connected() && !net::hasStoredNetwork()) {
-                showHint("Set up Wi-Fi under Settings -> WI-FI first");
-            } else if (ota::updateAvailable()) {
-                if (metrics::view().state == metrics::State::Running) {
-                    showHint("Stop recording before updating");
+        int fwY = fwRowTop();
+        if (y >= fwY) {
+            if (y < fwY + SET_ROW_H && x >= FW_BTN_X - 16) {
+                if (ota::busy()) return;
+                if (!net::connected() && !net::hasStoredNetwork()) {
+                    showHint("Set up Wi-Fi under Settings -> WI-FI first");
+                } else if (ota::updateAvailable()) {
+                    if (metrics::view().state == metrics::State::Running) {
+                        showHint("Stop recording before updating");
+                    } else {
+                        ota::install();
+                    }
                 } else {
-                    ota::install();
+                    ota::check();
                 }
-            } else {
-                ota::check();
+                forceRedraw = true;
             }
-            forceRedraw = true;
+            return;
         }
-        return;
+        // Above the Firmware row is slot 0 (Restart | Power off); fall through to the normal row handler.
     }
     int slot = (y - BAR_H - SET_TAB_H) / SET_ROW_H;
     if (y < BAR_H + SET_TAB_H || slot >= SET_ROWS) return;
