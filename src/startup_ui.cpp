@@ -33,6 +33,9 @@ Task task = Task::Idle;
 int candidates = 0, shortCount = 0, pending = 0, conflicts = 0;
 int cleanIndex = 0, cleaned = 0, failed = 0;
 bool checked = false, stopping = false;
+enum class StravaTask { Idle, Checking, Starting };
+StravaTask stravaTask = StravaTask::Idle;
+uint32_t stravaLastPoll = 0;
 
 struct PickerChip {
     int x, y, w, h;
@@ -62,6 +65,9 @@ void countSessions() {
 }
 
 bool offerSessions() { return shortCount || (candidates && cloud::isSignedIn()); }
+
+// Only ask on startup when the account is signed in and not already linked on this device.
+bool offerStrava() { return cloud::isSignedIn() && !settings::get().stravaIgnored && !cloud::stravaInfo().linked; }
 
 // Fractional setTextSize skips or repeats bitmap rows. Render a single line
 // at native resolution, then average its pixels down to the requested size.
@@ -141,8 +147,25 @@ void show(Page page) {
             if (!checked && candidates && cloud::isSignedIn() &&
                 (net::connected() || net::state() == net::State::Connecting)) task = Task::Connecting;
             break;
+        case Page::Strava:
+            // Refresh the server's view of the link. Skip while radio is unavailable or a job is running.
+            stravaTask = StravaTask::Idle;
+            if (!cloud::stravaInfo().linked && cloud::isSignedIn() &&
+                (net::connected() || (net::hasStoredNetwork() && net::state() != net::State::Failed &&
+                                      !cloud::sessionCheckInterrupted())) &&
+                cloud::stravaAction("status")) {
+                stravaTask = StravaTask::Checking;
+                stravaLastPoll = millis();
+            }
+            break;
         default: break;
     }
+}
+
+// Every path out of the sessions step goes through here, so Strava setup is offered once per startup.
+void finishSessions() {
+    if (offerStrava()) show(Page::Strava);
+    else dismiss();
 }
 
 void openWifi(Page next) {
@@ -286,7 +309,7 @@ void drawWelcome() {
 
 void continueWelcome() {
     if (!offerSessions()) {
-        dismiss();
+        finishSessions();
         return;
     }
     bool join = flow.autoCheck(net::hasStoredNetwork(), cloud::sessionCheckInterrupted());
@@ -320,7 +343,7 @@ void updateSessions(bool pressed) {
         task = Task::Idle;
         if (initial && checked) {
             notice[0] = '\0';
-            if (!pending && !conflicts && !shortCount && !ota::updateAvailable()) dismiss();
+            if (!pending && !conflicts && !shortCount && !ota::updateAvailable()) finishSessions();
         }
         dirty = true;
     } else if (task == Task::Cleaning) {
@@ -553,12 +576,12 @@ void tapSessions(int x, int y) {
         bool row1 = y >= 444 && y < 444 + HEIGHT;
         bool row2 = shortCount && y >= 544 && y < 544 + HEIGHT;
         if (row2 && center) {
-            dismiss();
+            finishSessions();
             return;
         }
         if (row1 && left) {
             if (shortCount) show(Page::ConfirmCleanup);
-            else dismiss();
+            else finishSessions();
             return;
         }
         if (row1 && right) {
@@ -608,7 +631,7 @@ void tapSessions(int x, int y) {
         if (task == Task::Uploading) {
             stopping = true;
             cloud::stopAfterCurrent();
-        } else dismiss();
+        } else finishSessions();
         return;
     }
     if (task != Task::Idle || y < ACTION_Y || y >= ACTION_Y + HEIGHT) return;
@@ -627,6 +650,125 @@ void tapSessions(int x, int y) {
             task = Task::Uploading;
         } else strcpy(notice, "Couldn't start the upload. Please try again.");
     }
+}
+
+// ---- Strava setup -----------------------------------------------------------
+// The cloud worker owns Wi-Fi and the server calls. This page only starts a
+// job, shows the QR code the server returns, and watches for the link.
+
+constexpr int STRAVA_SETUP_Y = 330;  // Set up / Check status, above the Remind and Ignore row
+constexpr int STRAVA_POLL_MS = 5000;
+
+bool stravaNeedsWifi() { return !net::connected() && !net::hasStoredNetwork(); }
+
+void updateStrava(bool pressed) {
+    if (stravaTask != StravaTask::Idle) {
+        if (cloud::busy() || pressed) return;
+        stravaTask = StravaTask::Idle;
+        bool error = false;
+        cloud::status(notice, sizeof(notice), error);
+        dirty = true;
+        if (cloud::stravaInfo().linked) dismiss();
+        return;
+    }
+    const auto info = cloud::stravaInfo();
+    if (info.linked) {
+        dismiss();
+        return;
+    }
+    // While a QR code is on screen, poll so the page continues as soon as the phone finishes.
+    if (info.url[0] && !pressed && net::connected() && !cloud::busy() &&
+        millis() - stravaLastPoll >= STRAVA_POLL_MS) {
+        stravaLastPoll = millis();
+        if (cloud::stravaAction("status")) {
+            stravaTask = StravaTask::Checking;
+            dirty = true;
+        }
+    }
+}
+
+void drawStrava() {
+    constexpr int center = MID - WIDTH / 2;
+    const auto info = cloud::stravaInfo();
+    bool qr = info.url[0] != '\0';
+    if (!qr && stravaTask != StravaTask::Idle) {
+        logo(120, 2);
+        label(stravaTask == StravaTask::Starting ? "Starting Strava setup..." : "Checking Strava...",
+              MID, 290, pal.fg, 1160, 44);
+        label("This only takes a moment.", MID, 355, pal.label, 1160, 28);
+        return;
+    }
+    if (qr) {
+        // The URL is at most 255 bytes, which fits QR version 10. Keep a white quiet zone on both themes.
+        cv->fillRect(40, 44, 340, 340, TFT_WHITE);
+        cv->qrcode(info.url, 60, 64, 300, 10);
+
+        int x = 420, y = 56;
+        cv->setTextDatum(top_left);
+        cv->setFont(&fonts::FreeSansBold18pt7b);
+        cv->setTextColor(pal.fg);
+        cv->drawString("Scan to connect Strava", x, y);
+        cv->setFont(&fonts::FreeSans12pt7b);
+        cv->setTextColor(pal.label);
+        y += 62;
+        cv->drawString("1. Scan the QR code with your phone", x, y);
+        y += 44;
+        cv->drawString("2. Sign in to Strava and approve upload access", x, y);
+        y += 44;
+        cv->drawString("3. This screen continues automatically when connected", x, y);
+        y += 50;
+        cv->setTextColor(notice[0] ? pal.warn : pal.label);
+        cv->drawString(notice[0] ? notice : "Waiting for your phone...", x, y);
+
+        button(center, "Check status", false, STRAVA_SETUP_Y);
+        button(LEFT, "Remind me later", false);
+        button(RIGHT, "Ignore Strava", false);
+        return;
+    }
+
+    logo(76, 1);
+    label("Connect Strava", MID, 152, pal.fg, 1160, 48);
+    label(notice[0] ? notice : "Strava is not set up for your account yet.", MID, 220,
+          notice[0] ? pal.warn : pal.fg, 1160, 30);
+    label("Set up Strava to upload your rowing sessions automatically.", MID, 272, pal.label, 1160, 26);
+    button(center, stravaNeedsWifi() ? "Connect Wi-Fi" : "Set up Strava", true, STRAVA_SETUP_Y);
+    button(LEFT, "Remind me later", false);
+    button(RIGHT, "Ignore Strava", false);
+}
+
+void tapStrava(int x, int y) {
+    if (stravaTask != StravaTask::Idle) return;
+    bool center = abs(x - MID) < WIDTH / 2;
+    bool left = x >= LEFT && x < LEFT + WIDTH;
+    bool right = x >= RIGHT && x < RIGHT + WIDTH;
+    if (y >= BUTTON_Y && y < BUTTON_Y + HEIGHT) {
+        if (left) {
+            // Asked again on the next startup.
+            dismiss();
+            return;
+        }
+        if (right) {
+            settings::get().stravaIgnored = true;
+            settings::save();
+            dismiss();
+            return;
+        }
+    }
+    if (!center || y < STRAVA_SETUP_Y || y >= STRAVA_SETUP_Y + HEIGHT) return;
+    if (stravaNeedsWifi()) {
+        openWifi(Page::Strava);
+        return;
+    }
+    notice[0] = '\0';
+    if (cloud::stravaInfo().url[0]) {
+        if (cloud::stravaAction("status")) {
+            stravaTask = StravaTask::Checking;
+            stravaLastPoll = millis();
+        } else strcpy(notice, "Couldn't check Strava. Please try again.");
+    } else if (cloud::stravaAction("start")) {
+        stravaTask = StravaTask::Starting;
+        stravaLastPoll = millis();
+    } else strcpy(notice, "Couldn't start Strava setup. Please try again.");
 }
 
 }  // namespace
@@ -649,7 +791,9 @@ void splash(M5Canvas& canvas, const Palette& colors) {
 bool active() { return flow.page != Page::Done; }
 bool wifi() { return flow.page == Page::Wifi; }
 void dismiss() {
-    if (flow.waiting || task == Task::Cleaning || task == Task::Uploading || ota::installing()) return;
+    if (flow.waiting || task == Task::Cleaning || task == Task::Uploading || stravaTask != StravaTask::Idle ||
+        ota::installing())
+        return;
     if (wifi()) net::watchScan(false);
     if (task == Task::Checking) cloud::cancelCheck();
     if (wifi() || net::state() != net::State::Off || net::transferring()) net::disconnect();
@@ -690,6 +834,7 @@ void update(bool pressed) {
         if (flow.autoStart(settings::get().modeChosen, hr::pairing()) && !flow.secondsLeft(now)) continueWelcome();
         if (online) confirmPair = false;
     } else if (flow.page == Page::Sessions) updateSessions(pressed);
+    else if (flow.page == Page::Strava) updateStrava(pressed);
 }
 
 void draw(bool feedbackChanged) {
@@ -698,7 +843,8 @@ void draw(bool feedbackChanged) {
     static uint32_t lastWelcome = 0;
     if (flow.page == Page::Code && resendShown != canResend()) dirty = true;
     bool refresh = flow.page == Page::Welcome || task == Task::Checking ||
-                   task == Task::Uploading || task == Task::Cleaning || ota::busy();
+                   task == Task::Uploading || task == Task::Cleaning || stravaTask != StravaTask::Idle ||
+                   ota::busy();
     if (refresh && millis() - lastWelcome >= 500) dirty = true;
     if (!dirty && !feedbackChanged) return;
     // The keyboard owns the lower part of this canvas. Reuse the antialiased
@@ -722,6 +868,7 @@ void draw(bool feedbackChanged) {
         button(RIGHT, "Sign up or sign in", true);
     } else if (flow.page == Page::Welcome) drawWelcome();
     else if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) drawSessions();
+    else if (flow.page == Page::Strava) drawStrava();
     else drawEditor();
     fb::push(*cv, 0, Y);
     static bool loggedSessions = false;
@@ -744,11 +891,16 @@ void tap(int x, int y) {
     }
     if (wifi()) {
         net::disconnect();
-        show(flow.resume == Page::Sessions ? Page::Sessions : Page::Intro);
+        show(flow.resume == Page::Sessions ? Page::Sessions :
+             flow.resume == Page::Strava ? Page::Strava : Page::Intro);
         return;
     }
     if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) {
         tapSessions(x, y);
+        return;
+    }
+    if (flow.page == Page::Strava) {
+        tapStrava(x, y);
         return;
     }
     if (flow.page == Page::Intro) {

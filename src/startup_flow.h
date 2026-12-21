@@ -5,7 +5,7 @@
 
 namespace startup {
 
-enum class Page { Splash, Intro, Wifi, Email, Code, Name, Welcome, Sessions, ConfirmCleanup, Done };
+enum class Page { Splash, Intro, Wifi, Email, Code, Name, Welcome, Sessions, ConfirmCleanup, Strava, Done };
 
 // All transitions are driven by taps or completed operations, never by a
 // particular status string or by a delay in the main loop.

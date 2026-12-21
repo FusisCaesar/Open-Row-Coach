@@ -26,6 +26,7 @@ void begin() {
     s.fusion = prefs.getBool("fusion", false);
     s.modeChosen = prefs.isKey("advanced");
     s.advanced = s.modeChosen && prefs.getBool("advanced", false);
+    s.stravaIgnored = prefs.getBool("stravaIgn", false);
     s.dayTheme = prefs.getBool("day", false);
     s.flip = prefs.getBool("flip", false);
     s.brightness = prefs.getUChar("bright", 200);
@@ -68,6 +69,7 @@ void save() {
     prefs.putBool("rawLog", s.rawLog);
     prefs.putBool("fusion", s.fusion);
     if (s.modeChosen) prefs.putBool("advanced", s.advanced);
+    prefs.putBool("stravaIgn", s.stravaIgnored);
     prefs.putBool("day", s.dayTheme);
     prefs.putBool("flip", s.flip);
     prefs.putUChar("bright", s.brightness);
