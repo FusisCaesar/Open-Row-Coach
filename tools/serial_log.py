@@ -1,4 +1,4 @@
-"""Capture the Tab5's USB serial output for a fixed time, optionally sending commands.
+"""Capture OpenRowCoach's USB serial output for a fixed time, optionally sending commands.
 
 Usage: python tools/serial_log.py COM10 60 [outfile] [--send "3:G,20:L,40:X"]
   --send schedules single-character commands at the given seconds after start.

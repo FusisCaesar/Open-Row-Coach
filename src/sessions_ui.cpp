@@ -7,6 +7,7 @@
 
 #include "cloud.h"
 #include "display_fb.h"
+#include "i18n.h"
 #include "icons.h"
 #include "keyboard.h"
 #include "map_data.h"
@@ -47,6 +48,12 @@ int editNumber = 0;
 bool bulkOpen = false;
 bool bulkStopping = false;
 
+using session_sync::StravaState;
+bool stravaOpen = false;
+recordings::Info selected{};
+bool refreshOnEntry = false, checkedAthlete = false, sending = false;
+uint32_t lastHistory = 0, confirmGeneration = 0;
+
 int reviewNumber = -1;
 const char* revError = nullptr;
 M5Canvas revMap(&cv);
@@ -63,6 +70,13 @@ struct Rect {
 };
 
 int bodyH() { return H - HEADER_H; }
+
+Rect refreshBtn() { return {W - 388, 6, 162, HEADER_H - 12}; }
+Rect stravaBack() { return {24, H - 84, 204, 62}; }
+Rect stravaCheck() { return {244, H - 84, 316, 62}; }
+Rect stravaSend() { return {W - 384, H - 84, 360, 62}; }
+
+void drawBulkBtn(Rect r, const char* text, bool primary, bool enabled);
 
 void message(const char* text) {
     strlcpy(msg, text, sizeof(msg));
@@ -117,11 +131,13 @@ void drawHeader() {
     cv.setTextDatum(middle_left);
     cv.setTextColor(c.label);
     char title[32];
-    if (editingName) snprintf(title, sizeof(title), "RENAME RECORDING");
+    if (stravaOpen) snprintf(title, sizeof(title), "Strava");
+    else if (editingName) snprintf(title, sizeof(title), "RENAME RECORDING");
     else if (bulkOpen) snprintf(title, sizeof(title), "BULK UPLOAD");
     else if (reviewNumber >= 0) snprintf(title, sizeof(title), "SESSION");
     else snprintf(title, sizeof(title), "RECORDINGS (%d)", recordings::count());
     cv.drawString(title, 20, HEADER_H / 2);
+    if (stravaOpen) return;
 
     int upNum = cloud::uploadingNumber();
     if (upNum >= 0) {
@@ -139,13 +155,16 @@ void drawHeader() {
         bool cerr = false;
         cloud::status(cmsg, sizeof(cmsg), cerr);
         if (cmsg[0] && reviewNumber < 0 && !editingName && !bulkOpen) {
+            cv.setClipRect(244, 0, W - 648, HEADER_H);
             cv.setTextDatum(middle_center);
             cv.setTextColor(cerr ? c.warn : c.ok);
-            cv.drawString(cmsg, W / 2, HEADER_H / 2);
+            cv.drawString(cmsg, (W - 160) / 2, HEADER_H / 2);
+            cv.clearClipRect();
         }
     }
     if (reviewNumber < 0 && !editingName && !bulkOpen) {
         if (cloud::isSignedIn()) {
+            drawBulkBtn(refreshBtn(), i18n::tr(i18n::StravaRefresh), false, !cloud::busy());
             Rect b = {W - 210, 6, 194, HEADER_H - 12};
             cv.fillRoundRect(b.x, b.y, b.w, b.h, 10, c.accent);
             cv.setFont(&fonts::FreeSansBold12pt7b);
@@ -168,6 +187,50 @@ int maxScroll() { return std::max(0, rows() * ROW_H - bodyH()); }
 Rect deleteBtn(int row) { return {BTN2_X, HEADER_H + row * ROW_H - scroll + (ROW_H - BTN_W) / 2, BTN_W, BTN_W}; }
 Rect renameBtn(int row) { return {BTN1_X, HEADER_H + row * ROW_H - scroll + (ROW_H - BTN_W) / 2, BTN_W, BTN_W}; }
 Rect uploadBtn(int row) { return {BTN0_X, HEADER_H + row * ROW_H - scroll + (ROW_H - BTN_W) / 2, BTN_W, BTN_W}; }
+Rect stravaBtn(int row) { return {BTN0_X - 228, uploadBtn(row).y, 212, BTN_W}; }
+
+const char* stateText(StravaState state) {
+    switch (state) {
+        case StravaState::Queued: return i18n::tr(i18n::StravaQueued);
+        case StravaState::Processing: return i18n::tr(i18n::StravaProcessing);
+        case StravaState::Uploaded: return i18n::tr(i18n::StravaUploaded);
+        case StravaState::Error: return i18n::tr(i18n::StravaError);
+        case StravaState::Review: return i18n::tr(i18n::StravaReview);
+        case StravaState::Conflict: return i18n::tr(i18n::StravaConflict);
+        default: return "";
+    }
+}
+
+void drawStravaBtn(int row, StravaState state) {
+    Rect r = stravaBtn(row);
+    bool done = state == StravaState::Uploaded;
+    uint16_t bg = done ? c.ok : c.btn;
+    cv.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 16, bg);
+    cv.setFont(&fonts::FreeSansBold12pt7b);
+    cv.setTextDatum(middle_center);
+    cv.setTextColor(done ? c.bg : c.btnText);
+    const char* caption = stateText(state);
+    cv.drawString("Strava", r.x + r.w / 2 - (done ? 16 : 0), r.y + (done || !*caption ? 37 : 24));
+    if (done) icons::draw(cv, icons::Icon::Check, r.x + r.w - 44, r.y + 37, 30, c.bg, bg);
+    else if (*caption) {
+        cv.setFont(&fonts::FreeSans9pt7b);
+        cv.setTextColor(session_sync::inProgress(state) ? c.accent : c.warn);
+        cv.drawString(caption, r.x + r.w / 2, r.y + 53);
+    }
+    press::outline(cv, r.x, r.y, r.w, r.h, 16);
+}
+
+void refreshHistory() {
+    refreshOnEntry = false;
+    lastHistory = millis();
+    checkedAthlete = false;
+    confirmGeneration = 0;
+    sending = false;
+    if (!cloud::isSignedIn()) message("Sign in under Settings -> ACCOUNT first");
+    else if (!net::connected() && !net::hasStoredNetwork()) message("Set up Wi-Fi under Settings -> WI-FI first");
+    else checkedAthlete = cloud::refreshStravaHistory();
+    dirty = true;
+}
 
 void drawList() {
     cv.fillRect(0, HEADER_H, W, bodyH(), c.bg);
@@ -207,7 +270,10 @@ void drawList() {
         cv.drawString(b, 24, y + 66);
         cv.drawFastHLine(0, y + ROW_H - 1, W, c.dim);
         bool uploading = cloud::uploadingNumber() == ri.number;
-        bool done = cloud::isUploaded(ri.number);
+        bool stored = false;
+        auto state = cloud::stravaSession(ri.number, ri.startUtc, nullptr, 0, &stored);
+        drawStravaBtn(r, state);
+        bool done = stored || cloud::isUploaded(ri.number);
         iconButton(uploadBtn(r), done && !uploading ? icons::Icon::Check : icons::Icon::Upload,
                    uploading ? c.accent : (done ? c.ok : 0));
         iconButton(renameBtn(r), icons::Icon::Pencil);
@@ -227,8 +293,10 @@ void openReview(int number);
 void tapList(int x, int y) {
     if (y < HEADER_H) {
         Rect b = {W - 210, 6, 194, HEADER_H - 12};
+        if (cloud::isSignedIn() && refreshBtn().hit(x, y) && !cloud::busy()) refreshHistory();
         if (cloud::isSignedIn() && b.hit(x, y)) {
-            if (!net::connected() && !net::hasStoredNetwork()) {
+            if (cloud::busy()) message("Wait for the current transfer to finish");
+            else if (!net::connected() && !net::hasStoredNetwork()) {
                 message("Set up Wi-Fi under Settings -> WI-FI first");
             } else {
                 bulkOpen = true;
@@ -244,9 +312,17 @@ void tapList(int x, int y) {
         if (y < ry || y >= ry + ROW_H) continue;
         recordings::Info ri;
         if (!recordings::get(r, ri)) return;
-        if (cloud::busy() && (renameBtn(r).hit(x, y) || deleteBtn(r).hit(x, y))) {
+        if (cloud::busy() && (renameBtn(r).hit(x, y) || deleteBtn(r).hit(x, y) || stravaBtn(r).hit(x, y))) {
             confirmIdx = -1;
             message("Wait for the current transfer to finish");
+        } else if (stravaBtn(r).hit(x, y)) {
+            confirmIdx = -1;
+            if (ri.ambiguous) message(i18n::tr(i18n::StravaConflict));
+            else {
+                selected = ri;
+                refreshHistory();
+                stravaOpen = checkedAthlete;
+            }
         } else if (uploadBtn(r).hit(x, y)) {
             confirmIdx = -1;
             if (!cloud::isSignedIn()) {
@@ -271,12 +347,85 @@ void tapList(int x, int y) {
                 confirmIdx = r;
                 confirmUntil = millis() + 4000;
             }
-        } else if (x < uploadBtn(r).x) {
+        } else if (x < stravaBtn(r).x) {
             openReview(ri.number);
         }
         dirty = true;
         return;
     }
+}
+
+// ---- send one recording ----------------------------------------------------
+
+void drawStrava() {
+    cv.fillRect(0, HEADER_H, W, bodyH(), c.bg);
+    uint32_t generation = cloud::generation();
+    bool busy = cloud::busy();
+    bool stored = false, error = false;
+    char line[208], detail[96], status[96];
+    auto state = cloud::stravaSession(selected.number, selected.startUtc, detail, sizeof(detail), &stored);
+    auto info = cloud::stravaInfo();
+    cloud::status(status, sizeof(status), error);
+    bool linked = info.linked && info.athlete[0] && checkedAthlete && state != StravaState::Unknown;
+    bool eligible = stored || (selected.startUtc && selected.uploadable());
+    bool allow = !busy && linked && eligible && (state == StravaState::Idle || state == StravaState::Error);
+    confirmGeneration = allow ? generation : 0;
+
+    auto text = [&](int y, const char* value, uint16_t color, bool bold = false) {
+        cv.setTextDatum(middle_left);
+        cv.setFont(bold ? &fonts::FreeSansBold18pt7b : &fonts::FreeSans12pt7b);
+        if (cv.textWidth(value) > W - 64) cv.setFont(&fonts::FreeSans12pt7b);
+        if (cv.textWidth(value) > W - 64) cv.setFont(&fonts::FreeSans9pt7b);
+        cv.setTextColor(color);
+        cv.drawString(value, 32, y);
+    };
+    snprintf(line, sizeof(line), "S%04d   %s   %s", selected.number, selected.start, selected.label);
+    text(94, line, c.fg, true);
+    cloud::email(line, sizeof(line));
+    text(138, line, c.label);
+    if (linked) {
+        snprintf(line, sizeof(line), i18n::tr(i18n::StravaAthlete), info.athlete);
+        text(201, line, c.fg, true);
+    }
+    if (busy) {
+        if (cloud::uploadingNumber() == selected.number) {
+            int pct = cloud::progressPct();
+            snprintf(line, sizeof(line), i18n::tr(i18n::StravaUploading), selected.number, pct);
+            text(272, line, c.accent, true);
+            cv.fillRoundRect(32, 316, W - 64, 12, 6, c.btn);
+            if (pct) cv.fillRoundRect(32, 316, (W - 64) * pct / 100, 12, 6, c.accent);
+        } else text(272, i18n::tr(sending ? i18n::StravaWorking : i18n::StravaChecking), c.accent, true);
+    } else if (!checkedAthlete || state == StravaState::Unknown) {
+        text(272, millis() < msgUntil ? msg : error ? status : i18n::tr(i18n::StravaCheck), c.warn);
+    } else if (!linked) text(272, i18n::tr(i18n::StravaSetup), c.warn);
+    else {
+        if (state != StravaState::Idle) {
+            text(264, stateText(state), state == StravaState::Uploaded ? c.ok :
+                 session_sync::inProgress(state) ? c.accent : c.warn, true);
+            text(306, detail, c.label);
+        } else if (!eligible) text(264, i18n::tr(i18n::StravaNeedsData), c.warn);
+        else if (!stored) text(264, i18n::tr(i18n::StravaFromCard), c.label);
+        else text(264, detail, c.label);
+        if (allow) {
+            text(367, i18n::tr(i18n::StravaManual), c.fg);
+            text(407, i18n::tr(i18n::StravaVisibility), c.label);
+        }
+    }
+    drawBulkBtn(stravaBack(), i18n::tr(allow ? i18n::StravaCancel : i18n::StravaBack), false, true);
+    drawBulkBtn(stravaCheck(), i18n::tr(i18n::StravaCheck), false, !busy);
+    if (allow) drawBulkBtn(stravaSend(), i18n::tr(i18n::StravaSend), true, true);
+}
+
+void tapStrava(int x, int y) {
+    if (stravaBack().hit(x, y)) stravaOpen = false;
+    else if (!cloud::busy() && stravaCheck().hit(x, y)) refreshHistory();
+    else if (confirmGeneration && stravaSend().hit(x, y)) {
+        sending = cloud::sendToStrava(selected.number, selected.startUtc, confirmGeneration);
+        confirmGeneration = 0;
+        if (!sending) checkedAthlete = false;
+        lastHistory = millis();
+    }
+    dirty = true;
 }
 
 // ---- review ----------------------------------------------------------------
@@ -615,9 +764,7 @@ void drawBulk() {
     y += 58;
 
     cloud::UploadMeta meta = cloud::uploadMeta();
-    int tc = cloud::teamCount();
-    cloud::TeamContext activeTeam{};
-    bool haveTeam = false;
+    const auto* picker = cloud::teamPicker(meta);
 
     auto drawChip = [&](int& cx, int& cy, int maxY, const char* text, bool selected, int kind, int id, int clubId) {
         cv.setFont(&fonts::FreeSans12pt7b);
@@ -649,7 +796,7 @@ void drawBulk() {
     cv.drawString("TEAM", 24, y);
     y += 22;
     int cx = 24;
-    if (tc == 0) {
+    if (!picker) {
         cv.setFont(&fonts::FreeSans12pt7b);
         cv.setTextColor(c.label);
         cv.drawString(cloud::hasContext() ? "No teams on your account (uploads stay personal)" : "Waiting for teams...",
@@ -657,21 +804,17 @@ void drawBulk() {
         y += 50;
     } else {
         drawChip(cx, y, bottomY - 120, "Personal", meta.teamId == 0, 0, 0, 0);
-        for (int i = 0; i < tc; ++i) {
-            cloud::TeamContext t;
-            if (!cloud::getTeam(i, t)) continue;
+        for (int i = 0; i < picker->count; ++i) {
+            const auto& t = picker->options[i];
             bool sel = (meta.teamId == t.id && meta.clubId == t.clubId);
-            if (sel) {
-                activeTeam = t;
-                haveTeam = true;
-            }
             drawChip(cx, y, bottomY - 120, t.name, sel, 0, t.id, t.clubId);
         }
         y += 54;
     }
 
     // 2. Boat selector (for the selected team's club)
-    if (haveTeam) {
+    if (picker && picker->hasSelection) {
+        const auto& activeTeam = picker->selected;
         cv.setFont(&fonts::FreeSansBold9pt7b);
         cv.setTextDatum(top_left);
         cv.setTextColor(c.label);
@@ -808,6 +951,9 @@ void setColors(const Palette& colors) {
 
 void enter() {
     recordings::scan();
+    stravaOpen = false;
+    refreshOnEntry = !cloud::sessionCheckInterrupted() && recordings::count() && cloud::isSignedIn() &&
+                     (net::connected() || net::hasStoredNetwork());
     scroll = 0;
     confirmIdx = -1;
     editingName = false;
@@ -817,22 +963,31 @@ void enter() {
 }
 
 void leave() {
+    stravaOpen = false;
     editingName = false;
     bulkOpen = false;
     if (reviewNumber >= 0) closeReview();
 }
 
-bool reviewing() { return reviewNumber >= 0 || bulkOpen; }
+bool reviewing() { return reviewNumber >= 0 || bulkOpen || stravaOpen; }
 bool editing() { return editingName; }
 
 void back() {
-    if (editingName) editingName = false;
+    if (stravaOpen) stravaOpen = false;
+    else if (editingName) editingName = false;
     else if (bulkOpen) bulkOpen = false;
     else if (reviewNumber >= 0) closeReview();
     dirty = true;
 }
 
 void draw(bool force) {
+    // Keep the athlete stable while waiting for explicit confirmation. Poll
+    // accepted jobs only while Sessions is visible, even with auto-upload off.
+    if (!editingName && !bulkOpen && reviewNumber < 0 && !(stravaOpen && confirmGeneration) &&
+        (refreshOnEntry || millis() - lastHistory >= 8000) && !cloud::busy()) {
+        lastHistory = millis();
+        if (refreshOnEntry || cloud::stravaHistoryPending()) refreshHistory();
+    }
     uint32_t sig = signature();
     if (!force && !dirty && sig == lastSig) return;
     if (!force && millis() - lastDraw < FRAME_MS) return;
@@ -841,7 +996,8 @@ void draw(bool force) {
     dirty = false;
 
     drawHeader();
-    if (editingName) osk::draw(cv, HEADER_H, c);
+    if (stravaOpen) drawStrava();
+    else if (editingName) osk::draw(cv, HEADER_H, c);
     else if (bulkOpen) drawBulk();
     else if (reviewNumber >= 0) drawReview();
     else drawList();
@@ -850,7 +1006,8 @@ void draw(bool force) {
 
 void tap(int x, int y) {
     x -= X0, y -= Y0;
-    if (editingName) tapKeyboard(x, y);
+    if (stravaOpen) tapStrava(x, y);
+    else if (editingName) tapKeyboard(x, y);
     else if (bulkOpen) tapBulk(x, y);
     else if (reviewNumber >= 0) tapReview(x, y);
     else tapList(x, y);
@@ -859,7 +1016,7 @@ void tap(int x, int y) {
 void dragStart(int x, int y) {
     x -= X0, y -= Y0;
     dragX0 = x, dragY0 = y;
-    if (editingName || bulkOpen || y < HEADER_H) {
+    if (editingName || bulkOpen || stravaOpen || y < HEADER_H) {
         drag = Drag::None;
     } else if (reviewNumber >= 0) {
         bool map = !revError && review::summary().hasGps && x < REV_MAP_W;

@@ -282,7 +282,7 @@ void doInstall() {
 
     // The image is verified. From here on the OTA slot is erased and written.
     // Erasing and writing about 2.6 MB takes longer than the 5 s task watchdog, which reset the
-    // Tab5 mid-write and left the previous firmware running. Stretch the watchdog for this stretch only.
+    // OpenRowCoach mid-write and left the previous firmware running. Stretch the watchdog for this stretch only.
     setStatus("Writing firmware...");
     setPct(0);
     writingFlash = true;

@@ -291,7 +291,7 @@ float legsFrom(const Segment& s, int first) {
 bool haveTrompMap() {
     mapdata::FileInfo fi;
     for (int i = 0; mapdata::fileInfo(i, fi); i++) {
-        // A hand-drawn map renamed on the Tab5 keeps its original filename.
+        // A hand-drawn map renamed on OpenRowCoach keeps its original filename.
         if ((strcmp(fi.name, "Tromp") == 0 || strcmp(fi.path, "/map/tromp.rmap") == 0) && tromp::coveredBy(fi))
             return true;
     }

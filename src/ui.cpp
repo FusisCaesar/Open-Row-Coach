@@ -1838,7 +1838,152 @@ void onWifiTap(int x, int y) {
     forceRedraw = true;
 }
 
+// Strava is a detail page of the signed-in account. Only show a one-time link
+// requested on this visit, never one left in the worker's cache on re-entry.
+enum class StravaPage { Closed, Details, Qr, Confirm };
+StravaPage stravaPage = StravaPage::Closed;
+bool stravaNeedsStatus = false;
+uint32_t stravaDrawnGeneration = 0;
+
+struct StravaButton {
+    int x, y, w;
+
+    bool hit(int px, int py) const {
+        return px >= x && px < x + w && py >= y && py < y + SET_ICON;
+    }
+
+    void draw(M5Canvas& c, i18n::Id label, bool enabled, bool primary = false, bool danger = false) const {
+        const char* text = i18n::tr(label);
+        uint16_t bg = !enabled ? th->dim : danger ? th->warn : primary ? th->accent : th->btn;
+        c.fillSmoothRoundRect(x, y, w, SET_ICON, 16, bg);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        if (c.textWidth(text) > w - 24) c.setFont(&fonts::FreeSansBold12pt7b);
+        if (c.textWidth(text) > w - 16) c.setFont(&fonts::FreeSansBold9pt7b);
+        c.setTextColor(enabled && danger ? TFT_WHITE : enabled && primary ? th->bg : th->btnText);
+        c.setTextDatum(middle_center);
+        c.drawString(text, x + w / 2, y + SET_ICON / 2);
+        if (enabled) press::outline(c, x, y, w, SET_ICON, 16);
+    }
+};
+
+constexpr int STRAVA_Y = CONTENT_H - SET_ICON - 20;
+constexpr StravaButton STRAVA_CHECK{W - 324, SET_TAB_H + 8, 300};
+constexpr StravaButton STRAVA_MAIN{24, STRAVA_Y, W - 624};
+constexpr StravaButton STRAVA_RETRY{W - 584, STRAVA_Y, 264};
+constexpr StravaButton STRAVA_DISCONNECT{W - 304, STRAVA_Y, 280};
+constexpr StravaButton STRAVA_NEW_QR{408, STRAVA_Y, 400};
+
+void drawStrava() {
+    // A background upload may already own the worker when the page opens.
+    if (stravaNeedsStatus && !cloud::busy()) {
+        stravaNeedsStatus = false;
+        cloud::stravaAction("status");
+    }
+    uint32_t generation = cloud::generation();
+    bool busy = cloud::busy();
+    char key[48];
+    snprintf(key, sizeof(key), "strava|%d|%lu|%d", (int)stravaPage, (unsigned long)generation, busy);
+    if (!changed(acctCache, key)) return;
+    stravaDrawnGeneration = generation;
+    const auto info = cloud::stravaInfo();
+    if ((stravaPage == StravaPage::Qr && info.linked) ||
+        (stravaPage == StravaPage::Confirm && !info.linked)) stravaPage = StravaPage::Details;
+    bool qr = stravaPage == StravaPage::Qr && info.url[0];
+    bool confirm = stravaPage == StravaPage::Confirm;
+
+    M5Canvas& c = wifiC;
+    c.fillSprite(th->bg);
+    drawWifiTabs(c);
+    c.setTextDatum(middle_left);
+    c.setFont(&fonts::FreeSansBold18pt7b);
+    c.setTextColor(th->fg);
+    c.drawString("Strava", 24, SET_TAB_H + SET_ROW_H / 2);
+    char line[128];
+    snprintf(line, sizeof(line), i18n::tr(i18n::StravaPending), info.pending);
+    c.setTextColor(info.pending ? th->accent : th->label);
+    c.drawString(line, W / 3, SET_TAB_H + SET_ROW_H / 2);
+    STRAVA_CHECK.draw(c, i18n::StravaCheck, !busy && !confirm);
+    c.drawFastHLine(0, SET_TAB_H + SET_ROW_H - 1, W, th->dim);
+    if (qr) {
+        // A 255-byte URL fits version 10. Leave a white quiet zone on both themes.
+        c.fillRect(24, 182, 360, 360, TFT_WHITE);
+        c.qrcode(info.url, 54, 212, 300, 10);
+    }
+
+    int left = qr ? STRAVA_NEW_QR.x : 24;
+    int width = W - left - 24;
+    auto text = [&](int y, const char* value, uint16_t color, bool large = false) {
+        c.setFont(large ? &fonts::FreeSansBold18pt7b : &fonts::FreeSansBold12pt7b);
+        if (large && c.textWidth(value) > width) c.setFont(&fonts::FreeSansBold12pt7b);
+        if (c.textWidth(value) > width) c.setFont(&fonts::FreeSansBold9pt7b);
+        c.setTextDatum(middle_left);
+        c.setTextColor(color);
+        c.setClipRect(left, y - 22, width, 44);
+        c.drawString(value, left, y);
+        c.clearClipRect();
+    };
+    if (info.linked) {
+        snprintf(line, sizeof(line), i18n::tr(i18n::StravaAthlete), info.athlete[0] ? info.athlete : "-");
+        text(202, line, th->fg, true);
+        text(244, i18n::tr(info.enabled ? i18n::StravaActive : i18n::StravaVerify), info.enabled ? th->ok : th->accent);
+    } else {
+        text(202, i18n::tr(qr ? i18n::StravaScan : i18n::StravaNewSessions), th->fg, true);
+        text(244, i18n::tr(qr ? i18n::StravaApprove : i18n::StravaPhone), th->label);
+    }
+    text(290, i18n::tr(i18n::StravaPrivate), th->fg);
+    text(324, i18n::tr(i18n::StravaVisibility), th->fg);
+    if (info.message[0]) text(372, info.message, th->label);
+    bool error = false;
+    cloud::status(line, sizeof(line), error);
+    int number = cloud::uploadingNumber();
+    if (number >= 0 && !error)
+        snprintf(line, sizeof(line), i18n::tr(i18n::StravaUploading), number, cloud::progressPct());
+    else if (busy && !line[0]) strlcpy(line, i18n::tr(i18n::StravaWorking), sizeof(line));
+    if (line[0]) text(416, line, error ? th->warn : busy ? th->accent : th->ok);
+
+    if (confirm) {
+        STRAVA_MAIN.draw(c, i18n::StravaConfirm, !busy, false, true);
+        STRAVA_DISCONNECT.draw(c, i18n::StravaCancel, true);
+    } else if (info.linked) {
+        STRAVA_MAIN.draw(c, info.enabled ? i18n::StravaPause : i18n::StravaEnable,
+                         !busy && (info.enabled || info.athlete[0]), true);
+        STRAVA_RETRY.draw(c, i18n::StravaRetry, !busy);
+        STRAVA_DISCONNECT.draw(c, i18n::StravaDisconnect, !busy);
+    } else if (qr) STRAVA_NEW_QR.draw(c, i18n::StravaNewCode, !busy);
+    else STRAVA_MAIN.draw(c, i18n::StravaConnect, !busy, true);
+    fb::push(c, 0, BAR_H);
+}
+
+void onStravaTap(int x, int cy) {
+    if (stravaPage == StravaPage::Confirm && STRAVA_DISCONNECT.hit(x, cy)) {
+        stravaPage = StravaPage::Details;
+        return;
+    }
+    // Don't reinterpret a tap as a different action if a worker finished between frames.
+    const auto info = cloud::stravaInfo();
+    if (cloud::busy() || cloud::generation() != stravaDrawnGeneration || !cloud::isSignedIn()) return;
+    if (stravaPage == StravaPage::Confirm) {
+        if (STRAVA_MAIN.hit(x, cy) && info.linked) cloud::stravaAction("disconnect");
+        stravaPage = StravaPage::Details;
+    } else if (STRAVA_CHECK.hit(x, cy)) {
+        cloud::stravaAction("status");
+    } else if (info.linked) {
+        if (STRAVA_DISCONNECT.hit(x, cy)) stravaPage = StravaPage::Confirm;
+        else if (STRAVA_RETRY.hit(x, cy)) cloud::stravaAction("retry");
+        else if (STRAVA_MAIN.hit(x, cy) && (info.enabled || info.athlete[0]))
+            cloud::stravaAction(info.enabled ? "pause" : "enable");
+    } else {
+        bool qr = stravaPage == StravaPage::Qr && info.url[0];
+        if ((qr ? STRAVA_NEW_QR : STRAVA_MAIN).hit(x, cy) && cloud::stravaAction("start"))
+            stravaPage = StravaPage::Qr;
+    }
+}
+
 void drawAccount() {
+    if (stravaPage != StravaPage::Closed) {
+        if (cloud::isSignedIn()) return drawStrava();
+        stravaPage = StravaPage::Closed;
+    }
     if (!acctEmail[0]) cloud::email(acctEmail, sizeof(acctEmail));
     uint32_t textHash = 0;
     if (acctEdit != AcctEdit::None)
@@ -1857,7 +2002,7 @@ void drawAccount() {
         c.setTextColor(th->fg);
         const char* title = acctEdit == AcctEdit::Email ? "Account e-mail"
                             : acctEdit == AcctEdit::Code ? "6-digit login code"
-                            : acctEdit == AcctEdit::Owner ? "Welcome name on this Tab5"
+                            : acctEdit == AcctEdit::Owner ? "OpenRowCoach welcome name"
                                                          : "Analysis server URL";
         c.drawString(title, 24, 28);
         Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
@@ -1872,14 +2017,15 @@ void drawAccount() {
     bool signedIn = cloud::isSignedIn();
     bool busy = cloud::busy();
 
-    auto drawBtn = [&](int ry, const char* label, bool accent) {
-        uint16_t bg = busy ? th->dim : (accent ? th->accent : th->btn);
+    auto drawBtn = [&](int ry, const char* label, bool accent, bool navigation = false) {
+        bool disabled = busy && !navigation;
+        uint16_t bg = disabled ? th->dim : (accent ? th->accent : th->btn);
         c.fillSmoothRoundRect(bx, ry + (SET_ROW_H - SET_ICON) / 2, 220, SET_ICON, 16, bg);
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextDatum(middle_center);
-        c.setTextColor(accent && !busy ? th->bg : th->btnText);
+        c.setTextColor(accent && !disabled ? th->bg : th->btnText);
         c.drawString(label, bx + 110, ry + SET_ROW_H / 2);
-        if (!busy) press::outline(c, bx, ry + (SET_ROW_H - SET_ICON) / 2, 220, SET_ICON, 16);
+        if (!disabled) press::outline(c, bx, ry + (SET_ROW_H - SET_ICON) / 2, 220, SET_ICON, 16);
     };
 
     char url[96];
@@ -1916,12 +2062,22 @@ void drawAccount() {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        c.drawString("WELCOME NAME ON THIS TAB5", 24, y + 26);
+        c.drawString("OpenRowCoach welcome name", 24, y + 26);
         c.setFont(&fonts::FreeSansBold18pt7b);
         if (c.textWidth(owner) > bx - 48) c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextColor(th->fg);
         c.drawString(owner[0] ? owner : "Tap to add your name", 24, y + 60);
         drawBtn(y, "EDIT NAME", false);
+        y += SET_ROW_H;
+
+        c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
+        c.setTextDatum(middle_left);
+        c.setTextColor(th->fg);
+        c.drawString("Strava", 24, y + 28);
+        c.setFont(&fonts::FreeSansBold12pt7b);
+        c.setTextColor(th->label);
+        c.drawString(i18n::tr(i18n::StravaNewSessions), 24, y + 64);
+        drawBtn(y, i18n::tr(i18n::StravaOpen), false, true);
         y += SET_ROW_H;
     } else {
         // Row 0: Email + Send code
@@ -1995,8 +2151,16 @@ void onAccountTap(int x, int y) {
         return;
     }
 
-    if (cy < SET_TAB_H || cloud::busy()) return;
+    if (cy < SET_TAB_H) return;
+    if (stravaPage != StravaPage::Closed) return onStravaTap(x, cy);
     int row = (cy - SET_TAB_H) / SET_ROW_H;
+    if (row == 3 && cloud::isSignedIn()) {
+        stravaPage = StravaPage::Details;
+        stravaNeedsStatus = true;
+        forceRedraw = true;
+        return;
+    }
+    if (cloud::busy()) return;
     int bx = W - 20 - 220;
     bool onBtn = x >= bx;
 
@@ -2206,6 +2370,7 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
     }
     if (y >= BAR_H && y < BAR_H + SET_TAB_H) {
         int tab = min(SET_TAB_COUNT - 1, x / (W / SET_TAB_COUNT));
+        stravaPage = StravaPage::Closed;
         if (tab != settingsTab) {
             if (settingsTab == TAB_WIFI) leaveWifiTab();
             settingsTab = tab;
@@ -2417,7 +2582,7 @@ int* segMade = nullptr;  // targets created for this draft, dropped if it is dis
 int segMadeN = 0;
 int segMadeCap = 0;
 int wpDrag = -1;
-// The Tab5 panel is 5 inches at 1280x720, about 116 px per centimetre. A dragged
+// OpenRowCoach panel is 5 inches at 1280x720, about 116 px per centimetre. A dragged
 // waypoint is placed this far above the finger so the point stays visible.
 constexpr int WP_LIFT_PX = 116;
 // One map frame, with the moving sight and its course left out. Further finger
@@ -3115,6 +3280,7 @@ void setScreen(Screen next) {
     }
     if (screen == Screen::Sessions) sessionsui::leave();
     if (screen == Screen::Settings) {
+        stravaPage = StravaPage::Closed;
         leaveWifiTab();
         if (next != Screen::Maps && !mapjob::busy() && !cloud::busy() && !net::setupActive()) net::disconnect();
     }
@@ -4936,7 +5102,7 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
         c.setTextColor(wait ? th->accent : oarStatusColor(s));
         c.drawString(wait ? "Waiting for button..." : info, 220, s.online ? mid - 17 : mid);
         if (s.online) {
-            snprintf(info, sizeof(info), "Stick: %s   Tab5: %s",
+            snprintf(info, sizeof(info), "Stick: %s   OpenRowCoach: %s",
                      s.autoZero ? "auto" : s.zeroed ? "manual" : "not zeroed",
                      !v.lineUp ? "raw" : s.localZero ? "manual" : s.aligned ? "aligned" : "learning");
             c.setFont(&fonts::FreeSans9pt7b);
@@ -5106,6 +5272,11 @@ bool backFromOverlay() {
         return true;
     }
     if (screen == Screen::Settings) {
+        if (stravaPage != StravaPage::Closed) {
+            stravaPage = stravaPage == StravaPage::Confirm ? StravaPage::Details : StravaPage::Closed;
+            forceRedraw = true;
+            return true;
+        }
         setScreen(screens().inCycle(settingsBack) ? settingsBack : Screen::Home);
         return true;
     }
@@ -5968,7 +6139,7 @@ void loop() {
             M5.Display.drawString("Writing firmware", W / 2, H / 2 - 28);
             M5.Display.setFont(&fonts::FreeSansBold18pt7b);
             M5.Display.setTextColor(th->label, th->bg);
-            M5.Display.drawString("Do not power off. The Tab5 will restart shortly.", W / 2, H / 2 + 34);
+            M5.Display.drawString("Do not power off. OpenRowCoach will restart shortly.", W / 2, H / 2 + 34);
         }
         return;
     }
@@ -6066,7 +6237,7 @@ void loop() {
 
     if (millis() - lastBattery > 5000 || lastBattery == 0) {
         lastBattery = millis();
-        // Tab5 is a 2S pack, so this is the pack voltage in millivolts. With no
+        // OpenRowCoach uses a 2S pack, so this is the pack voltage in millivolts. With no
         // pack on USB the node collapses near 0 V and also sits on the charger
         // rail, and the percentage clamps to 0 and 100 in turn.
         int packMv;

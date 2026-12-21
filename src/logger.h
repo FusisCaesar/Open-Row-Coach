@@ -4,6 +4,8 @@
 #include <Stream.h>
 #include <stdint.h>
 
+#include "session_sync.h"
+
 namespace logger {
 
 // Oars, OarLive and Raw are opened lazily, on their first line: a session without oar sensors or raw
@@ -20,8 +22,9 @@ void setSessionLabel(const char* name);
 
 // Returns the session number, or -1 when no SD card is available.
 int startSession();
-void endSession();
+void endSession(const session_sync::Intent& intent = {});
 bool sessionOpen();
+bool closing();
 int sessionNumber();
 
 void setRawEnabled(bool on);

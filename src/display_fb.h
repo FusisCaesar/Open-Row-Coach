@@ -3,7 +3,7 @@
 #include <M5Unified.h>
 #include <driver/ppa.h>
 
-// Direct access to the Tab5's DSI framebuffer. The panel is portrait natively, so
+// Direct access to OpenRowCoach's DSI framebuffer. The panel is portrait natively, so
 // drawing in landscape makes M5GFX copy pixel by pixel across cache lines; the
 // PPA rotates in hardware instead. Use only from the task that draws the UI.
 namespace fb {

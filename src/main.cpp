@@ -9,6 +9,7 @@
 #include "imu_stroke.h"
 #include "logger.h"
 #include "map_data.h"
+#include "map_job.h"
 #include "metrics.h"
 #include "net.h"
 #include "nvs_backup.h"
@@ -18,6 +19,7 @@
 #include "rtclock.h"
 #include "segments.h"
 #include "settings.h"
+#include "startup_ui.h"
 #include "sysinfo.h"
 #include "targets.h"
 #include "track.h"
@@ -39,7 +41,7 @@ void setup() {
 #ifndef FW_BUILD
 #define FW_BUILD "unknown"
 #endif
-    Serial.printf("\n[boot] Tab5 rowing monitor, build %s\n", FW_BUILD);
+    Serial.printf("\n[boot] OpenRowCoach, build %s\n", FW_BUILD);
     Serial.printf("[boot] reset reason %s (%d)\n", sysinfo::resetReason(), (int)esp_reset_reason());
 #if SIM_MODE
     Serial.println("[boot] SIMULATION build: synthetic strokes and GPS");
@@ -99,7 +101,7 @@ static void printStatus() {
     }
 }
 
-// Power button diagnostic ('K'). The Tab5 has no software view of its Power button: M5Unified reads none. This
+// Power button diagnostic ('K'). OpenRowCoach has no software view of its Power button: M5Unified reads none. This
 // watches the input state of both PI4IOE5V6408 expanders (0x43 and 0x44, register 0x0F) for PROBE_MS and prints
 // every change, so a press that reaches one of their pins shows up as a flipped bit. A press that only reaches
 // the power controller or the reset line prints nothing; the reset reason of the next boot says which of those.
@@ -271,6 +273,10 @@ void loop() {
     serialCommands();
     powerProbe();
     net::loop(Serial);
+    cloud::pollStrava(!startup::active() && metrics::view().state != metrics::State::Running &&
+                      !logger::sessionOpen() && !logger::closing() && !mapjob::busy() && !ota::busy() &&
+                      !net::setupActive() && !net::transferring() && !hr::pairing() && !remote::pairing() &&
+                      oars::pairingSeat() < 0);
     nvs_backup::poll();
     vTaskDelay(pdMS_TO_TICKS(10));
 }

@@ -420,7 +420,7 @@ void task(void*) {
         if (pairRemote) bleFailed = false;
 
         if (!bleUp && !bleFailed && (c == Cmd::Pair || pairRemote || saved || wantBackgroundScan())) {
-            bleUp = BLEDevice::init("TabRowing");
+            bleUp = BLEDevice::init("OpenRowCoach");
             bleFailed = !bleUp;
             if (bleFailed) {
                 Serial.println("[hr] ERR Bluetooth did not start");

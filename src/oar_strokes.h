@@ -9,7 +9,7 @@ constexpr int64_t MATCH_US = 600000;
 constexpr uint32_t PARTNER_WAIT_MS = 900;  // allow a delayed blade page on the other stick
 constexpr uint32_t REF_ACTIVE_MS = 6000;
 
-// Times here are already on the Tab5 clock. Stick stroke counters are unrelated.
+// Times here are already on the OpenRowCoach clock. Stick stroke counters are unrelated.
 struct SeatStroke {
     int64_t catchUs = 0, finishUs = 0;
     float catchDeg = 0, finishDeg = 0, recoveryS = 0;

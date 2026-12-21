@@ -1,4 +1,4 @@
-"""Download session recordings from the Tab5's SD card over USB serial.
+"""Download session recordings from OpenRowCoach's SD card over USB serial.
 
 Usage:
   python tools/fetch.py COM10                  # list the sessions on the card
@@ -8,7 +8,7 @@ Usage:
 
 Files land in recordings/ by default (S0007_imu.csv, S0007_strokes.csv, ...). Files that
 are already there with the same size are skipped, so re-running only fetches what's new.
-Stop the session on the Tab5 first: downloads are refused while it is recording.
+Stop the session on OpenRowCoach first: downloads are refused while it is recording.
 
 Each 4 KB chunk carries a CRC32 and is re-requested if bytes went missing on the way.
 """
@@ -22,7 +22,7 @@ import zlib
 from tab5serial import open_port
 
 CHUNK = 4096
-# S0007_imu.csv, or S0007_Bosbaan_intervals_imu.csv once the session was renamed on the Tab5.
+# S0007_imu.csv, or S0007_Bosbaan_intervals_imu.csv once the session was renamed on OpenRowCoach.
 FILE_RE = re.compile(r"\[files\]\s+(?:.*/)?(S(\d{4})_[\w-]+\.csv)\s+(\d+) bytes")
 
 
@@ -38,7 +38,7 @@ def list_files(ser):
             if not line:
                 continue
             if line.startswith("[files] no SD"):
-                sys.exit("[fetch] the Tab5 reports no SD card")
+                sys.exit("[fetch] OpenRowCoach reports no SD card")
             m = FILE_RE.search(line)
             if m:
                 sessions.setdefault(int(m.group(2)), []).append((m.group(1), int(m.group(3))))

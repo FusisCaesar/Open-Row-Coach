@@ -4,6 +4,7 @@
 #include <esp_heap_caps.h>
 
 #include "board.h"
+#include "cloud.h"
 #include "config.h"
 #include "efficiency.h"
 #include "stroke_anatomy.h"
@@ -26,6 +27,7 @@ struct SpeedSample {
 };
 
 View v;
+session_sync::Intent recordingIntent;
 SpeedSample speeds[cfg::SPEED_HISTORY];
 int speedHead = 0;
 int speedCount = 0;
@@ -308,6 +310,7 @@ void logSessionInfo(int session) {
     logInfo("build", "simulation");
 #else
     logInfo("build", "hardware");
+    if (recordingIntent.recording[0]) logInfo("strava_recording", "%s", recordingIntent.recording);
 #endif
     logInfo("compiled", "%s %s", __DATE__, __TIME__);
     logInfo("session", "%d", session);
@@ -419,6 +422,7 @@ void start() {
     lapHrSum = 0;
     lapHrCount = 0;
     lapMaxHr = 0;
+    recordingIntent = cloud::recordingStarted();
     int s = logger::startSession();
     if (s >= 0) logSessionInfo(s);
     v.state = State::Running;
@@ -432,7 +436,7 @@ void stop() {
     updateAvgSplit(now, false);
     if (v.lapNumber > 1 || v.elapsed > 1) closeLap(now);
     v.state = State::Stopped;
-    logger::endSession();
+    logger::endSession(recordingIntent);
     Serial.printf("[session] stop, %.1f s, %.1f m, %d strokes\n", v.elapsed, v.distance, v.strokes);
 }
 

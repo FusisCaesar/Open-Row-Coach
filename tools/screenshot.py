@@ -1,4 +1,4 @@
-"""Grab the Tab5 screen over USB serial and save it as a PNG.
+"""Grab the OpenRowCoach screen over USB serial and save it as a PNG.
 
 Usage: python tools/screenshot.py COM10 screen.png
 """

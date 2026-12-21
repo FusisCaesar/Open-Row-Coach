@@ -60,7 +60,7 @@ String pendingSsid, pendingPass, currentSsid;
 
 WebServer* server = nullptr;
 DNSServer* dns = nullptr;
-char apName[24] = "";
+constexpr char apName[] = "OpenRowCoach";
 uint32_t lastScanMs = 0;
 uint32_t connectedInSetupMs = 0;
 bool connectFromPage = false;  // only a network chosen on the setup page closes the setup network
@@ -127,13 +127,13 @@ String htmlEscape(const String& s) {
 
 const char* PAGE_HEAD =
     "<!DOCTYPE html><html><head><meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>Tab5 rowing Wi-Fi</title><style>body{font-family:sans-serif;margin:24px;max-width:420px}"
+    "<title>OpenRowCoach Wi-Fi</title><style>body{font-family:sans-serif;margin:24px;max-width:420px}"
     "input,button{font-size:18px;width:100%;padding:10px;margin:6px 0 14px;box-sizing:border-box}"
     "button{background:#1565c0;color:#fff;border:0;border-radius:6px}</style></head><body>";
 
 void handleRoot() {
     String page = PAGE_HEAD;
-    page += "<h2>Tab5 rowing monitor</h2><p>Choose the Wi-Fi network the Tab5 should use to download maps "
+    page += "<h2>OpenRowCoach</h2><p>Choose the Wi-Fi network OpenRowCoach should use to download maps "
             "(2.4 GHz only).</p><form method=post action=/save><label>Network</label>"
             "<input name=s list=nets autocomplete=off required><datalist id=nets>";
     int n = WiFi.scanComplete();
@@ -161,7 +161,7 @@ void handleSave() {
         return;
     }
     String page = PAGE_HEAD;
-    page += "<h2>Connecting...</h2><p>The Tab5 is joining <b>" + htmlEscape(s) +
+    page += "<h2>Connecting...</h2><p>OpenRowCoach is joining <b>" + htmlEscape(s) +
             "</b>. Watch its screen: the top bar shows WIFI when it worked. This setup network then "
             "closes; if the password was wrong, it stays open so you can try again.</p></body></html>";
     server->send(200, "text/html", page);
@@ -336,6 +336,7 @@ bool startConnection(const char* ssid, const char* pass, Print& out) {
 void begin() {
     // Process-wide hook: install once before starting any network workers.
     if (ESP.getPsramSize()) mbedtls_platform_set_calloc_free(tlsCalloc, heap_caps_free);
+    WiFi.setHostname(apName);
     radio = xSemaphoreCreateMutex();
     loadSaved();
 }
@@ -552,7 +553,6 @@ void startSetup(Print& out) {
     Control control;
     if (!control.locked || server) return;
     disconnectPending = false;
-    snprintf(apName, sizeof(apName), "TabRowing-%04X", (unsigned)(ESP.getEfuseMac() & 0xFFFF));
     WiFi.mode(WIFI_AP_STA);
     if (!WiFi.softAP(apName)) {
         out.println("[wifi] ERR could not start the setup network");

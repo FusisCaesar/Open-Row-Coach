@@ -191,7 +191,7 @@ void drawEditor() {
         press::outline(*cv, 1010, 0, 230, 64, 16);
     }
     char help[140];
-    if (name) strcpy(help, "This name is just for this Tab5. Tap Back to skip.");
+    if (name) strcpy(help, "OpenRowCoach greeting only. Tap Back to skip.");
     else if (code) snprintf(help, sizeof(help), "Enter the 6-digit code sent to %s", email);
     else strcpy(help, "Enter your email. We'll send a 6-digit code. No password needed.");
     label(notice[0] ? notice : help, MID, 73, notice[0] ? pal.warn : pal.label, 1180, 26);
@@ -257,7 +257,7 @@ void drawWelcome() {
     const char* action = nullptr;
     if (hr::pairing()) {
         strcpy(status, "Looking for a heart rate sensor...");
-        hint = "Keep your strap or watch close to the Tab5.";
+        hint = "Keep your strap or watch close to OpenRowCoach.";
     } else if (online) {
         if (sensor.bpm) snprintf(status, sizeof(status), "%s   /   %d bpm", name, sensor.bpm);
         else snprintf(status, sizeof(status), "%s connected", name);
@@ -357,7 +357,7 @@ void drawSessions() {
         label("Installing firmware update", MID, 114, pal.fg, 1170, 49);
         snprintf(text, sizeof(text), "%d%%", ota::progressPct());
         label(text, MID, 230, pal.accent, 1100, 52);
-        label(st[0] ? st : "Keep the Tab5 on. It will restart when done.", MID, 328, err ? pal.warn : pal.label, 1160,
+        label(st[0] ? st : "Keep OpenRowCoach on. It will restart when done.", MID, 328, err ? pal.warn : pal.label, 1160,
               28);
         return;
     }
@@ -392,7 +392,7 @@ void drawSessions() {
             else snprintf(text, sizeof(text), "S%04d   /   %d%%", number, cloud::progressPct());
         } else snprintf(text, sizeof(text), "%d of %d", cleaned + failed, shortCount);
         label(text, MID, 230, pal.accent, 1100, 43);
-        label("Keep the Tab5 on and leave the SD card in place.", MID, 323, pal.label, 1160, 28);
+        label("Keep OpenRowCoach on and leave the SD card in place.", MID, 323, pal.label, 1160, 28);
         if (upload) button(center, stopping ? "Stopping..." : "Stop after this session", false);
         return;
     }
@@ -404,9 +404,7 @@ void drawSessions() {
         label(text, MID, 72, pal.ok, 1160, 26);
 
         cloud::UploadMeta meta = cloud::uploadMeta();
-        int tc = cloud::teamCount();
-        cloud::TeamContext activeTeam{};
-        bool haveTeam = false;
+        const auto* picker = cloud::teamPicker(meta);
 
         constexpr int PICK_BOTTOM = 434;
         auto drawChip = [&](int& cx, int& cy, int maxY, const char* txt, bool selected, int kind, int id, int clubId) {
@@ -439,19 +437,15 @@ void drawSessions() {
         py += 20;
         int cx = 24;
         drawChip(cx, py, PICK_BOTTOM - 120, "Personal", meta.teamId == 0, 0, 0, 0);
-        for (int i = 0; i < tc; ++i) {
-            cloud::TeamContext t;
-            if (!cloud::getTeam(i, t)) continue;
+        for (int i = 0; picker && i < picker->count; ++i) {
+            const auto& t = picker->options[i];
             bool sel = (meta.teamId == t.id && meta.clubId == t.clubId);
-            if (sel) {
-                activeTeam = t;
-                haveTeam = true;
-            }
             drawChip(cx, py, PICK_BOTTOM - 120, t.name, sel, 0, t.id, t.clubId);
         }
         py += 50;
 
-        if (haveTeam) {
+        if (picker && picker->hasSelection) {
+            const auto& activeTeam = picker->selected;
             cv->setFont(&fonts::FreeSansBold9pt7b);
             cv->setTextDatum(top_left);
             cv->setTextColor(pal.label);
@@ -730,6 +724,13 @@ void draw(bool feedbackChanged) {
     else if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) drawSessions();
     else drawEditor();
     fb::push(*cv, 0, Y);
+    static bool loggedSessions = false;
+    if (!loggedSessions && flow.page == Page::Sessions) {
+        loggedSessions = true;
+        Serial.printf("[startup] %s: sessions drawn, stackMin=%u\n",
+                      settings::get().advanced ? "Advanced" : "Standard",
+                      (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+    }
 }
 
 void tap(int x, int y) {

@@ -19,7 +19,7 @@ constexpr int QUEUE = 32;
 constexpr int FAILS = 16;
 constexpr uint32_t RETRY_MS = 15000;
 constexpr size_t TILE_BYTES = SIZE * SIZE * 2;
-constexpr const char* USER_AGENT = "M5TabRowing/1.0 (rowing monitor; area picker)";
+constexpr const char* USER_AGENT = "OpenRowCoach/1.0 (rowing monitor; area picker)";
 
 struct Key {
     int z = -1, x = 0, y = 0;

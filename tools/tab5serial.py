@@ -1,4 +1,4 @@
-"""Open the Tab5's USB serial port without resetting it.
+"""Open OpenRowCoach's USB serial port without resetting it.
 
 The ESP32-P4's built-in USB serial resets the chip on DTR/RTS transitions,
 which pyserial's defaults trigger on open and close.
