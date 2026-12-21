@@ -17,7 +17,7 @@ namespace {
 
 // overpass-api.de only offers TLS 1.3, which the prebuilt Arduino libraries lack; the data is public.
 constexpr const char* OVERPASS_URL = "http://overpass-api.de/api/interpreter";
-constexpr const char* USER_AGENT = "M5TabRowing/1.0 (on-device rowing map)";
+constexpr const char* USER_AGENT = "OpenRowCoach/1.0 (on-device rowing map)";
 constexpr size_t MAX_DOWNLOAD = 10u << 20;
 
 // Collects the HTTP response body in PSRAM.

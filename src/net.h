@@ -3,7 +3,7 @@
 #include <Print.h>
 #include <atomic>
 
-// Wi-Fi through the Tab5's ESP32-C6 co-processor (ESP-Hosted over SDIO), used to
+// Wi-Fi through OpenRowCoach's ESP32-C6 co-processor (ESP-Hosted over SDIO), used to
 // download maps. Credentials are kept in NVS. The radio stays off until asked.
 namespace net {
 
@@ -62,9 +62,9 @@ State state();
 bool connected();
 const char* ssid();  // network being used or last used
 
-// Setup page: the Tab5 opens its own open network (setupName()) and serves a page
+// Setup page: OpenRowCoach opens its own open network (setupName()) and serves a page
 // at http://192.168.4.1 where a phone picks the home network and enters the
-// password. Stops by itself once the Tab5 is connected.
+// password. Stops by itself once OpenRowCoach is connected.
 void startSetup(Print& out);
 void stopSetup();
 bool setupActive();

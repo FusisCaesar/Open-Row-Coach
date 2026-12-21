@@ -1,10 +1,10 @@
-"""Upload a file to the Tab5's SD card over USB serial.
+"""Upload a file to OpenRowCoach's SD card over USB serial.
 
 Usage: python tools/send_file.py COM10 maps/utrecht.rmap /map/utrecht.rmap
 
 Sends a header line "U <dest> <size> <crc32hex>", waits for READY, then sends the
 file in small chunks, waiting for an ACK byte after each so the device's USB
-buffer never overflows. The Tab5 writes the bytes to the SD card and verifies the
+buffer never overflows. OpenRowCoach writes the bytes to the SD card and verifies the
 CRC. Refuses while a session is recording.
 """
 import sys

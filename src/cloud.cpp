@@ -10,6 +10,7 @@
 #include <cJSON.h>
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -18,8 +19,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <new>
 
 #include "logger.h"
+#include "metrics.h"
 #include "net.h"
 #include "nvs_backup.h"
 #include "ota.h"
@@ -57,7 +60,7 @@ mz_bool deflatePut(const void* buf, int len, void* user) {
     return MZ_TRUE;
 }
 
-enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload, Check, Batch };
+enum class JobKind : uint8_t { None, RequestCode, VerifyCode, Logout, Upload, Check, Batch, Strava, Auto, History, Manual };
 
 // A radio driver restart can bypass normal error handling. In that case
 // don't start the same operation unattended again on the following boot.
@@ -81,7 +84,11 @@ int checkCount = 0;
 bool verified = false;
 std::atomic<bool> stopping{false};
 
-TeamContext* teams = nullptr;
+struct TeamCache {
+    TeamContext teams[MAX_TEAMS];
+    TeamPicker picker;
+};
+TeamCache* teamCache = nullptr;
 int cachedTeamCount = 0;
 bool contextLoaded = false;
 UploadMeta savedMeta{};
@@ -91,6 +98,41 @@ char jobEmail[96] = "";
 char jobCode[16] = "";
 int jobNumber = -1;
 
+// The "cloud" namespace is backed up to SD; the installation ID, consent
+// and pending IDs must never be copied by that backup.
+char deviceId[33]{};
+session_sync::StravaQueue queue;
+uint32_t consentGeneration = 1;
+StravaInfo strava;
+char currentLink[33]{};
+uint32_t qrStarted = 0;
+bool processing = false;
+unsigned nextItem = 0;
+uint32_t nextAttempt = 0, backoff = 0;
+std::atomic<bool> stravaCancelled{false};
+char jobAction[12]{};
+char jobLink[33]{};
+session_sync::Pending jobPending;
+
+using session_sync::StravaState;
+using session_sync::StravaSession;
+struct History {
+    int count = 0;
+    StravaSession rows[MAX_UPLOADED];
+
+    StravaSession* find(int number, uint32_t started) {
+        for (int i = 0; i < count; ++i)
+            if (rows[i].number == number && rows[i].started == started) return &rows[i];
+        return nullptr;
+    }
+};
+// Immutable to readers until the complete replacement is ready. Only the UI
+// snapshots the scanned card; the worker never walks the live recordings list.
+History* history = nullptr;
+History* jobHistory = nullptr;
+StravaSession jobSession{};
+bool historyChanged = false;
+
 int curUpload = -1;
 int curPct = 0;
 char statusMsg[96] = "";
@@ -99,13 +141,80 @@ std::atomic<uint32_t> gen{1};
 
 void bump() { gen++; }
 
-void setStatus(const char* msg, bool err = false) {
-    Serial.printf("[cloud] %s%s\n", err ? "ERROR: " : "", msg);
-    xSemaphoreTake(mtx, portMAX_DELAY);
+void statusLocked(const char* msg, bool err = false) {
     strlcpy(statusMsg, msg, sizeof(statusMsg));
     statusErr = err;
     bump();
+}
+
+void setStatus(const char* msg, bool err = false) {
+    Serial.printf("[cloud] %s%s\n", err ? "ERROR: " : "", msg);
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    statusLocked(msg, err);
     xSemaphoreGive(mtx);
+}
+
+// Caller holds mtx. One NVS blob keeps the owner, consent and IDs atomic.
+bool saveQueue() {
+    Preferences p;
+    bool ok = p.begin("strava", false);
+    if (ok) {
+        ok = queue.link[0] ? p.putBytes("queue", &queue, sizeof(queue)) == sizeof(queue)
+                           : !p.getBytesLength("queue") || p.remove("queue");
+        p.end();
+    }
+    if (!ok) statusLocked("Could not save Strava settings or pending sessions", true);
+    return ok;
+}
+
+bool clearStrava() {
+    ++consentGeneration;
+    free(history);
+    history = nullptr;
+    historyChanged = false;
+    strava = {};
+    currentLink[0] = '\0';
+    processing = false;
+    nextItem = backoff = 0;
+    if (queue.link[0]) {
+        queue = {};
+        return saveQueue();
+    }
+    return true;
+}
+
+void randomId(char (&id)[33]) {
+    uint8_t bytes[16];
+    esp_fill_random(bytes, sizeof(bytes));
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(bytes); ++i) {
+        id[2 * i] = hex[bytes[i] >> 4];
+        id[2 * i + 1] = hex[bytes[i] & 15];
+    }
+    id[32] = '\0';
+}
+
+void loadQueue() {
+    Preferences p;
+    if (!p.begin("strava", false)) return;
+    String id = p.getString("device", "");
+    if (session_sync::validId(id.c_str())) strlcpy(deviceId, id.c_str(), sizeof(deviceId));
+    else {
+        randomId(deviceId);
+        // Never silently fall back to account-wide legacy settings.
+        if (p.putString("device", deviceId) != 32) deviceId[0] = '\0';
+    }
+    size_t size = p.getBytesLength("queue");
+    bool loaded = size == sizeof(queue) && p.getBytes("queue", &queue, size) == size;
+    p.end();
+    if (loaded && savedToken[0] && queue.validFor(savedEmail, savedUrl)) {
+        strlcpy(currentLink, queue.link, sizeof(currentLink));
+        strava.linked = true;
+        if (queue.count) strlcpy(strava.message, "Waiting for Wi-Fi", sizeof(strava.message));
+    } else if (size) {
+        queue = {};
+        saveQueue();
+    }
 }
 
 void saveCreds() {
@@ -137,6 +246,7 @@ void saveMeta() {
 }
 
 void clearUploads() {
+    clearStrava();
     verified = false;
     if (!uploadedCount) return;
     uploadedCount = 0;
@@ -179,23 +289,29 @@ bool jsonGetString(const String& body, const char* key, char* out, size_t outLen
     return out[0] != '\0';
 }
 
-// FreeSans on the tablet is ASCII only. Fold Latin-1 accents, and ask for
-// a local greeting rather than displaying an incomplete or garbled name.
-void profileName(const char* utf8) {
+// FreeSans is ASCII only. Fold Latin-1 accents, and ask for a local
+// greeting rather than displaying an incomplete or garbled name.
+void displayName(const char* utf8, char* out, size_t limit, bool keepAthleteId = false) {
     constexpr char latin[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTs"
                              "aaaaaaaceeeeiiiidnooooo/ouuuuyty";
     size_t n = 0;
     const auto* p = (const unsigned char*)utf8;
-    while (*p && n < OWNER_MAX) {
+    while (*p && n < limit) {
         unsigned char ch = *p++;
         if (ch == 0xc3 && *p >= 0x80 && *p <= 0xbf) ch = latin[*p++ - 0x80];
         if (ch < 32 || ch > 126) {
+            // Keep the identifying "(#123)" suffix even for names that the
+            // display font cannot render, without splitting a UTF-8 sequence.
+            if (keepAthleteId) {
+                if ((ch & 0xc0) != 0x80) out[n++] = '?';
+                continue;
+            }
             n = 0;
             break;
         }
-        savedOwner[n++] = ch;
+        out[n++] = ch;
     }
-    savedOwner[n] = '\0';
+    out[n] = '\0';
 }
 
 void jsonEscape(const char* in, char* out, size_t outLen) {
@@ -260,7 +376,7 @@ int requestJson(const char* path, const char* jsonBody, const char* bearer, Stri
     http.setTimeout(15000);
     bool ok = false;
     if (https) {
-        secClient.setInsecure();
+        secClient.useBuiltinCACertBundle();
         ok = http.begin(secClient, url);
     } else {
         ok = http.begin(plainClient, url);
@@ -313,10 +429,10 @@ void doVerifyCode(const char* em, const char* cd) {
         const char* tok = jsonString(obj, "token");
         if (tok[0] && strlen(tok) < sizeof(savedToken)) {
             xSemaphoreTake(mtx, portMAX_DELAY);
-            if (strcasecmp(savedEmail, em)) clearUploads();
+            if (strcmp(savedEmail, em)) clearUploads();
             strlcpy(savedEmail, em, sizeof(savedEmail));
             strlcpy(savedToken, tok, sizeof(savedToken));
-            profileName(jsonString(cJSON_GetObjectItemCaseSensitive(obj, "user"), "name"));
+            displayName(jsonString(cJSON_GetObjectItemCaseSensitive(obj, "user"), "name"), savedOwner, OWNER_MAX);
             saveCreds();
             bump();
             xSemaphoreGive(mtx);
@@ -355,34 +471,39 @@ void doLogout(bool radioReady) {
 
 // Parse one object at a time: a large club's list can exceed the space
 // available for a full cJSON tree. Never publish a partial list.
-bool compareSessions(const char* p) {
+bool readRows(const char*& p, bool (*visit)(const cJSON*)) {
     auto space = [&]() { p += strspn(p, " \t\r\n"); };
     space();
     if (*p++ != '[') return false;
     space();
     if (*p != ']') for (;;) {
         cJSON* row = cJSON_ParseWithOpts(p, &p, false);
-        auto mine = cJSON_GetObjectItemCaseSensitive(row, "mine");
-        auto stored = cJSON_GetObjectItemCaseSensitive(row, "stored");
-        auto demo = cJSON_GetObjectItemCaseSensitive(row, "demo");
-        const char* id = jsonString(row, "id");
-        if (!*id || !cJSON_IsBool(mine) || !cJSON_IsBool(stored) || !cJSON_IsBool(demo)) {
-            cJSON_Delete(row);
-            return false;
-        }
-        if (cJSON_IsTrue(mine) && cJSON_IsTrue(stored) && !cJSON_IsTrue(demo)) {
-            int number = session_sync::sessionNumber(id);
-            uint32_t utc = rtclock::parseIsoUtc(jsonString(row, "started"));
-            for (int i = 0; i < checkCount; ++i) checks[i].compare(number, utc);
-        }
+        bool ok = cJSON_IsObject(row) && visit(row);
         cJSON_Delete(row);
+        if (!ok) return false;
         space();
         if (*p == ']') break;
         if (*p++ != ',') return false;
     }
     ++p;
     space();
-    return !*p;
+    return true;
+}
+
+bool compareSessions(const char* p) {
+    return readRows(p, [](const cJSON* row) {
+        auto mine = cJSON_GetObjectItemCaseSensitive(row, "mine");
+        auto stored = cJSON_GetObjectItemCaseSensitive(row, "stored");
+        auto demo = cJSON_GetObjectItemCaseSensitive(row, "demo");
+        const char* id = jsonString(row, "id");
+        if (!*id || !cJSON_IsBool(mine) || !cJSON_IsBool(stored) || !cJSON_IsBool(demo)) return false;
+        if (cJSON_IsTrue(mine) && cJSON_IsTrue(stored) && !cJSON_IsTrue(demo)) {
+            int number = session_sync::sessionNumber(id);
+            uint32_t utc = rtclock::parseIsoUtc(jsonString(row, "started"));
+            for (int i = 0; i < checkCount; ++i) checks[i].compare(number, utc);
+        }
+        return true;
+    }) && !*p;
 }
 
 void doCheck() {
@@ -426,8 +547,12 @@ void doCheck() {
             cJSON* root = cJSON_ParseWithOpts(body.c_str(), nullptr, true);
             cJSON* arr = cJSON_GetObjectItemCaseSensitive(root, "teams");
             if (cJSON_IsArray(arr)) {
-                if (!teams) teams = (TeamContext*)heap_caps_calloc(MAX_TEAMS, sizeof(TeamContext), MALLOC_CAP_SPIRAM);
-                if (teams) {
+                if (!teamCache) {
+                    void* storage = heap_caps_malloc(sizeof(TeamCache), MALLOC_CAP_SPIRAM);
+                    if (storage) teamCache = new (storage) TeamCache;
+                }
+                if (teamCache) {
+                    auto& teams = teamCache->teams;
                     xSemaphoreTake(mtx, portMAX_DELAY);
                     cachedTeamCount = 0;
                     cJSON* item = nullptr;
@@ -500,10 +625,10 @@ void doCheck() {
     setStatus("Session check complete");
 }
 
-void doUpload(int number, net::Transfer& transfer) {
+bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* staging = nullptr, bool manual = false) {
     if (logger::sessionOpen()) {
         setStatus("Stop recording before uploading", true);
-        return;
+        return false;
     }
     char tok[128], baseUrl[96];
     xSemaphoreTake(mtx, portMAX_DELAY);
@@ -513,7 +638,7 @@ void doUpload(int number, net::Transfer& transfer) {
 
     if (!tok[0]) {
         setStatus("Sign in under Settings -> ACCOUNT", true);
-        return;
+        return false;
     }
     size_t bl = strlen(baseUrl);
     while (bl > 0 && baseUrl[bl - 1] == '/') baseUrl[--bl] = '\0';
@@ -522,32 +647,55 @@ void doUpload(int number, net::Transfer& transfer) {
     int count = recordings::listFiles(number, paths, 8);
     if (count <= 0) {
         setStatus("No files found for session", true);
-        return;
+        return false;
     }
 
     size_t sizes[8];
     const char* bases[8];
     bool hasImu = false;
+    session_sync::RecordingFiles files{};
+    bool matchingInfo = false;
     uint64_t totalFileBytes = 0;
 
     for (int i = 0; i < count; i++) {
+        if (staging && stravaCancelled) return false;
         File f = SD_MMC.open(paths[i], FILE_READ);
         if (!f) {
             setStatus("Could not open session file", true);
-            return;
+            return false;
         }
         sizes[i] = f.size();
-        f.close();
 
         const char* base = strrchr(paths[i], '/');
         bases[i] = base ? base + 1 : paths[i];
+        if (staging) {
+            if (!files.add(bases[i], number) || !sizes[i]) {
+                setStatus("Strava: incomplete or mixed recording on SD", true);
+                return false;
+            }
+            if (!strcmp(strrchr(bases[i], '_'), "_info.csv")) {
+                char header[384];
+                size_t n = f.read((uint8_t*)header, sizeof(header) - 1);
+                header[n] = '\0';
+                if (manual) {
+                    const char* utc = strstr(header, "\nstart_utc,");
+                    matchingInfo = utc && rtclock::parseIsoUtc(utc + 11) == jobSession.started &&
+                                   session_sync::manualRecording({header, n}, staging->recording);
+                } else matchingInfo = session_sync::matchesRecording({header, n}, staging->recording);
+            }
+        }
+        f.close();
         size_t nlen = strlen(bases[i]);
         if (nlen >= 8 && strcasecmp(bases[i] + nlen - 8, "_imu.csv") == 0) hasImu = true;
         totalFileBytes += sizes[i];
     }
+    if (staging && (!matchingInfo || !files.complete())) {
+        setStatus("Strava: recording does not match this SD card", true);
+        return false;
+    }
     if (!hasImu) {
         setStatus("Session has no _imu.csv to upload", true);
-        return;
+        return false;
     }
 
     uint32_t tStart = millis();
@@ -565,12 +713,12 @@ void doUpload(int number, net::Transfer& transfer) {
         free(compBuf);
         free(comp);
         setStatus("Out of memory", true);
-        return;
+        return false;
     }
     bool https = strncasecmp(baseUrl, "https://", 8) == 0;
     NetworkClientSecure secClient;
     NetworkClient plainClient;
-    if (https) secClient.setInsecure();
+    if (https) secClient.useBuiltinCACertBundle();
 
     HTTPClient http;
     http.setReuse(true);
@@ -591,9 +739,11 @@ void doUpload(int number, net::Transfer& transfer) {
     const char* localError = nullptr;
 
     auto sendChunk = [&](const char* fname, size_t off, const uint8_t* data, size_t len, bool deflate) -> bool {
-        char chunkUrl[220];
-        snprintf(chunkUrl, sizeof(chunkUrl), "%s/api/upload/chunk?name=%s&offset=%u", baseUrl, fname, (unsigned)off);
+        char chunkUrl[304];
+        snprintf(chunkUrl, sizeof(chunkUrl), "%s/api/upload/chunk?name=%s&offset=%u%s%s", baseUrl, fname,
+                 (unsigned)off, staging ? "&recording=" : "", staging ? staging->recording : "");
         for (int attempt = 0; attempt < 3; attempt++) {
+            if (staging && stravaCancelled) return false;
             if (attempt > 0) {
                 ++retries;
                 Serial.printf("[cloud] retry %d for %s @ %u\n", attempt, fname, (unsigned)off);
@@ -604,7 +754,7 @@ void doUpload(int number, net::Transfer& transfer) {
                 else plainClient.stop();
                 vTaskDelay(pdMS_TO_TICKS(500 * attempt));
             }
-            if (!transfer.ensureConnected()) {
+            if (!transfer.ensureConnected(staging ? &stravaCancelled : nullptr)) {
                 localError = "Wi-Fi lost; could not reconnect";
                 return false;
             }
@@ -635,6 +785,10 @@ void doUpload(int number, net::Transfer& transfer) {
     auto sleepMode = WiFi.getSleep();
     WiFi.setSleep(false);
     for (int i = 0; i < count && ok; i++) {
+        if (staging && stravaCancelled) {
+            ok = false;
+            break;
+        }
         File f = SD_MMC.open(paths[i], FILE_READ);
         if (!f) {
             localError = "Could not open session file";
@@ -643,6 +797,10 @@ void doUpload(int number, net::Transfer& transfer) {
         }
         size_t offset = 0;
         do {
+            if (staging && stravaCancelled) {
+                ok = false;
+                break;
+            }
             uint32_t start = millis();
             size_t n = sizes[i] > offset ? f.read(rawBuf, std::min(sizes[i] - offset, RAW_CHUNK)) : 0;
             readMs += millis() - start;
@@ -701,7 +859,9 @@ void doUpload(int number, net::Transfer& transfer) {
 
     if (!ok) {
         http.end();
-        if (localError) {
+        if (staging && stravaCancelled) {
+            setStatus("Strava transfer deferred while recording");
+        } else if (localError) {
             setStatus(localError, true);
         } else if (lastCode == 401) {
             setStatus("Session expired - sign in again", true);
@@ -713,13 +873,13 @@ void doUpload(int number, net::Transfer& transfer) {
                 setStatus(err, true);
             }
         }
-        return;
+        return false;
     }
 
     // Only the chunk endpoint is idempotent: finish moves the staged files.
-    if (!transfer.ensureConnected()) {
+    if (!transfer.ensureConnected(staging ? &stravaCancelled : nullptr)) {
         setStatus("Wi-Fi lost before upload finish", true);
-        return;
+        return false;
     }
     http.end();  // clear the last chunk's Content-Encoding and Content-Length
     uint32_t finishStart = millis();
@@ -731,8 +891,20 @@ void doUpload(int number, net::Transfer& transfer) {
         body += "\"";
     }
     body += "]";
-    UploadMeta meta = uploadMeta();
-    if (meta.clubId > 0) {
+    UploadMeta meta = staging ? UploadMeta{} : uploadMeta();
+    if (staging) {
+        body += ",\"strava_link\":\"";
+        body += jobLink;
+        body += "\",\"recording\":\"";
+        body += staging->recording;
+        body += "\"";
+        if (manual) body += ",\"manual\":true";
+        else {
+            body += ",\"device\":\"";
+            body += deviceId;
+            body += "\"";
+        }
+    } else if (meta.clubId > 0) {
         body += ",\"club_id\":";
         body += String(meta.clubId);
         if (meta.teamId > 0) {
@@ -757,7 +929,7 @@ void doUpload(int number, net::Transfer& transfer) {
 
     char finishUrl[160];
     snprintf(finishUrl, sizeof(finishUrl), "%s/api/upload/finish", baseUrl);
-    http.setTimeout(60000);
+    http.setTimeout(staging ? 15000 : 60000);
     bool began = https ? http.begin(secClient, finishUrl) : http.begin(plainClient, finishUrl);
     int httpCode = -1;
     String respBody;
@@ -771,6 +943,16 @@ void doUpload(int number, net::Transfer& transfer) {
     Serial.printf("[cloud] finish -> HTTP %d in %lu ms\n", httpCode, (unsigned long)(millis() - finishStart));
 
     if (httpCode == 200 || httpCode == 202) {
+        if (staging) {
+            cJSON* receipt = cJSON_ParseWithOpts(respBody.c_str(), nullptr, true);
+            bool queued = httpCode == 202 && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(receipt, "queued")) &&
+                          session_sync::sessionNumber(jsonString(receipt, "id")) == number;
+            cJSON_Delete(receipt);
+            if (!queued) {
+                setStatus("Strava finish unconfirmed - check status", true);
+                return false;
+            }
+        }
         markUploaded(number);
         float dt = (millis() - tStart) / 1000.0f;
         Serial.printf("[cloud] S%04d done in %.1f s (%.0f KB/s raw, %llu -> %llu wire bytes)\n", number, dt,
@@ -778,11 +960,13 @@ void doUpload(int number, net::Transfer& transfer) {
                       (unsigned long long)wireBytes);
         snprintf(msg, sizeof(msg), "Uploaded S%04d", number);
         setStatus(msg);
+        return true;
     } else if (httpCode < 0) {
         setStatus("Finish unconfirmed - check dashboard", true);
     } else if (httpCode == 401) {
         setStatus("Session expired - sign in again", true);
     } else {
+        if (staging && httpCode == 409) staging->conflict = 1;
         char err[80];
         if (jsonGetString(respBody, "error", err, sizeof(err))) setStatus(err, true);
         else {
@@ -790,6 +974,7 @@ void doUpload(int number, net::Transfer& transfer) {
             setStatus(err, true);
         }
     }
+    return false;
 }
 
 void doBatch(net::Transfer& transfer) {
@@ -814,17 +999,255 @@ void doBatch(net::Transfer& transfer) {
     setStatus("Upload complete");
 }
 
+// Called under mtx for authenticated status and history responses. Link
+// replacement revokes old consent even when auto-upload is currently paused.
+bool applyLink(const char* link, const char* athlete, bool active) {
+    bool ok = !strcmp(currentLink, link) || clearStrava();
+    if (queue.enabled && !active) {
+        ++consentGeneration;
+        queue.enabled = 0;
+        processing = false;
+        ok = saveQueue();
+    }
+    strlcpy(currentLink, link, sizeof(currentLink));
+    strava.linked = *link;
+    displayName(athlete, strava.athlete, sizeof(strava.athlete) - 1, true);
+    if (strava.linked) strava.url[0] = '\0';
+    return ok;
+}
+
+// Publish a complete, authenticated snapshot. A remote enable alone is never
+// local consent. A remote pause keeps unsent sessions bound to the same link.
+bool applyStrava(const cJSON* root, bool& known, bool& send) {
+    const char* link = jsonString(root, "link");
+    const char* url = jsonString(root, "url");
+    const char* message = jsonString(root, "message");
+    auto enabled = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    auto receipt = cJSON_GetObjectItemCaseSensitive(root, "known");
+    std::string_view state = jsonString(root, "state");
+    std::string_view action = jobAction;
+    if (!cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "link")) ||
+        (*link && !session_sync::validId(link)) || !cJSON_IsBool(enabled) || !cJSON_IsBool(receipt) ||
+        session_sync::stravaState(state) == StravaState::Unknown ||
+        (action == "start" && (strncmp(url, "https://", 8) || strlen(url) >= sizeof(strava.url)))) {
+        setStatus("Invalid Strava response", true);
+        return false;
+    }
+
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool active = cJSON_IsTrue(enabled);
+    bool ok = applyLink(link, jsonString(root, "athlete"), active);
+    if (action == "enable") {
+        if (!active || !*link || strcmp(jobLink, link)) {
+            statusLocked("Check the athlete and enable again", true);
+            ok = false;
+        } else {
+            ++consentGeneration;
+            strlcpy(queue.email, savedEmail, sizeof(queue.email));
+            strlcpy(queue.server, savedUrl, sizeof(queue.server));
+            strlcpy(queue.link, link, sizeof(queue.link));
+            queue.enabled = 1;
+            ok = saveQueue();
+            if (!ok) queue.enabled = 0;
+        }
+    }
+    if (action == "retry" && queue.canSend(link, active, false)) {
+        bool changed = false;
+        for (unsigned i = 0; i < queue.count; ++i) {
+            changed |= queue.items[i].conflict != 0;
+            queue.items[i].conflict = 0;
+        }
+        if (changed) ok = saveQueue();
+    }
+    strlcpy(strava.message, message, sizeof(strava.message));
+    if (!strava.linked && action == "start") {
+        strlcpy(strava.url, url, sizeof(strava.url));
+        qrStarted = millis();
+    }
+    processing = active && queue.enabled && (state == "queued" || state == "processing");
+    known = jobPending.number && cJSON_IsTrue(receipt) && !strcmp(jobLink, link);
+    send = jobPending.number && !strcmp(jobLink, link) && queue.canSend(link, active, known);
+    if (ok) {
+        if (state == "error" || state == "review") statusLocked(message, true);
+        else if (queue.enabled && queue.count && queue.nextReady(0) < 0)
+            statusLocked("Recording conflict. Check OpenRowCoach before retrying.", true);
+        else if (queue.enabled && queue.count && !send && !known) statusLocked("Waiting to send");
+        else statusLocked("");
+    }
+    xSemaphoreGive(mtx);
+    return ok;
+}
+
+bool doStrava(net::Transfer& transfer) {
+    if (stravaCancelled) return false;
+    char path[48], body[128] = "{}";
+    snprintf(path, sizeof(path), "/api/strava/%s", jobAction);
+    std::string_view action = jobAction;
+    if (action == "disconnect") snprintf(body, sizeof(body), "{\"link\":\"%s\"}", jobLink);
+    else if (action != "start") {
+        if (jobPending.number)
+            snprintf(body, sizeof(body), "{\"device\":\"%s\",\"recording\":\"%s\"}", deviceId, jobPending.recording);
+        else if (jobLink[0])
+            snprintf(body, sizeof(body), "{\"device\":\"%s\",\"link\":\"%s\"}", deviceId, jobLink);
+        else snprintf(body, sizeof(body), "{\"device\":\"%s\"}", deviceId);
+    }
+    String response;
+    int code = requestJson(path, body, savedToken, response);
+    if (code != 200) {
+        char error[96];
+        if (!jsonGetString(response, "error", error, sizeof(error)))
+            snprintf(error, sizeof(error), "Strava request failed (HTTP %d)", code);
+        setStatus(error, true);
+        return false;
+    }
+    cJSON* root = cJSON_ParseWithOpts(response.c_str(), nullptr, true);
+    bool known = false, send = false;
+    bool ok = applyStrava(root, known, send);
+    cJSON_Delete(root);
+    if (!ok || (!send && !known)) return ok;
+    // Always check for a durable receipt first, including after an ambiguous
+    // finish. The server owns the rest of the delivery once it has a job.
+    if (send) {
+        if (stravaCancelled || !logger::sdReady()) return false;
+        xSemaphoreTake(mtx, portMAX_DELAY);
+        curUpload = jobPending.number;
+        strlcpy(strava.message, "Sending to OpenRowCoach", sizeof(strava.message));
+        bump();
+        xSemaphoreGive(mtx);
+        ok = doUpload(jobPending.number, transfer, &jobPending);
+        if (!ok && !jobPending.conflict) return false;
+    }
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    for (unsigned i = 0; i < queue.count; ++i) {
+        if (strcmp(queue.items[i].recording, jobPending.recording)) continue;
+        if (jobPending.conflict) {
+            // Do not replay a large rejected upload until the owner taps Retry.
+            queue.items[i].conflict = 1;
+        } else {
+            queue.remove(i);
+            nextItem = i;
+        }
+        if (!saveQueue()) ok = false;
+        break;
+    }
+    if (send && ok) {
+        processing = true;
+        strlcpy(strava.message, "Processing on OpenRowCoach", sizeof(strava.message));
+    }
+    if (ok) historyChanged = true;
+    bump();
+    xSemaphoreGive(mtx);
+    return ok;
+}
+
+bool applyHistory(const String& response, bool manual) {
+    // Parse the potentially large array one recording at a time. Leave an
+    // empty array in the envelope so cJSON can validate the remaining fields.
+    const char* p = strstr(response.c_str(), "\"sessions\"");
+    if (!p) return false;
+    p += strlen("\"sessions\"");
+    p += strspn(p, " \t\r\n");
+    if (*p++ != ':') return false;
+    String envelope = response.substring(0, p - response.c_str());
+    if (!readRows(p, [](const cJSON* row) {
+        const char* sid = jsonString(row, "id");
+        auto started = cJSON_GetObjectItemCaseSensitive(row, "started");
+        auto state = session_sync::stravaState(jsonString(row, "state"));
+        if (!*sid || !cJSON_IsNumber(started) || !(started->valuedouble >= 0 && started->valuedouble <= UINT32_MAX) ||
+            started->valuedouble != (uint32_t)started->valuedouble || state == StravaState::Unknown ||
+            !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(row, "message")) ||
+            !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(row, "activity_id"))) return false;
+        int number = session_sync::sessionNumber(sid);
+        for (int i = 0; i < jobHistory->count; ++i) {
+            auto& local = jobHistory->rows[i];
+            if (number == local.number)
+                local.compare(sid, (uint32_t)started->valuedouble, state, jsonString(row, "message"));
+        }
+        return true;
+    })) return false;
+    envelope += "[]";
+    envelope += p;
+    cJSON* root = cJSON_ParseWithOpts(envelope.c_str(), nullptr, true);
+    const char* link = jsonString(root, "link");
+    auto enabled = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    if (!cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "link")) ||
+        (*link && !session_sync::validId(link)) || !cJSON_IsBool(enabled) ||
+        !cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(root, "sessions")) ||
+        !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "athlete"))) {
+        cJSON_Delete(root);
+        return false;
+    }
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    // /upload returns account-wide enabled, not this installation's consent.
+    bool ok = applyLink(link, jsonString(root, "athlete"), manual || cJSON_IsTrue(enabled));
+    if (manual) {
+        auto* match = jobHistory->find(jobSession.number, jobSession.started);
+        ok = ok && !strcmp(link, jobLink) && match && !strcmp(match->id, jobSession.id) &&
+             match->state != StravaState::Idle && match->state != StravaState::Conflict;
+    }
+    if (ok) {
+        std::swap(jobHistory, history);
+        historyChanged = false;
+        statusLocked("");
+    }
+    xSemaphoreGive(mtx);
+    cJSON_Delete(root);
+    return ok;
+}
+
+bool doHistory(bool manual) {
+    if (stravaCancelled) return false;
+    char body[224];
+    if (manual) snprintf(body, sizeof(body), "{\"link\":\"%s\",\"ids\":[\"%s\"]}", jobLink, jobSession.id);
+    else snprintf(body, sizeof(body), "{\"device\":\"%s\"}", deviceId);
+    String response;
+    int code = requestJson(manual ? "/api/strava/upload" : "/api/strava/history", body, savedToken, response);
+    if (code != 200 && !(manual && code == 202)) {
+        char error[96];
+        if (!jsonGetString(response, "error", error, sizeof(error)))
+            snprintf(error, sizeof(error), "Strava request failed (HTTP %d)", code);
+        setStatus(error, true);
+        return false;
+    }
+    bool ok = applyHistory(response, manual);
+    if (!ok) setStatus("Could not confirm Strava history. Check status again.", true);
+    return ok;
+}
+
+bool doManual(net::Transfer& transfer) {
+    if (jobSession.id[0]) return doHistory(true);
+    if (!doUpload(jobSession.number, transfer, &jobPending, true)) return false;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    // A 202 is a durable queue receipt, not a Strava activity. Keep polling
+    // the same history even when automatic uploads are off.
+    auto* match = history->find(jobSession.number, jobSession.started);
+    match->state = StravaState::Queued;
+    statusLocked("");
+    for (unsigned i = 0; i < queue.count; ++i) {
+        if (strcmp(queue.items[i].recording, jobPending.recording)) continue;
+        queue.remove(i);
+        saveQueue();
+        break;
+    }
+    xSemaphoreGive(mtx);
+    return true;
+}
+
 void workerTask(void*) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     JobKind k = job;
     curUpload = (k == JobKind::Upload) ? jobNumber : -1;
+    if (k == JobKind::Manual && !jobSession.id[0]) curUpload = jobSession.number;
     curPct = 0;
     bump();
     xSemaphoreGive(mtx);
 
     // End the scope explicitly before deleting the task: vTaskDelete does
     // not run C++ destructors and the BLE pause must always be released.
-    if (k == JobKind::Check) checkMarker = CHECK_IN_PROGRESS;
+    bool historyJob = k == JobKind::History || k == JobKind::Manual;
+    bool isStrava = k == JobKind::Strava || k == JobKind::Auto || historyJob;
+    bool success = false;
+    if (k == JobKind::Check || k == JobKind::Auto || historyJob) checkMarker = CHECK_IN_PROGRESS;
     {
         setStatus("Preparing Wi-Fi...");
         net::Transfer transfer("cloud");
@@ -832,8 +1255,10 @@ void workerTask(void*) {
             doLogout((bool)transfer);
         } else if (!transfer) {
             setStatus("Radio busy - try again", true);
-        } else if (!transfer.ensureConnected(k == JobKind::Check ? &checkCancelled : nullptr)) {
+        } else if (!transfer.ensureConnected(isStrava ? &stravaCancelled :
+                                             k == JobKind::Check ? &checkCancelled : nullptr)) {
             if (k == JobKind::Check && checkCancelled) setStatus("Session check skipped");
+            else if (isStrava && stravaCancelled) setStatus("Strava deferred while recording");
             else setStatus("Wi-Fi connection failed - check Settings", true);
         } else {
             switch (k) {
@@ -842,12 +1267,33 @@ void workerTask(void*) {
                 case JobKind::Upload: doUpload(jobNumber, transfer); break;
                 case JobKind::Check: doCheck(); break;
                 case JobKind::Batch: doBatch(transfer); break;
+                case JobKind::History: success = doHistory(false); break;
+                case JobKind::Manual: success = doManual(transfer); break;
+                case JobKind::Strava:
+                case JobKind::Auto: success = doStrava(transfer); break;
                 default: break;
             }
         }
     }
-    if (k == JobKind::Check) checkMarker = 0;
+    if (k == JobKind::Check || k == JobKind::Auto || historyJob) checkMarker = 0;
     xSemaphoreTake(mtx, portMAX_DELAY);
+    if (historyJob) {
+        free(jobHistory);
+        jobHistory = nullptr;
+        if (!success) {
+            // Never offer a send based on a stale or unconfirmed response.
+            free(history);
+            history = nullptr;
+            historyChanged = false;
+        }
+    } else if (isStrava) {
+        if (success) backoff = 0;
+        else backoff = backoff ? std::min<uint32_t>(backoff * 2, 300000) : 15000;
+        nextAttempt = millis() + (backoff ? backoff : queue.count && queue.enabled ? 3000 : 15000);
+        if (!success && queue.count && queue.enabled)
+            strlcpy(strava.message, jobPending.conflict ? "Check OpenRowCoach before retrying" :
+                    "Waiting to retry over Wi-Fi", sizeof(strava.message));
+    }
     job = JobKind::None;
     curUpload = -1;
     bump();
@@ -860,7 +1306,11 @@ void workerTask(void*) {
 bool startWorker(JobKind kind) {
     job = kind;
     bool ok = xTaskCreatePinnedToCore(workerTask, "cloud", 16384, nullptr, 1, nullptr, 1) == pdPASS;
-    if (!ok) job = JobKind::None;
+    if (!ok) {
+        job = JobKind::None;
+        free(jobHistory);
+        jobHistory = nullptr;
+    }
     xSemaphoreGive(mtx);
     if (!ok) setStatus("Not enough RAM for cloud transfer", true);
     return ok;
@@ -890,6 +1340,201 @@ void begin() {
         }
         p.end();
     }
+    loadQueue();
+}
+
+StravaInfo stravaInfo() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    StravaInfo info = strava;
+    info.enabled = queue.enabled;
+    info.pending = queue.count;
+    xSemaphoreGive(mtx);
+    return info;
+}
+
+bool stravaAction(const char* name) {
+    std::string_view action = name ? name : "";
+    bool needsLink = action == "enable" || action == "pause" || action == "disconnect" || action == "retry";
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job != JobKind::None) {
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    const char* error = nullptr;
+    if (!needsLink && action != "start" && action != "status") error = "Unknown Strava action";
+    else if (!savedToken[0] || !savedEmail[0]) error = "Sign in before connecting Strava";
+    else if (!deviceId[0] && action != "disconnect" && action != "pause") error = "Could not save device ID";
+    else if (strncmp(savedUrl, "https://", 8)) error = "Strava requires an HTTPS server";
+    else if (needsLink && !currentLink[0]) error = "Check the linked athlete first";
+    else if (action == "enable" && !strava.athlete[0]) error = "Check the linked athlete first";
+    else if (metrics::view().state == metrics::State::Running || logger::closing())
+        error = "Stop recording before using Strava";
+    if (error) {
+        statusLocked(error, true);
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    // A local pause must take effect even if the network is unavailable.
+    if (action == "pause" || action == "disconnect") {
+        ++consentGeneration;
+        queue.enabled = 0;
+        if (action == "disconnect") queue = {};
+        processing = false;
+        if (!saveQueue()) {
+            xSemaphoreGive(mtx);
+            return false;
+        }
+        if (action == "pause" && !deviceId[0]) {
+            statusLocked("Paused locally. Could not save device ID", true);
+            xSemaphoreGive(mtx);
+            return false;
+        }
+    }
+    stravaCancelled = false;
+    strlcpy(jobAction, name, sizeof(jobAction));
+    strlcpy(jobLink, needsLink ? currentLink : "", sizeof(jobLink));
+    jobPending = {};
+    return startWorker(JobKind::Strava);
+}
+
+static bool startHistory(bool manual, int number, uint32_t started, uint32_t drawnGeneration) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job != JobKind::None || (manual && gen != drawnGeneration)) {
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    const char* error = nullptr;
+    if (!savedToken[0] || !savedEmail[0]) error = "Sign in under Settings -> ACCOUNT first";
+    else if (strncmp(savedUrl, "https://", 8)) error = "Strava requires an HTTPS server";
+    else if (!deviceId[0]) error = "Could not save device ID";
+    else if (metrics::view().state == metrics::State::Running || logger::sessionOpen() || logger::closing())
+        error = "Stop recording before using Strava";
+    auto* selected = manual && history ? history->find(number, started) : nullptr;
+    if (!error && manual && (!selected || !currentLink[0] || !strava.athlete[0]))
+        error = "Check the linked athlete first";
+    if (!error && (!manual || selected->id[0])) {
+        void* memory = heap_caps_malloc(sizeof(History), MALLOC_CAP_SPIRAM);
+        if (memory) jobHistory = new (memory) History;
+        else error = "Not enough memory to check Strava";
+    }
+    bool allowed = !manual;
+    if (!error) {
+        recordings::Info info;
+        for (int i = 0; recordings::get(i, info); ++i) {
+            if (info.ambiguous) continue;
+            if (jobHistory) jobHistory->rows[jobHistory->count++] = {info.number, info.startUtc};
+            if (manual && number == info.number && started == info.startUtc)
+                allowed = selected->canSend(info.uploadable());
+        }
+        if (!allowed) error = "Check the recording and Strava status again";
+    }
+    if (error) {
+        free(jobHistory);
+        jobHistory = nullptr;
+        statusLocked(error, true);
+        xSemaphoreGive(mtx);
+        return false;
+    }
+    stravaCancelled = false;
+    if (manual) {
+        jobSession = *selected;
+        strlcpy(jobLink, currentLink, sizeof(jobLink));
+        jobPending = {};
+        if (!selected->id[0]) {
+            jobPending.number = number;
+            randomId(jobPending.recording);
+        }
+    }
+    return startWorker(manual ? JobKind::Manual : JobKind::History);
+}
+
+bool refreshStravaHistory() { return startHistory(false, 0, 0, 0); }
+
+bool sendToStrava(int number, uint32_t started, uint32_t drawnGeneration) {
+    return startHistory(true, number, started, drawnGeneration);
+}
+
+bool stravaHistoryPending() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    bool pending = historyChanged;
+    if (history) for (int i = 0; i < history->count && !pending; ++i)
+        pending = session_sync::inProgress(history->rows[i].state);
+    xSemaphoreGive(mtx);
+    return pending;
+}
+
+StravaState stravaSession(int number, uint32_t started, char* message, size_t len, bool* stored) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    auto* row = history ? history->find(number, started) : nullptr;
+    StravaState state = row ? row->state : StravaState::Unknown;
+    if (stored) *stored = row && row->id[0] && state != StravaState::Conflict;
+    if (message && len) strlcpy(message, row ? row->message : "", len);
+    xSemaphoreGive(mtx);
+    return state;
+}
+
+session_sync::Intent recordingStarted() {
+    stravaCancelled = true;
+    session_sync::Intent intent{};
+#if !SIM_MODE
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (savedToken[0] && queue.enabled && queue.validFor(savedEmail, savedUrl)) {
+        intent.generation = consentGeneration;
+        randomId(intent.recording);
+    }
+    xSemaphoreGive(mtx);
+#endif
+    return intent;
+}
+
+void recordingClosed(int number, const session_sync::Intent& intent, bool complete) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (intent.generation == consentGeneration && queue.enabled) {
+        if (!complete) statusLocked("Strava needs an SD recording with raw IMU logging", true);
+        else if (!queue.append(number, intent, consentGeneration))
+            statusLocked("Could not queue Strava recording. Check pending sessions.", true);
+        else if (saveQueue()) {
+            strlcpy(strava.message, "Waiting for Wi-Fi", sizeof(strava.message));
+            nextAttempt = millis() + 5000;
+            backoff = 0;
+            statusLocked("");
+        }
+    }
+    xSemaphoreGive(mtx);
+}
+
+void pollStrava(bool idle) {
+    static uint32_t lastPoll = 0;
+    uint32_t now = millis();
+    if (now - lastPoll < 1000) return;
+    lastPoll = now;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (strava.url[0] && now - qrStarted >= 600000) {
+        strava.url[0] = '\0';
+        strlcpy(strava.message, "QR expired. Connect again.", sizeof(strava.message));
+        bump();
+    }
+    int pending = queue.nextReady(nextItem);
+    if (!idle || interruptedCheck || job != JobKind::None || (pending < 0 && !processing) ||
+        !savedToken[0] || !deviceId[0] || strncmp(savedUrl, "https://", 8) || (int32_t)(now - nextAttempt) < 0 ||
+        net::state() == net::State::Connecting || (!net::connected() && !net::hasStoredNetwork()) ||
+        net::scanning()) {
+        xSemaphoreGive(mtx);
+        return;
+    }
+    stravaCancelled = false;
+    strcpy(jobAction, "status");
+    jobLink[0] = '\0';
+    jobPending = {};
+    if (pending >= 0) {
+        // Advance on every attempt so a missing card/file or a conflict
+        // cannot starve later recordings. Only confirmed jobs are removed.
+        nextItem = pending + 1;
+        jobPending = queue.items[pending];
+        strlcpy(jobLink, queue.link, sizeof(jobLink));
+    }
+    nextAttempt = now + 30000;
+    startWorker(JobKind::Auto);
 }
 
 bool isSignedIn() {
@@ -941,7 +1586,11 @@ void setServerUrl(const char* url) {
         xSemaphoreGive(mtx);
         return;
     }
-    if (strcmp(savedUrl, url && url[0] ? url : DEFAULT_URL)) clearUploads();
+    if (strcmp(savedUrl, url && url[0] ? url : DEFAULT_URL)) {
+        clearUploads();
+        // Never forward an existing bearer token to another server.
+        savedToken[0] = savedOwner[0] = '\0';
+    }
     strlcpy(savedUrl, url && url[0] ? url : DEFAULT_URL, sizeof(savedUrl));
     saveCreds();
     bump();
@@ -1038,6 +1687,16 @@ void stopAfterCurrent() { stopping = true; }
 void forgetSession(int number) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     if (job == JobKind::None) {
+        if (history) for (int i = 0; i < history->count; ++i) {
+            if (history->rows[i].number == number) history->rows[i] = history->rows[--history->count];
+        }
+        unsigned before = queue.count;
+        for (int i = queue.count - 1; i >= 0; --i)
+            if (queue.items[i].number == number) queue.remove(i);
+        if (queue.count != before) {
+            saveQueue();
+            bump();
+        }
         for (int i = 0; i < checkCount; ++i)
             if (checks[i].number == number) checks[i].number = -1;
         for (int i = 0; i < uploadedCount; ++i) {
@@ -1101,12 +1760,26 @@ int teamCount() {
     return r;
 }
 
-bool getTeam(int index, TeamContext& out) {
+const TeamPicker* teamPicker(const UploadMeta& meta) {
+    // Full rosters are ~3 KB each. Keep them off the drawing stack, which
+    // also needs a full-width antialiasing buffer for startup labels.
     xSemaphoreTake(mtx, portMAX_DELAY);
-    bool ok = teams && index >= 0 && index < cachedTeamCount;
-    if (ok) out = teams[index];
+    TeamPicker* picker = nullptr;
+    if (cachedTeamCount > 0) {
+        picker = &teamCache->picker;
+        picker->count = cachedTeamCount;
+        picker->hasSelection = false;
+        for (int i = 0; i < cachedTeamCount; ++i) {
+            const TeamContext& t = teamCache->teams[i];
+            picker->options[i] = t;
+            if (meta.teamId == t.id && meta.clubId == t.clubId) {
+                picker->selected = t;
+                picker->hasSelection = true;
+            }
+        }
+    }
     xSemaphoreGive(mtx);
-    return ok;
+    return picker;
 }
 
 bool hasContext() {

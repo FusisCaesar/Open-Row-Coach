@@ -6,9 +6,9 @@
 // Oar sensors: one M5Stack StickS3 per measured oar, firmware in stick/.
 //
 // The sticks never connect. Each broadcasts its oar angle and, for every stroke, when its catch and
-// finish were (oar_protocol.h). The Tab5 listens with the scan that already runs in the hr task, which
+// finish were (oar_protocol.h). OpenRowCoach listens with the scan that already runs in the hr task, which
 // owns the Bluetooth stack; this module parses the packets, keeps the clocks of the sticks and the
-// Tab5 together, and compares every seat with the reference seat: the highest numbered seat that is
+// OpenRowCoach together, and compares every seat with the reference seat: the highest numbered seat that is
 // online, the stroke seat in a crew boat (seat 1 is the bow).
 //
 // "Catch" and "finish" here are the turning points of the oar at the two ends of its arc, not the blade
@@ -32,7 +32,7 @@ struct SensorView {
     bool zeroed = false;
     bool autoZero = false;  // zeroed by the stick itself rather than by hand
     float angleDeg = 0;  // oar angle now, positive towards the stern
-    float fanDeg = 0;    // Tab5 display only; raw when line-up is off
+    float fanDeg = 0;    // OpenRowCoach display only; raw when line-up is off
     bool aligned = false, localZero = false;
     float packetsPerS = 0;
     int strokes = 0;  // strokes received since the app started

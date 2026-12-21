@@ -1,13 +1,13 @@
-"""Compare a Tab5 session with an NK SpeedCoach recording of the same outing.
+"""Compare an OpenRowCoach session with an NK SpeedCoach recording of the same outing.
 
 Export the NK session from NK LiNK Logbook as CSV (per-stroke data), copy
-S####_strokes.csv from the Tab5 SD card, then:
+S####_strokes.csv from the OpenRowCoach SD card, then:
 
   python tools/compare_nk.py S0007_strokes.csv nk_export.csv
   python tools/compare_nk.py S0007_strokes.csv nk_export.csv --lag 12.5   # skip auto-alignment
 
 The two devices are started by hand, so their clocks differ by an unknown
-offset. It is found by sliding the Tab5 stroke-rate curve over the NK one and
+offset. It is found by sliding the OpenRowCoach stroke-rate curve over the NK one and
 keeping the offset with the smallest mean rate difference.
 """
 import argparse
@@ -106,7 +106,7 @@ def nearest(series, times, t, max_gap):
 
 
 def match(tab5, nk, lag, max_gap=1.5):
-    """Pairs each Tab5 stroke (shifted by lag) with the nearest NK stroke."""
+    """Pairs each OpenRowCoach stroke (shifted by lag) with the nearest NK stroke."""
     nk_t = [s["t"] for s in nk]
     pairs = []
     for s in tab5:
@@ -120,7 +120,7 @@ UNMATCHED_COST_SPM = 3.0
 
 
 def lag_cost(tab5, nk, lag):
-    """Mean rate error where every unmatched Tab5 stroke counts as a large error.
+    """Mean rate error where every unmatched OpenRowCoach stroke counts as a large error.
 
     Without the penalty, steady-rate rowing fits equally well at many offsets with little overlap.
     """
@@ -157,9 +157,9 @@ def describe(name, diffs, unit):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("tab5", help="S####_strokes.csv from the Tab5")
+    ap.add_argument("tab5", metavar="OpenRowCoach", help="S####_strokes.csv from OpenRowCoach")
     ap.add_argument("nk", help="NK LiNK Logbook CSV export")
-    ap.add_argument("--lag", type=float, help="seconds to add to Tab5 time to match NK time")
+    ap.add_argument("--lag", type=float, help="seconds to add to OpenRowCoach time to match NK time")
     ap.add_argument("--span", type=float, default=300, help="auto-alignment search range in seconds")
     ap.add_argument("--from", dest="t_from", type=float, default=0, help="ignore NK time before this")
     ap.add_argument("--to", dest="t_to", type=float, default=1e9, help="ignore NK time after this")
@@ -167,13 +167,13 @@ def main():
 
     tab5 = load_tab5(args.tab5)
     nk = [s for s in load_nk(args.nk) if args.t_from <= s["t"] <= args.t_to]
-    print(f"Tab5 {len(tab5)} strokes over {tab5[-1]['t'] - tab5[0]['t']:.0f} s, "
+    print(f"OpenRowCoach {len(tab5)} strokes over {tab5[-1]['t'] - tab5[0]['t']:.0f} s, "
           f"NK {len(nk)} strokes over {nk[-1]['t'] - nk[0]['t']:.0f} s")
 
     lag = args.lag if args.lag is not None else find_lag(tab5, nk, args.span)
     pairs = match(tab5, nk, lag)
-    print(f"offset: Tab5 time + {lag:.1f} s = NK time, {len(pairs)} strokes matched\n")
-    print("Tab5 minus NK:")
+    print(f"offset: OpenRowCoach time + {lag:.1f} s = NK time, {len(pairs)} strokes matched\n")
+    print("OpenRowCoach minus NK:")
     describe("stroke rate", [a["rate"] - b["rate"] for a, b in pairs], "spm")
     describe("split /500m", [a["split"] - b["split"] for a, b in pairs if a["split"] and b["split"]], "s")
     describe("distance/stroke", [a["dps"] - b["dps"] for a, b in pairs if a["dps"] and b["dps"]], "m")
@@ -183,12 +183,12 @@ def main():
         a1, b1 = pairs[-1]
         d_tab5, d_nk = a1["dist"] - a0["dist"], b1["dist"] - b0["dist"]
         if d_nk > 0:
-            print(f"\n  distance over matched span: Tab5 {d_tab5:.0f} m, NK {d_nk:.0f} m "
+            print(f"\n  distance over matched span: OpenRowCoach {d_tab5:.0f} m, NK {d_nk:.0f} m "
                   f"({100 * (d_tab5 - d_nk) / d_nk:+.1f}%)")
 
     big = [(a, b) for a, b in pairs if abs(a["rate"] - b["rate"]) >= 2]
     if big:
-        print(f"\n{len(big)} strokes differ by 2 spm or more (NK time, Tab5 rate, NK rate):")
+        print(f"\n{len(big)} strokes differ by 2 spm or more (NK time, OpenRowCoach rate, NK rate):")
         for a, b in big[:15]:
             print(f"  {b['t']:8.1f} s  {a['rate']:5.1f}  {b['rate']:5.1f}")
         if len(big) > 15:

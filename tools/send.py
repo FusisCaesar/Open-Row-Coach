@@ -1,4 +1,4 @@
-"""Send commands to the Tab5 (N next screen, G start, X stop, L lap, R reset).
+"""Send commands to OpenRowCoach (N next screen, G start, X stop, L lap, R reset).
 
 Usage: python tools/send.py COM10 G
        python tools/send.py COM10 "W MyNetwork|MyPassword"

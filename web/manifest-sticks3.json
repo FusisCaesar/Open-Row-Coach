@@ -1,5 +1,5 @@
 {
-  "name": "M5Tab Rowing oar sensor (StickS3)",
+  "name": "OpenRowCoach oar sensor (StickS3)",
   "version": "0.0.0-dev",
   "new_install_prompt_erase": false,
   "new_install_improv_wait_time": 0,

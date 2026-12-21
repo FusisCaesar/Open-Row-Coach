@@ -3,7 +3,7 @@
 // Fasten the stick to the oar, anywhere and in any direction, with its screen where the rower can see
 // it. After a dozen or so strokes it finds square to the boat itself; holding the front button for two
 // seconds with the oar square sets the angle to zero by hand instead.
-// The stick tells the Tab5 the angle of the oar and, for every stroke, when its catch and finish were,
+// The stick tells OpenRowCoach the angle of the oar and, for every stroke, when its catch and finish were,
 // by Bluetooth advertisements: nothing is paired, nothing connects.
 
 #include <M5Unified.h>
@@ -28,7 +28,7 @@ constexpr uint32_t ADV_PERIOD_MS = 50;
 constexpr uint32_t DRAW_PERIOD_MS = 100;
 constexpr uint32_t ZERO_HOLD_MS = 2000;
 // The screen is the biggest consumer after the radio, so it sleeps when nobody is looking: it is on for a
-// minute after the start and for 30 s after every button press. The Tab5 shows the battery of every stick.
+// minute after the start and for 30 s after every button press. OpenRowCoach shows the battery of every stick.
 constexpr uint32_t BOOT_SCREEN_MS = 60000;
 constexpr uint32_t SCREEN_ON_MS = 30000;
 constexpr uint8_t SCREEN_BRIGHTNESS = 80;
@@ -106,7 +106,7 @@ NimBLEAdvertising* adv = nullptr;
 
 void bleBegin() {
     NimBLEDevice::init("OAR");
-    NimBLEDevice::setPower(9);  // dBm: the stick may be a few metres from the Tab5, with a rower in between
+    NimBLEDevice::setPower(9);  // dBm: the stick may be a few metres from OpenRowCoach, with a rower in between
     adv = NimBLEDevice::getAdvertising();
     adv->setConnectableMode(BLE_GAP_CONN_MODE_NON);
     adv->enableScanResponse(false);

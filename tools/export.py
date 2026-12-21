@@ -53,6 +53,8 @@ def parse_utc(text):
 
 
 def iso(t):
+    if t.microsecond:  # LAP presses are logged to tenths of a second.
+        return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -60,6 +62,11 @@ def load(prefix):
     seconds = read_csv(prefix + "seconds.csv")
     info = {r["key"]: r["value"] for r in read_csv(prefix + "info.csv")}
     laps = read_csv(prefix + "laps.csv")
+    return session_from_rows(seconds, info, laps, allow_placeholder=True)
+
+
+def session_from_rows(seconds, info, laps, *, allow_placeholder=False):
+    """Use recorded UTC only, unless making an offline export with a placeholder date."""
     if not seconds:
         return None
 
@@ -72,6 +79,8 @@ def load(prefix):
                 start = t - dt.timedelta(seconds=num(r, "elapsed_s"))
                 break
     if start is None:
+        if not allow_placeholder:
+            return None
         print("  no GPS time in this session; using 2000-01-01 as the start date")
         start = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
 
@@ -96,7 +105,7 @@ def load(prefix):
 def write_gpx(path, name, s):
     out = [
         '<?xml version="1.0" encoding="UTF-8"?>',
-        '<gpx version="1.1" creator="M5Tab Rowing" xmlns="http://www.topografix.com/GPX/1/1"'
+        '<gpx version="1.1" creator="OpenRowCoach" xmlns="http://www.topografix.com/GPX/1/1"'
         ' xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v2">',
         f"  <metadata><name>{escape(name)}</name><time>{iso(s['start'])}</time></metadata>",
         f"  <trk><name>{escape(name)}</name><type>rowing</type><trkseg>",
@@ -118,16 +127,18 @@ def write_gpx(path, name, s):
     return n
 
 
-def write_tcx(path, name, s):
+def tcx_bytes(name, s):
     pts = s["points"]
-    # Lap boundaries from the laps file; whatever follows the last LAP press is a lap too.
+    # The device also closes a lap at stop. Include the last sample even when
+    # its timestamp is exactly that boundary, without adding an extra second.
     ends = [num(r, "elapsed_s") for r in s["laps"]]
-    if not ends or ends[-1] < pts[-1]["elapsed"] - 1:
-        ends.append(pts[-1]["elapsed"] + 1)
+    if not ends or ends[-1] < pts[-1]["elapsed"]:
+        ends.append(pts[-1]["elapsed"])
 
     out = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"'
+        ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
         ' xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">',
         "  <Activities>",
         '    <Activity Sport="Other">',
@@ -135,22 +146,27 @@ def write_tcx(path, name, s):
     ]
     lo = 0.0
     prev_dist = 0.0
+    i = 0
     for end in ends:
-        lap = [p for p in pts if lo <= p["elapsed"] < end]
-        lo = end
+        first = i
+        while i < len(pts) and pts[i]["elapsed"] <= end:
+            i += 1
+        lap = pts[first:i]
         if not lap:
             continue
+        start_time = s["start"] + dt.timedelta(seconds=lo)
         dist = lap[-1]["distance"] - prev_dist
         prev_dist = lap[-1]["distance"]
         rates = [p["rate"] for p in lap if p["rate"] > 0]
         hrs = [p["hr"] for p in lap if p["hr"] > 0]
         out += [
-            f'      <Lap StartTime="{iso(lap[0]["time"])}">',
-            f"        <TotalTimeSeconds>{lap[-1]['elapsed'] - lap[0]['elapsed'] + 1:.1f}</TotalTimeSeconds>",
+            f'      <Lap StartTime="{iso(start_time)}">',
+            f"        <TotalTimeSeconds>{end - lo:.1f}</TotalTimeSeconds>",
             f"        <DistanceMeters>{dist:.1f}</DistanceMeters>",
             f"        <MaximumSpeed>{max(p['speed'] for p in lap):.2f}</MaximumSpeed>",
             "        <Calories>0</Calories>",
         ]
+        lo = end
         if hrs:
             out += [
                 f"        <AverageHeartRateBpm><Value>{round(sum(hrs) / len(hrs))}</Value></AverageHeartRateBpm>",
@@ -171,10 +187,19 @@ def write_tcx(path, name, s):
                 f"<Extensions><ns3:TPX><ns3:Speed>{p['speed']:.2f}</ns3:Speed></ns3:TPX></Extensions></Trackpoint>"
             )
         out += ["        </Track>", "      </Lap>"]
-    out += [f"      <Notes>{escape(name)}</Notes>", "    </Activity>", "  </Activities>",
-            "</TrainingCenterDatabase>", ""]
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(out))
+    # TCX requires these numeric fields for a device. Do not export a serial
+    # number or claim a Garmin product ID or firmware version.
+    out += [f"      <Notes>{escape(name)}</Notes>",
+            '      <Creator xsi:type="Device_t"><Name>OpenRowCoach</Name>',
+            "        <UnitId>0</UnitId><ProductID>0</ProductID>",
+            "        <Version><VersionMajor>0</VersionMajor><VersionMinor>0</VersionMinor></Version>",
+            "      </Creator>", "    </Activity>", "  </Activities>", "</TrainingCenterDatabase>", ""]
+    return "\n".join(out).encode("utf-8")
+
+
+def write_tcx(path, name, s):
+    with open(path, "wb") as f:
+        f.write(tcx_bytes(name, s))
 
 
 def main():

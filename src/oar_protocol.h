@@ -1,6 +1,6 @@
 #pragma once
 
-// What an oar sensor (M5Stack StickS3, see stick/) broadcasts, and what the Tab5 listens for.
+// What an oar sensor (M5Stack StickS3, see stick/) broadcasts, and what OpenRowCoach listens for.
 // Shared by both firmwares: the stick build adds ../src to its include path.
 //
 // The stick never connects. It puts this struct in the manufacturer data of a non-connectable
@@ -8,8 +8,8 @@
 // next stroke, so a lost packet costs nothing. All fields are little endian.
 //
 // The stick keeps its own clock (`ms`, milliseconds since it started). Stroke times are sent as
-// "this many ms before `ms`", so the Tab5 can place them on its own clock once it knows the offset
-// between the two (see oars.cpp). The Tab5 never has to trust how quickly a packet got through.
+// "this many ms before `ms`", so OpenRowCoach can place them on its own clock once it knows the offset
+// between the two (see oars.cpp). OpenRowCoach never has to trust how quickly a packet got through.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -50,7 +50,7 @@ struct Packet {
 
 // Version 2 adds the blade: its turn about the shaft (feathering) and the tilt of the shaft, both now
 // and per stroke. Every packet has the angles now; the stroke is spread over three pages, chosen by
-// seq % 3, so each page still comes several times per stroke. A Tab5 takes both versions.
+// seq % 3, so each page still comes several times per stroke. OpenRowCoach takes both versions.
 constexpr uint8_t VERSION_2 = 2;
 constexpr uint8_t FLAG_BLADE = 0x08;  // featherDeci and tiltDeci hold a value
 constexpr int16_t NONE16 = INT16_MIN;  // unknown, for the signed fields of version 2
@@ -122,7 +122,7 @@ inline bool parseAs(const uint8_t* p, size_t len, uint8_t version, P& out) {
 inline bool parse(const uint8_t* p, size_t len, Packet& out) { return parseAs(p, len, VERSION, out); }
 inline bool parse(const uint8_t* p, size_t len, Packet2& out) { return parseAs(p, len, VERSION_2, out); }
 
-// Four hex digits, the way the stick shows its id and the Tab5 lists it. `out` needs 5 bytes.
+// Four hex digits, the way the stick shows its id and OpenRowCoach lists it. `out` needs 5 bytes.
 inline void idText(uint16_t id, char* out) {
     static const char hex[] = "0123456789ABCDEF";
     out[0] = hex[(id >> 12) & 15];

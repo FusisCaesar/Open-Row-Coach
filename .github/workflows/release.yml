@@ -43,7 +43,7 @@ jobs:
       - name: Use the default PlatformIO core directory
         run: echo "PLATFORMIO_CORE_DIR=$HOME/.platformio" >> "$GITHUB_ENV"
 
-      - name: Build both Tab5 variants
+      - name: Build both OpenRowCoach variants
         env:
           FW_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: pio run -e tab5 -e tab5x
@@ -116,8 +116,8 @@ jobs:
           body: |
             Factory images for the browser installer.
 
-            - `tab5.factory.bin` is the original Tab5 (chip revision below 300), the tested build.
-            - `tab5x.factory.bin` is the newer Tab5 (chip revision 300 and above). It has not been run on hardware.
+            - `tab5.factory.bin` is the original OpenRowCoach hardware (chip revision below 300), the tested build.
+            - `tab5x.factory.bin` is the newer OpenRowCoach (chip revision 300 and above). It has not been run on hardware.
             - `sticks3.factory.bin` is the experimental oar sensor for the M5Stack StickS3.
 
             Built from `${{ github.sha }}`. The installer site at

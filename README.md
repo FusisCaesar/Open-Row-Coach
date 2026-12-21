@@ -5,8 +5,8 @@
 # OpenRowCoach
 
 An open-source, SpeedCoach-style rowing monitor with stroke analysis. It is not
-tied to one device: today it runs on the M5Stack Tab5 (ESP32-P4), and other
-ESP hardware can follow. On the Tab5, stroke rate comes from the built-in
+tied to one device: today it runs on an M5Stack C145 (ESP32-P4), and other
+ESP hardware can follow. On OpenRowCoach, stroke rate comes from the built-in
 BMI270 accelerometer; split, distance and distance per stroke come from a GPS
 unit on the Grove port; heart rate from any Bluetooth chest strap or a Garmin
 watch broadcasting HR. The built-in camera looks toward the bow, offline
@@ -19,11 +19,11 @@ on-device review or GPX/TCX export. Runs standalone.
 
 | Part | Notes |
 | --- | --- |
-| M5Stack Tab5 | 1280×720 display, BMI270 IMU, microSD, battery, camera, Bluetooth, 2.4 GHz Wi-Fi, battery-backed clock |
+| M5Stack C145 or K145 | 1280×720 display, BMI270 IMU, microSD, battery, camera, Bluetooth, 2.4 GHz Wi-Fi, battery-backed clock |
 | M5Stack Unit GNSS / GPS v1.1 (ATGM336H-6N, AT6668) | plug into **Port A** (red Grove, G53/G54) |
 | microSD card | FAT32 (exFAT is not supported); the `F`/`Y` serial command formats it on the device |
 | Heart rate (optional) | BLE chest strap or a Garmin watch with Broadcast Heart Rate; ANT+ is not supported |
-| Waterproof case / phone mount | the Tab5 is not water resistant |
+| Waterproof case / phone mount | OpenRowCoach is not water resistant |
 
 The firmware switches the Grove 5 V output on and turns Port A into a UART. It
 scans 115200/9600/38400/57600 baud and both pin orders, so the unit works with
@@ -46,12 +46,12 @@ in Settings if the case is mounted the other way up.
 Chrome or Edge on a computer, and a USB-C cable that carries data.
 
 1. Open the [install page](https://fusiscaesar.github.io/Open-Row-Coach/).
-2. Plug the Tab5 into the computer.
-3. Press **Tab5 (original, tested)** for the earlier hardware (chip revision below 300), or **Tab5 newer revision (experimental)** for chip revision 300 or above. Choose the port when the browser asks.
-4. If no port appears, hold the boot button while resetting the Tab5, then try again.
+2. Plug OpenRowCoach into the computer.
+3. Press **OpenRowCoach (original, tested)** for the earlier hardware (chip revision below 300), or **OpenRowCoach newer revision (experimental)** for chip revision 300 or above. Choose the port when the browser asks.
+4. If no port appears, hold the boot button while resetting OpenRowCoach, then try again.
 5. If the screen stays black, flash the other button. A wrong pick can be flashed over.
 
-The same page flashes an [oar sensor](#oar-sensors-experimental): plug in a StickS3 instead of the Tab5 and press **Oar sensor (StickS3)**. Flash the Tab5 from the same release so both speak the same protocol.
+The same page flashes an [oar sensor](#oar-sensors-experimental): plug in a StickS3 instead of OpenRowCoach and press **Oar sensor (StickS3)**. Flash OpenRowCoach from the same release so both speak the same protocol.
 
 The page asks whether to erase the tablet. Erase on a first install. Leave the data in place when you are updating and want to keep the saved Wi-Fi network, the paired heart-rate sensor, and the stroke and display settings. Maps and session logs sit on the microSD card and are left alone either way.
 
@@ -70,7 +70,7 @@ python -m platformio run -e tab5 -t upload --upload-port COM10
 
 Environments:
 
-- `tab5` is the real firmware for the original Tab5 (chip revision below 300). This is the build on the install page that has been used.
+- `tab5` is the real firmware for the original OpenRowCoach (chip revision below 300). This is the build on the install page that has been used.
 - `tab5x` is the same firmware for chip revision 300 and above. It has not been run on hardware. The install page offers it as the experimental button.
 - `tab5_sim` generates synthetic rowing (20 → 32 → 20 spm over 2 minutes, device
   tilted 35 degrees) and a synthetic GPS track, so the whole pipeline can be tested
@@ -108,7 +108,7 @@ on a clean build.
 
 ### First start
 
-After the OpenRowCoach splash, tap **Sign up or sign in**. The Tab5 tries
+After the OpenRowCoach splash, tap **Sign up or sign in**. OpenRowCoach tries
 your saved Wi-Fi network first. Otherwise, choose a 2.4 GHz network and enter
 its password. Enter your email and the six-digit code from your inbox. The
 first sign-in creates your account. **Resend code** appears after 30 seconds.
@@ -121,22 +121,22 @@ the name you'd like to see or tap **Back** to skip. You can change this
 greeting under Settings → ACCOUNT → **EDIT NAME**. It's local to the tablet.
 
 Put on your strap or turn on heart rate broadcasting on your watch.
-The Tab5 looks for your saved sensor and shows its name and live reading
+OpenRowCoach looks for your saved sensor and shows its name and live reading
 when available. Tap **Pair sensor** to find one, or **Pair another** to
 replace a saved sensor. You can choose a mode without waiting for a reading.
 
 On the welcome screen, tap **Standard mode** for Home, Map and Sessions,
 or **Advanced mode** to add Efficiency, Stroke, Plot and (when an oar sensor
 is paired) Crew. Both modes record the same data. The first choice waits for
-you. On later starts with a saved name and account, the Tab5 continues in
+you. On later starts with a saved name and account, OpenRowCoach continues in
 your last mode after 10 seconds. Tap either mode to start sooner or switch.
 
 ### Startup session check
 
-When signed in, the Tab5 checks your SD recordings against your own uploads
+When signed in, OpenRowCoach checks your SD recordings against your own uploads
 in the analysis app over Wi-Fi. **Upload all** sends only missing sessions
 with an IMU file. If an existing session has the same number but its start
-time can't be matched, the Tab5 skips it to avoid overwriting it. **Stop
+time can't be matched, OpenRowCoach skips it to avoid overwriting it. **Stop
 after this session** finishes the current upload and leaves the rest for
 later. Tap **Go to Home** to skip the check or the offer and row offline.
 
@@ -206,11 +206,11 @@ Laps are stored in `_laps.csv` and become laps in the TCX export.
   GPS diagnostics. Settings → Sensors has the same **OPEN** button.
 - **Right:** heart-rate state (`HR`, `HR...`, `NO HR`), `WIFI` / `WIFI...` on the
   Maps screen, `SIM` on a simulation build, local clock, battery (`BAT n%`,
-  or `USB` when the Tab5 is on USB power with no pack attached).
+  or `USB` when OpenRowCoach is on USB power with no pack attached).
 
 Dates and times on screen are local (`cfg::TIMEZONE`, Amsterdam by default). Log
 files are UTC. The battery-backed clock is set from internet time whenever Wi-Fi
-is connected and from the GPS once it has a fix, and keeps time while the Tab5
+is connected and from the GPS once it has a fix, and keeps time while OpenRowCoach
 is off.
 
 ### GPS
@@ -285,7 +285,7 @@ in a strip above it).
 ### Shelly BLU button (remote)
 
 A **Shelly BLU Button Tough 1 ZB** (or any Shelly BLU Button) works as a remote
-you can reach while rowing. It never connects: the Tab5 only listens to its
+you can reach while rowing. It never connects: OpenRowCoach only listens to its
 Bluetooth broadcasts (BTHome), so there is no pairing in the Bluetooth sense and
 it works next to the heart rate sensor. In the Shelly app, leave the button in
 its default mode with **encryption off**; encrypted packets are ignored.
@@ -315,7 +315,7 @@ Wahoo TICKR, ...) or a Garmin watch with **Broadcast Heart Rate** switched on
 can keep recording on the watch too.
 
 In Settings, tap **PAIR** on the heart rate row while the sensor is on and
-close by; the strongest one in range is saved. The Tab5 reconnects to it by
+close by; the strongest one in range is saved. OpenRowCoach reconnects to it by
 itself at every start and whenever it drops out. **FORGET** removes it, after
 which you can pair another. A hint at the top confirms the name, or that none
 was found.
@@ -483,11 +483,11 @@ warns that nothing is being written.
 ### Oar sensors (experimental)
 
 Fit one M5Stack StickS3 per measured oar. In sculling, fit port, starboard or
-both at each seat. The Tab5 accepts **eight sticks in total** across eight seats:
+both at each seat. OpenRowCoach accepts **eight sticks in total** across eight seats:
 a fully paired quad, a sweep eight, or a mix of single and paired scullers.
 Each stick works out its own oar angle and strokes from its IMU and
 broadcasts them as Bluetooth advertisements. Nothing connects, so the sticks
-never slow each other down and a stick can drop out and come back. The Tab5
+never slow each other down and a stick can drop out and come back. OpenRowCoach
 listens with the scan it already runs for the heart rate sensor and the Shelly
 button. This is a first version: expect to tune it on the water.
 
@@ -507,22 +507,22 @@ one stick paired):
 - *Hint row*: the seat that is furthest off, or that the crew is together.
 - **SEATS** opens the seat list.
 
-**LINE UP ARCS** is on by default. After three full strokes the Tab5 aligns the
+**LINE UP ARCS** is on by default. After three full strokes OpenRowCoach aligns the
 live arcs on Crew and the large OARS tile, using each stick's last five good
 strokes. Turn it off to see the angles straight from the sticks. Alignment
 changes neither the recorded angles nor the arc lengths or timing.
 
 Under **SEATS**, open the seat and tap **AUTO** beside the oar to start learning
 its centre again. For a manual zero, tap **ZERO**, put the oar perpendicular to the boat and
-tap the red **CONFIRM** within four seconds. The Tab5 takes the angle at the
+tap the red **CONFIRM** within four seconds. OpenRowCoach takes the angle at the
 second tap. Nothing is sent to the stick. A new stick
 zero, a sudden half-turn correction or a restart clears the manual display
-zero. Both controls turn alignment on and work on the Tab5 only; the sticks
+zero. Both controls turn alignment on and work on OpenRowCoach only; the sticks
 broadcast but do not receive commands.
 
 The reference is the highest numbered seat that is online and has strokes, the
 stroke seat in a crew boat (seat 1 is the bow). A paired seat counts once.
-The Tab5 matches catches less than 600 ms apart on the same clock and averages
+OpenRowCoach matches catches less than 600 ms apart on the same clock and averages
 the two catches, finishes and stroke metrics. If a partner hasn't reported
 after 900 ms, the available oar counts alone and **1 oar** marks that stroke.
 A late partner cannot add a second crew stroke. The seat remains eligible as
@@ -557,7 +557,7 @@ for which that holds, and with it where on the oar it sits. Once that direction
 comes out the same (within 2°) four strokes running, it becomes 0 degrees, and
 from then on it follows slowly. If the automatic zero is half a turn out, four
 consistent full strokes can correct it. The stick shows `auto zero`; **SEATS**
-shows the stick and Tab5 modes separately. In simulation it lands within about 6° of
+shows the stick and OpenRowCoach modes separately. In simulation it lands within about 6° of
 square, with full boat surge; less surge (a slow paddle) makes it less sure.
 For an exact zero, hold the front button (A) for two seconds with the oar
 square to the boat (blade at right angles): the screen flashes and that
@@ -607,7 +607,7 @@ That is the whole swing of the oar, not only its turning points.
 
 **Battery.** The StickS3 has a 250 mAh cell. To make it last, the stick runs its CPU at 80 MHz and its screen
 sleeps: it is on for a minute after the start and for 30 s after every button press (A or B wakes it; the
-press that wakes it does nothing else). The Tab5 shows a stick's battery in the seat list, and on the Crew
+press that wakes it does nothing else). OpenRowCoach shows a stick's battery in the seat list, and on the Crew
 screen once it is at 25% or below. The percentage is the median voltage of the last 10 s on a Li-ion discharge
 curve, which tops out at 4.15 V: that is where a fully charged cell of this size actually rests, so a full stick
 reads 100%. On USB the level is the voltage minus the lift of the charging current, and that lift is tapered away
@@ -638,7 +638,7 @@ turn the automatic charge mode off or on (for comparing charging speed, until th
 **Flashing the stick.** Easiest from the [install page](https://fusiscaesar.github.io/Open-Row-Coach/) in Chrome or Edge: press **Oar sensor (StickS3)**, choose the port, repeat for every stick.
 
 **Building the stick firmware.** The stick is its own PlatformIO project in
-`stick/`; `src/oar_protocol.h` is shared with the Tab5 firmware:
+`stick/`; `src/oar_protocol.h` is shared with OpenRowCoach firmware:
 
 ```
 cd stick
@@ -662,7 +662,7 @@ The simulated stick sits off the pin on the oar and the boat surges and sways. C
 towards the middle of the arc every stroke, so very short or very irregular
 strokes read less well. A stick that was knocked loose follows its new place
 through the auto zero, unless it was zeroed by hand; then zero again. The auto
-zero has only been tried in simulation so far, not yet on the water. How many packets reach the Tab5 while the
+zero has only been tried in simulation so far, not yet on the water. How many packets reach OpenRowCoach while the
 heart rate sensor and the Shelly button are also in range has not been measured
 on the water yet.
 
@@ -786,6 +786,39 @@ or RTC).
 
 ## Exporting to Strava or Garmin Connect
 
+### Send selected sessions to Strava
+
+Sign in with the same account on OpenRowCoach and in the [analysis app](https://openrowcoach.com/).
+Connect once in the app under **Account → Strava**, or on the device under
+**Settings → Account → Strava → Open**. For device setup, scan the one-time QR
+code, approve on your phone, then tap **Check status** and confirm the athlete.
+Connecting does not send any recordings.
+
+- On OpenRowCoach, open **Sessions**, tap **Strava** on the row you want,
+  check the athlete and confirm **Send to Strava**. A recording found only on
+  the SD card is first saved privately to the analysis app over Wi-Fi. The
+  ordinary upload button sends a recording only to the analysis app.
+- In the analysis app, use **Overview → Export session** for one recording or
+  **Account → Strava sessions** to select up to 100 of your own recordings.
+  Successful uploads link to the activity. Both interfaces use the same upload
+  history. If a result is uncertain, check Strava before uploading a file yourself.
+
+### Optional automatic uploads
+
+Enable auto-upload separately on each device under **Settings → Account → Strava**.
+Only new sessions recorded with it on are queued. No older recordings are sent.
+Leave **Raw IMU logging** enabled and wait for a valid clock and GPS track. After
+stopping, leave the card in place; OpenRowCoach remembers up to 24 pending rows
+and sends them when idle on Wi-Fi. **Pause** affects automatic uploads on that
+device. **Disconnect** revokes the shared connection for the whole account.
+
+Strava receives a Rowing activity with the route, distance, speed, stroke rate,
+laps and available heart rate. Its description includes available rowing metrics
+such as split, stroke count and metres per stroke. Strava's own activity privacy
+settings determine who can see the activity. Raw IMU data stays off Strava.
+
+### File export
+
 Fetch the session (or copy it with a card reader), then write GPX and TCX files
 next to it:
 
@@ -808,7 +841,7 @@ Seconds without a GPS fix are left out of the GPX track.
 2. The **Plot** screen says `REC S####` while it records.
 3. Row a mix: steady state, rate changes, starts, easy paddling, rough water,
    stopping and restarting. Row at least a few minutes so the detector has
-   settled, and keep the Tab5 firmly mounted: tilting it mixes gravity into the
+   settled, and keep OpenRowCoach firmly mounted: tilting it mixes gravity into the
    signal.
 4. Tap **STOP** then **CONFIRM** when done. Name the session on the **Sessions** screen if you
    like. Then copy the files with a card reader (`/rowing/` on the card), or over
@@ -897,7 +930,7 @@ Maps are vector `.rmap` files drawn on the device, not raster tiles, so they are
 small and fast (a 6 × 6 km city area is about 300 KB). On the water no network is
 needed: the map that contains your GPS position is loaded automatically.
 
-### Downloading maps on the Tab5
+### Downloading maps on OpenRowCoach
 
 Tap **MAPS** on the Map screen (between sessions). Wi-Fi switches on while this
 screen is open and off again when you leave it. 2.4 GHz only.
@@ -912,7 +945,7 @@ screen is open and off again when you leave it. 2.4 GHz only.
   Belgium: Watersportbaan (Gent). Germany: Regattabahn Wedau, Beetzsee.
   UK: Dorney Lake, Henley Reach, Tideway. Switzerland: Rotsee. Slovenia: Lake Bled.
 
-  The first time the Tab5 finds the Tromp map on the card, it adds **Tromp - BBR**
+  The first time OpenRowCoach finds the Tromp map on the card, it adds **Tromp - BBR**
   and **Tromp - RBB** to **SEGMENTS**. They follow the same five targets in
   opposite directions (about 2,678 m each). Existing courses are kept. You can
   edit, rename or delete either segment; refreshing the map won't reset them.
@@ -930,7 +963,7 @@ screen is open and off again when you leave it. 2.4 GHz only.
   can, tapped twice, removes a map.
 
 A download takes 30–60 s, mostly waiting for the Overpass map server; the header
-shows progress. The Tab5 then converts the data itself (about 2 s) and shows the
+shows progress. OpenRowCoach then converts the data itself (about 2 s) and shows the
 new map. Downloads are refused while a session is recording. If the server is
 busy, try again a minute later.
 
@@ -940,10 +973,10 @@ busy, try again a minute later.
 
 **Wi-Fi setup.** On **Settings → WIFI**, pick a network from the list. The same
 setup still works from the Maps screen: the first time, tap **WIFI SETUP**
-(later: tap **SETUP** beside **WIFI**, then **CONFIRM**). The Tab5 opens its own
-network `TabRowing-XXXX` and shows a QR code; scan it with your phone, or join
+(later: tap **SETUP** beside **WIFI**, then **CONFIRM**). OpenRowCoach opens its own
+network `OpenRowCoach` and shows a QR code; scan it with your phone, or join
 that network and open http://192.168.4.1, then pick your home network (2.4 GHz)
-and enter its password. The Tab5 remembers it. Tap **CANCEL SETUP** to leave
+and enter its password. OpenRowCoach remembers it. Tap **CANCEL SETUP** to leave
 without changing it. Over USB you can also send
 `python tools\send.py COM10 'W MyNetwork|MyPassword'` (single quotes in PowerShell).
 
@@ -976,7 +1009,7 @@ session is recording. Map data is
 
 ## On-water validation against an NK SpeedCoach
 
-1. Mount the Tab5 next to the SpeedCoach. Check **Raw IMU logging** is ON in Settings.
+1. Mount OpenRowCoach next to the SpeedCoach. Check **Raw IMU logging** is ON in Settings.
 2. Start both at roughly the same time. Row a mix: steady state at 18–22 spm,
    a few minutes at 24–28, some starts and bursts at 30+, and some easy paddling.
 3. Export the session from NK LiNK Logbook as CSV and copy the SD card files.
@@ -1127,7 +1160,7 @@ Tuning hints:
 
 Rowers and developers are both welcome. The project is MIT licensed, so you can use it, change it, and send the changes back.
 
-If you row with it, a recorded session is the most useful thing you can share. Turn raw IMU logging on, row a mix of steady pieces, rate changes, light paddling and rough water, then name the session and open an issue. Those files show where the stroke detector misses a catch or counts one twice. A water that is missing from the map library, a mounting trick that keeps the Tab5 steady, or a coaching language you want on the screen are welcome too. Another language is a column in `src/i18n.cpp`.
+If you row with it, a recorded session is the most useful thing you can share. Turn raw IMU logging on, row a mix of steady pieces, rate changes, light paddling and rough water, then name the session and open an issue. Those files show where the stroke detector misses a catch or counts one twice. A water that is missing from the map library, a mounting trick that keeps OpenRowCoach steady, or a coaching language you want on the screen are welcome too. Another language is a column in `src/i18n.cpp`.
 
 If you write code, fork the repository and open a pull request. Firmware is in `src/`. When you change the stroke detector, keep `tools/replay.py` in step with `src/stroke_detector.cpp`, and say which recorded session you checked it against.
 

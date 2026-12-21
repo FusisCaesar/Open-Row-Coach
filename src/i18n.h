@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-// Coaching text for the Efficiency and Stroke screens. The UI font is plain
+// Translated device text. The UI font is plain
 // ASCII, so a translation leaves accents out. Another language is a value in
 // Lang and one more column in the table in i18n.cpp.
 
@@ -114,6 +114,42 @@ enum Id : uint16_t {
     OarsTile,
     OarsNone,
     LangName,
+    StravaOpen,
+    StravaNewSessions,
+    StravaPending,
+    StravaCheck,
+    StravaConnect,
+    StravaPhone,
+    StravaScan,
+    StravaApprove,
+    StravaNewCode,
+    StravaAthlete,
+    StravaVerify,
+    StravaActive,
+    StravaPrivate,
+    StravaVisibility,
+    StravaEnable,
+    StravaPause,
+    StravaRetry,
+    StravaDisconnect,
+    StravaConfirm,
+    StravaCancel,
+    StravaWorking,
+    StravaUploading,
+    StravaRefresh,
+    StravaSend,
+    StravaQueued,
+    StravaProcessing,
+    StravaUploaded,
+    StravaError,
+    StravaReview,
+    StravaConflict,
+    StravaSetup,
+    StravaManual,
+    StravaFromCard,
+    StravaNeedsData,
+    StravaChecking,
+    StravaBack,
     Count
 };
 

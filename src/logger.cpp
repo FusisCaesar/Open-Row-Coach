@@ -7,6 +7,7 @@
 
 #include <atomic>
 
+#include "cloud.h"
 #include "config.h"
 
 namespace logger {
@@ -24,7 +25,10 @@ struct Msg {
     Kind kind;
     Stream stream;
     int16_t session;
-    char text[MAX_LINE_LEN];
+    union {
+        char text[MAX_LINE_LEN];
+        session_sync::Intent intent;
+    };
 };
 
 const char* const SUFFIX[] = {"strokes", "seconds", "laps", "info", "oars", "oarlive", "imu"};
@@ -48,6 +52,7 @@ static_assert(sizeof(HEADER) / sizeof(HEADER[0]) == (int)Stream::Count, "one hea
 QueueHandle_t queue = nullptr;
 bool sdOk = false;
 std::atomic<bool> open{false};
+std::atomic<unsigned> pendingEnds{0};
 std::atomic<bool> rawOn{false};
 std::atomic<int> session{-1};
 std::atomic<uint32_t> drops{0};
@@ -110,11 +115,15 @@ void task(void*) {
                     strlcpy(label, msg.text, sizeof(label));
                     for (int i = 0; i < (int)Stream::Oars; i++) openFile(current, (Stream)i, label);
                     break;
-                case Kind::End:
+                case Kind::End: {
+                    bool complete = current == msg.session && files[(int)Stream::Info] && files[(int)Stream::Raw];
                     closeAll();
                     current = -1;
                     label[0] = '\0';
+                    if (msg.intent.recording[0]) cloud::recordingClosed(msg.session, msg.intent, complete);
+                    pendingEnds--;
                     break;
+                }
                 case Kind::Sync:
                     for (auto& f : files)
                         if (f) f.flush();
@@ -149,7 +158,7 @@ bool enqueue(const Msg& m, TickType_t wait) {
 }  // namespace
 
 bool begin() {
-    // The esp32p4 dev-board variant drives LDO channel 4 for the slot; the Tab5 powers it itself.
+    // The esp32p4 dev-board variant drives LDO channel 4 for the slot; OpenRowCoach powers it itself.
     SD_MMC.setPowerChannel(-1);
     SD_MMC.setPins(cfg::SD_CLK_PIN, cfg::SD_CMD_PIN, cfg::SD_D0_PIN, cfg::SD_D1_PIN, cfg::SD_D2_PIN,
                    cfg::SD_D3_PIN);
@@ -199,21 +208,25 @@ int startSession() {
     m.kind = Kind::Start;
     m.session = (int16_t)nextSession;
     strlcpy(m.text, label, sizeof(m.text));
-    enqueue(m, pdMS_TO_TICKS(100));
+    if (!enqueue(m, pdMS_TO_TICKS(100))) return -1;
     session = nextSession++;
     open = true;
     return session;
 }
 
-void endSession() {
+void endSession(const session_sync::Intent& intent) {
     if (!open) return;
+    pendingEnds++;
     open = false;
     Msg m{};
     m.kind = Kind::End;
-    enqueue(m, pdMS_TO_TICKS(100));
+    m.session = (int16_t)session.load();
+    m.intent = intent;
+    if (!enqueue(m, pdMS_TO_TICKS(100))) pendingEnds--;
 }
 
 bool sessionOpen() { return open; }
+bool closing() { return pendingEnds != 0; }
 int sessionNumber() { return session; }
 
 void setRawEnabled(bool on) { rawOn = on; }

@@ -2,7 +2,7 @@
 
 // Mirrors the app's NVS settings to /rowing/nvs_backup.bin on the SD card so
 // that Wi-Fi, account login, sensors, targets, segments, and UI preferences
-// survive a full flash erase or moving the SD card to another Tab5.
+// survive a full flash erase or moving the SD card to another OpenRowCoach.
 namespace nvs_backup {
 
 // Call once at boot after logger::begin() and before settings/cloud/etc. begin().

@@ -36,7 +36,7 @@ struct Rec {
     Side side = Side::Single;
     bool zeroed = false, autoZero = false;  // stick flags when received, not at delayed resolution
     uint8_t no = 0;
-    int64_t catchUs = 0, finishUs = 0;  // stick clock until addStroke, then Tab5 clock
+    int64_t catchUs = 0, finishUs = 0;  // stick clock until addStroke, then OpenRowCoach clock
     float catchDeg = 0, finishDeg = 0, recoveryS = 0;
     // The blade (version 2 sticks), NAN when unknown. See oartrack::Stroke.
     float featherDeg = NAN, featherS = NAN, squareS = NAN, driveTiltDeg = NAN, recoveryTiltDeg = NAN;

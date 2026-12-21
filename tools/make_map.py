@@ -1,8 +1,8 @@
-"""Build a small offline waterway map (.rmap) for the Tab5 from OpenStreetMap.
+"""Build a small offline waterway map (.rmap) for OpenRowCoach from OpenStreetMap.
 
 Downloads water, bridges, locks, weirs, piers and boat clubs for one area via the
 Overpass API, projects them to local metres, simplifies, and writes a compact
-binary the Tab5 draws directly. Also writes a preview PNG so you can check it.
+binary OpenRowCoach draws directly. Also writes a preview PNG so you can check it.
 
 Usage:
   python tools/make_map.py --center 52.09,5.11 --radius-km 6 --name "Utrecht" --out maps/utrecht.rmap
@@ -10,7 +10,7 @@ Usage:
 
 Dependencies: pip install requests shapely osm2geojson pillow
 
-The map data is (c) OpenStreetMap contributors, ODbL. The Tab5 shows the
+The map data is (c) OpenStreetMap contributors, ODbL. OpenRowCoach shows the
 attribution on screen; keep it when you share screenshots.
 """
 import argparse
@@ -173,7 +173,7 @@ def main():
         return ((lon - olon) * mlon, (lat - olat) * mlat)
 
     print(f"[make_map] querying Overpass for {south:.4f},{west:.4f},{north:.4f},{east:.4f} ...")
-    headers = {"User-Agent": "M5TabRowing-make_map/1.0 (offline rowing map builder)"}
+    headers = {"User-Agent": "OpenRowCoach-make_map/1.0 (offline rowing map builder)"}
     resp = requests.post(OVERPASS_URL, data={"data": build_query(south, west, north, east)},
                          headers=headers, timeout=240)
     resp.raise_for_status()
