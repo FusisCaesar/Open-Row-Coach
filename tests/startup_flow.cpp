@@ -56,6 +56,19 @@ constexpr bool sessionRecovery() {
     return f.page == Page::Sessions && !f.autoCheck(true, false);
 }
 static_assert(sessionRecovery());
+
+// The Strava setup page comes after sessions and can return through Wi-Fi without an automatic retry.
+constexpr bool stravaReturn() {
+    Flow f;
+    f.begin(0, true, true);
+    f.completed(true, true, true);
+    f.page = Page::Strava;
+    if (f.autoCheck(true, false)) return false;
+    f.wifi(Page::Strava);
+    f.connected();
+    return f.page == Page::Strava && !f.autoCheck(true, false);
+}
+static_assert(stravaReturn());
 static_assert(validEmail("alex+club@example.org"));
 static_assert(!validEmail("") && !validEmail("@example.org") && !validEmail("a@b"));
 static_assert(!validEmail("alex@@club.org") && !validEmail("alex@club.") && !validEmail("a b@club.org"));
