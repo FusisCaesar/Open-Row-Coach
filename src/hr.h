@@ -27,7 +27,8 @@ bool pairFound();  // outcome of the last scan, independent of an older saved se
 
 // Only the network transfer owner may request a pause. A timeout cancels the
 // request; true means the BLE task has actually stopped scanning/reconnecting.
-bool pauseForWifi();
+// Exclusive downloads also wait for any heart-rate connection to close.
+bool pauseForWifi(bool exclusive);
 void resumeAfterWifi();
 
 struct Diagnostics {

@@ -76,7 +76,11 @@ Houd de haallengte en de druk gelijk, behalve waar anders aangegeven. Neem ongev
 
 ## Techniek – thuis voorbereiden en uitlezen
 
-Alleen de sticks die de diagnose moeten sturen hebben de aparte `sticks3_cal`-firmware nodig. De Tab5 heeft voor de wizard de nieuwe `tab5`-firmware nodig. De kalibratiestick gebruikt de ruimte van de tweede firmwarepartitie en SPIFFS. Bewaar eventuele gegevens daaruit vooraf. Gebruik de opdrachten vanuit de hoofdmap van het project. Vervang `COM11` steeds door de juiste poort.
+Alleen de sticks die de diagnose moeten sturen hebben de aparte `sticks3_cal`-firmware nodig. De Tab5 heeft voor de wizard de nieuwe `tab5`-firmware nodig. De kalibratiestick gebruikt de ruimte van de tweede firmwarepartitie en SPIFFS. Maak eerst een reservekopie van je opnamen.
+
+Sluit één stick via USB aan en kies **Oar sensor (StickS3 Calibration)** in de [webinstaller](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Laat **Erase device** uitgevinkt om de koppeling met de Tab5 te behouden. Controleer of `CAL READY` verschijnt. Staat er `CAL PREP`, bijvoorbeeld na een draadloze update? Gebruik dan de USB-opdracht onder **Wissen** om alleen de opnameruimte te wissen. Je kunt ook opnieuw installeren met **Erase device** aangevinkt. Dit wist alle opnamen, instellingen en de koppeling. Koppel de stick daarna opnieuw.
+
+Zelf bouwen kan ook. Gebruik de opdrachten vanuit de hoofdmap van het project. Vervang `COM11` steeds door de juiste poort.
 
 ```powershell
 python -m platformio run -d stick -e sticks3_cal -t upload --upload-port COM11
@@ -85,13 +89,13 @@ python tools/stick_cal.py COM11 --status
 
 Doe **vóór de training** een proefopname van 30 seconden op beide sticks. Controleer of de tijd oploopt, of de Tab5 beide sticks ziet en of je de CSV kunt uitlezen. Maak daarna pas ruimte voor de echte opname.
 
-- `CAL READY`: klaar voor één opname. Houd B twee seconden ingedrukt om te starten en nogmaals om te stoppen. Zonder USB start de lege stick ook automatisch na twee opeenvolgende herkende halen met minimaal 45° slag en 45° bladdraai. De stiltest en eerste halen ontbreken dan lokaal. De Tab5 kan B niet op afstand bedienen. `REC` blijft in het geheugen opnemen als het scherm slaapt.
+- `CAL READY`: klaar voor één opname. Houd B twee seconden ingedrukt om te starten en nogmaals om te stoppen, of gebruik **Start** en **Stop & save** via de gekoppelde Tab5. Zonder USB start de lege stick ook automatisch na twee opeenvolgende herkende halen met minimaal 45° slag en 45° bladdraai. De stiltest en eerste halen ontbreken dan lokaal. `REC` blijft in het geheugen opnemen als het scherm slaapt.
 - `CAL SAVED` of `CAL FULL`: eerst downloaden. De stick overschrijft niets. De capaciteit is 192.000 metingen, circa 32 minuten bij 100 Hz. Bij `FULL` stopt de opname vanzelf.
 - `CAL PARTIAL` of `CAL ERROR`: download beschikbare volledige blokken, controleer de bestanden en gebruik de stick niet voor een nieuwe meting tot het probleem is opgelost.
 - `CAL PREP`: de opslag is niet leeg en bevat geen herkenbare opname aan het begin. Bereid de stick alleen voor als de oude inhoud weg mag.
 
 **Download** elke stick apart met `python tools/stick_cal.py COM11`. Dit schrijft een CSV in `recordings/calibration/`. Controleer ID, duur en meetwaarden. Download de Tab5-sessie met bijvoorbeeld `python tools/fetch.py COM10 latest`. Bewaar beide stick-CSV’s, de volledige Tab5-sessie, video en deze ingevulde lijst samen.
 
-**Wissen is apart en definitief.** Pas na controle en een reservekopie: kies **Delete CAL** of gebruik `python tools/stick_cal.py COM11 --erase 4BE3`. Vervang `4BE3` door het viercijferige hexadecimale ID van de aangesloten stick. Bij `PREP` is alleen de USB-opdracht beschikbaar. Wacht op `READY`. Herhaal voor de andere stick.
+**Wissen is apart en definitief.** Pas na controle en een reservekopie: kies **Delete CAL** of gebruik `python tools/stick_cal.py COM11 --erase 4BE3`. Vervang `4BE3` door het viercijferige hexadecimale ID van de aangesloten stick. Bij `PREP` is **Delete CAL** niet beschikbaar. Wacht op `READY`. Herhaal voor de andere stick.
 
 De sticks hebben elk een eigen klok. `elapsed_s` telt vanaf het begin van de opname; `stick_us` vanaf het opstarten. Gebruik de sensor-ID en de gelijke hoek-, draai- en hellingspatronen in `S####_oarlive.csv` om de tijden achteraf te koppelen. De ruwe assen staan in g en graden per seconde; de hoeken zijn de gelijktijdige schattingen van de stick. Een lege hoek is geen nulmeting.

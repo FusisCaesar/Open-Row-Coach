@@ -86,8 +86,10 @@ Windows notes:
 
 The install page is built and deployed by `.github/workflows/release.yml`, which
 runs on a `v*` tag or by hand (`gh workflow run release.yml --ref main`). It
-builds all three images, stamps the manifests, attaches the images to the
-GitHub release and deploys the site.
+builds four factory images (`tab5`, `tab5x`, `sticks3`, `sticks3_cal`) and
+attaches them to tagged GitHub releases. The browser installer offers all four
+as split images so users can retain settings. Only the standard `sticks3` gets
+a signed sensor OTA package.
 
 Both the tag and the site need the same build, and the GitHub Pages environment
 only accepts deployments from refs it allows: `main` and `v*` tags. If that
@@ -702,6 +704,15 @@ There is no StickS3 board file yet, so the project builds as an ESP32-S3 dev
 board with the M5Unified library, and the stick runs `NimBLE-Arduino`.
 
 **Optional blade-height calibration.** See the [Dutch crew checklist and USB instructions](stick/kalibratie-nl.md).
+Choose **Oar sensor (StickS3 Calibration)** in the [USB installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration).
+Back up recordings before switching. Leave **Erase device** unchecked to keep
+your Tab5 link. If the stick shows `CAL PREP` after a previous wireless update,
+prepare the recording space using the USB instructions or repeat the install
+with **Erase device** checked. Erasing deletes recordings, settings and pairing.
+The standalone `sticks3_cal.factory.bin` from [GitHub Releases](https://github.com/FusisCaesar/Open-Row-Coach/releases)
+also clears pairing and settings when flashed at `0x0`. The Tab5 cannot install
+or update this variant.
+
 The separate `sticks3_cal` build uses the second app slot and SPIFFS space for one local
 recording (192,000 samples, 32 minutes at 100 Hz). Hold B for two seconds before
 the static checks; verify `REC` on both sticks. An unplugged calibration stick

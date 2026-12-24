@@ -15,7 +15,10 @@ void begin();
 // to stop scanning. Keep the guard alive until the network clients close.
 class Transfer {
 public:
-    explicit Transfer(const char* name);
+    // Exclusive mode also drops the live HR link and closes Wi-Fi on exit
+    // if this transfer brought it up. Other transfers retain their HR stream.
+    enum class Mode { PauseScan, Exclusive };
+    explicit Transfer(const char* name, Mode mode = Mode::PauseScan);
     ~Transfer();
     Transfer(const Transfer&) = delete;
     Transfer& operator=(const Transfer&) = delete;
@@ -24,7 +27,9 @@ public:
 
 private:
     const char* name;
+    const Mode mode;
     bool acquired = false;
+    bool joinedHere = false;
 };
 
 bool transferring();

@@ -54,9 +54,9 @@ jobs:
       - name: Build both OpenRowCoach variants
         run: pio run -e tab5 -e tab5x
 
-      - name: Build the oar sensor (StickS3)
+      - name: Build standard and calibration StickS3 firmware
         working-directory: stick
-        run: pio run -e sticks3
+        run: pio run -e sticks3 -e sticks3_cal
 
       - name: Stage the firmware images
         id: stage
@@ -67,20 +67,16 @@ jobs:
             echo "sign=true" >> "$GITHUB_OUTPUT"
             echo "pin=$OAR_PUBLIC_KEY_HEX" >> "$GITHUB_OUTPUT"
           fi
-          # Keep the single-file factory images for the GitHub Release assets.
-          cp .pio/build/tab5/firmware.factory.bin web/firmware/tab5.factory.bin
-          cp .pio/build/tab5x/firmware.factory.bin web/firmware/tab5x.factory.bin
-          cp stick/.pio/build/sticks3/firmware.factory.bin web/firmware/sticks3.factory.bin
-          # Split images for the browser installer so flashing skips the NVS partition (0x9000..0xe000)
-          # and preserves Wi-Fi, account, sensor, and UI settings across updates.
-          for env in tab5 tab5x; do
-            cp ".pio/build/$env/bootloader.bin" "web/firmware/$env.bootloader.bin"
-            cp ".pio/build/$env/partitions.bin" "web/firmware/$env.partitions.bin"
-            cp ".pio/build/$env/firmware.bin" "web/firmware/$env.firmware.bin"
+          # Releases get factory images. Split browser images skip NVS (0x9000..0xe000).
+          # Keep the recorder's partition table and app separate from standard StickS3 OTA.
+          for env in tab5 tab5x sticks3 sticks3_cal; do
+            build=".pio/build/$env"
+            if [[ "$env" == sticks3* ]]; then build="stick/$build"; fi
+            cp "$build/firmware.factory.bin" "web/firmware/$env.factory.bin"
+            for part in bootloader partitions firmware; do
+              cp "$build/$part.bin" "web/firmware/$env.$part.bin"
+            done
           done
-          cp stick/.pio/build/sticks3/bootloader.bin web/firmware/sticks3.bootloader.bin
-          cp stick/.pio/build/sticks3/partitions.bin web/firmware/sticks3.partitions.bin
-          cp stick/.pio/build/sticks3/firmware.bin web/firmware/sticks3.firmware.bin
           python -c "open('web/firmware/boot_app0.bin','wb').write(open('.pio/build/tab5/firmware.factory.bin','rb').read()[0xe000:0x10000])"
 
       - name: Stamp the manifest version
@@ -100,8 +96,8 @@ jobs:
           else:
               version = "dev-" + version[:7]
 
-          for name in ("manifest-tab5.json", "manifest-tab5x.json", "manifest-sticks3.json"):
-              path = Path("web") / name
+          for variant in ("tab5", "tab5x", "sticks3", "sticks3_cal"):
+              path = Path("web") / f"manifest-{variant}.json"
               data = json.loads(path.read_text(encoding="utf-8"))
               data["version"] = version
               path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -119,6 +115,7 @@ jobs:
           (Path("web") / "ota.json").write_text(json.dumps(ota, indent=2) + "\n", encoding="utf-8")
           print(f"Stamped {version}")
           PY
+          python tests/test_installer.py
 
       - uses: actions/upload-artifact@v4
         with:
@@ -166,7 +163,9 @@ jobs:
         with:
           fail_on_unmatched_files: true
           body: |
-            **Upgrading from v1.19.0?** Update the tablet to fix Bluetooth linking failures after code confirmation. StickS3 sensors already on v1.19.0 do not need reflashing for this fix. If linking fails, the tablet now shows the failing step and Bluetooth status when available.
+            **Tab5 download fix:** Update the tablet to prevent crashes while downloading sensor firmware. The tablet pauses Bluetooth during the transfer and uses external RAM for large Wi-Fi receive buffers. Standard sticks don't need reflashing for this fix.
+
+            **Calibration via USB:** Choose **Oar sensor (StickS3 Calibration)** in the [web installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Back up any recordings first. Leave **Erase device** unchecked to retain the stick's link and settings. If you see **CAL PREP**, follow the storage instructions on the installer page.
 
             **Oar sensors (experimental):** Sticks older than v1.19.0 still broadcast rowing data but need a one-time USB update from the [installer](https://fusiscaesar.github.io/Open-Row-Coach/) to enable management. In Settings → Oar sensors, select the seat and side, then Management to link the stick, change its broadcast rate or confirm power-off.
 
@@ -177,6 +176,7 @@ jobs:
             - `tab5.factory.bin` is the original OpenRowCoach hardware (chip revision below 300), the tested build.
             - `tab5x.factory.bin` is the newer OpenRowCoach (chip revision 300 and above). It has not been run on hardware.
             - `sticks3.factory.bin` is the experimental oar sensor for the M5Stack StickS3.
+            - `sticks3_cal.factory.bin` is the optional StickS3 calibration recorder. Flash over USB at `0x0` only. It replaces the second OTA slot and SPIFFS with recording space. Back up recordings before switching builds. Factory flashing clears pairing and settings.
 
             Built from `${{ github.sha }}`. The installer site at
             https://fusiscaesar.github.io/Open-Row-Coach/ is deployed from the same build.
@@ -184,6 +184,7 @@ jobs:
             web/firmware/tab5.factory.bin
             web/firmware/tab5x.factory.bin
             web/firmware/sticks3.factory.bin
+            web/firmware/sticks3_cal.factory.bin
 
       - name: Upload the installer site
         uses: actions/upload-pages-artifact@v5

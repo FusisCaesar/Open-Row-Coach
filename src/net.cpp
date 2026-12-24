@@ -5,6 +5,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <esp_hosted_os_abstraction.h>
 #include <mbedtls/platform.h>
 
 #include <atomic>
@@ -26,7 +27,7 @@ struct SavedNet {
 
 std::atomic<State> st{State::Off};
 SemaphoreHandle_t radio = nullptr;
-std::atomic<bool> active{false}, joinRequested{false};
+std::atomic<bool> active{false}, joinRequested{false}, leaveRequested{false};
 bool disconnectPending = false;
 SavedNet savedNets[MAX_SAVED];
 int savedN = 0;
@@ -46,6 +47,24 @@ void* tlsCalloc(size_t n, size_t size) {
     if (!n || !size || size > SIZE_MAX / n) return nullptr;
     uint32_t caps = n * size >= 16 * 1024 ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL;
     return heap_caps_calloc(n, size, caps | MALLOC_CAP_8BIT);
+}
+
+// ESP-Hosted 2.13.1 asserts in sdio_read_task if a growing streaming RX
+// buffer doesn't fit alongside the old one (esp-hosted-mcu#243). Use the
+// P4's DMA-capable PSRAM for bursts, not the fragmented internal heap.
+// Only change Hosted allocations; other DMA peripherals can require SRAM.
+decltype(g_hosted_osi_funcs._h_malloc_align) hostedAlloc;
+std::atomic<unsigned> hostedPsramAllocs{0};
+void* hostedDmaAlloc(size_t size, size_t align) {
+    if (!size || !align || size > SIZE_MAX - (align - 1)) return nullptr;
+    const bool small = size <= 2048;  // single packets and register reads
+    if (small) {
+        if (void* p = hostedAlloc(size, align)) return p;
+    }
+    const size_t padded = ((size + align - 1) / align) * align;
+    void* p = heap_caps_aligned_alloc(align, padded, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (p) ++hostedPsramAllocs;
+    return p || small ? p : hostedAlloc(size, align);
 }
 
 // The UI may never wait behind a network request. Only the main loop
@@ -297,6 +316,16 @@ bool startNextAutoJoin(Print& out) {
     return beginJoin(savedNets[idx].ssid, savedNets[idx].pass, out);
 }
 
+// Main loop only, either under Control or on behalf of the transfer owner.
+void stopStation() {
+    disconnectPending = false;
+    autoJoining = false;
+    autoJoinScanning = false;
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    st = State::Off;
+}
+
 bool startConnection(const char* ssid, const char* pass, Print& out) {
     autoJoining = false;
     autoJoinScanning = false;
@@ -334,21 +363,27 @@ bool startConnection(const char* ssid, const char* pass, Print& out) {
 }  // namespace
 
 void begin() {
-    // Process-wide hook: install once before starting any network workers.
-    if (ESP.getPsramSize()) mbedtls_platform_set_calloc_free(tlsCalloc, heap_caps_free);
+    // Install before either BLE or Wi-Fi starts the shared transport.
+    if (ESP.getPsramSize()) {
+        mbedtls_platform_set_calloc_free(tlsCalloc, heap_caps_free);
+        if (!hostedAlloc) {
+            hostedAlloc = g_hosted_osi_funcs._h_malloc_align;
+            g_hosted_osi_funcs._h_malloc_align = hostedDmaAlloc;
+        }
+    }
     WiFi.setHostname(apName);
     radio = xSemaphoreCreateMutex();
     loadSaved();
 }
 
 void logMemory(const char* stage) {
-    Serial.printf("[radio] %s heap=%u largest=%u stackMin=%u\n", stage,
+    Serial.printf("[radio] %s heap=%u largest=%u stackMin=%u sdioPsram=%u\n", stage,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                  (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr), hostedPsramAllocs.load());
 }
 
-Transfer::Transfer(const char* label) : name(label) {
+Transfer::Transfer(const char* label, Mode policy) : name(label), mode(policy) {
     if (!radio || xSemaphoreTake(radio, pdMS_TO_TICKS(15000)) != pdTRUE) {
         Serial.printf("[radio] %s: busy\n", name);
         return;
@@ -357,19 +392,26 @@ Transfer::Transfer(const char* label) : name(label) {
     active = true;
     uint32_t start = millis();
     while (scanWanted && millis() - start < 8000) vTaskDelay(pdMS_TO_TICKS(50));
-    if (server || scanWanted || !hr::pauseForWifi()) {
+    if (server || scanWanted || !hr::pauseForWifi(mode == Mode::Exclusive)) {
         Serial.printf("[radio] %s: radio unavailable\n", name);
         active = false;
         xSemaphoreGive(radio);
         return;
     }
     acquired = true;
-    Serial.printf("[radio] %s: BLE scan paused after %lu ms\n", name, (unsigned long)(millis() - start));
+    Serial.printf("[radio] %s: %s paused after %lu ms\n", name,
+                  mode == Mode::Exclusive ? "BLE scan and links" : "BLE scan", (unsigned long)(millis() - start));
     logMemory(name);
 }
 
 Transfer::~Transfer() {
     if (!acquired) return;
+    if (mode == Mode::Exclusive && joinedHere) {
+        // Keep the radio and BLE pause until the main loop has shut the
+        // temporary station down, including after a failed or timed-out join.
+        leaveRequested = true;
+        while (leaveRequested) vTaskDelay(pdMS_TO_TICKS(10));
+    }
     logMemory(name);
     hr::resumeAfterWifi();
     Serial.printf("[radio] %s: BLE resume requested\n", name);
@@ -380,6 +422,7 @@ Transfer::~Transfer() {
 bool Transfer::ensureConnected(const std::atomic<bool>* cancelled) {
     if (!acquired || (cancelled && *cancelled)) return false;
     if (connected()) return true;
+    if (state() != State::Connecting) joinedHere = true;
     joinRequested = true;
     uint32_t start = millis();
     uint32_t limit = savedN > 1 ? CONNECT_TIMEOUT_MS + 10000 : CONNECT_TIMEOUT_MS + 3000;
@@ -402,6 +445,11 @@ bool connect(const char* ssid, const char* pass, Print& out) {
 }
 
 void loop(Print& out) {
+    if (leaveRequested) {
+        stopStation();
+        leaveRequested = false;
+        return;
+    }
     if (disconnectPending) disconnect();
     if (joinRequested) {
         if (st != State::Connecting && !connected()) startConnection(nullptr, nullptr, out);
@@ -487,11 +535,7 @@ void disconnect() {
     Control control;
     disconnectPending = !control.locked;
     if (disconnectPending) return;
-    autoJoining = false;
-    autoJoinScanning = false;
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-    st = State::Off;
+    stopStation();
 }
 
 void cancelDisconnect() { disconnectPending = false; }
