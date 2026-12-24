@@ -30,6 +30,7 @@ struct Session {
     void* tag = nullptr;
     bool connecting = false, connected = false, closing = false;
     const char* failure = nullptr;
+    int failureCode = 0;
     Mode mode = Mode::Discovering;
     uint16_t conn = NONE, first = 0, last = 0, enroll = 0, rx = 0, tx = 0, txEnd = 0, cccd = 0;
     ble_uuid_any_t serviceId{}, enrollId{}, rxId{}, txId{};
@@ -40,8 +41,11 @@ struct Session {
         return arg == tag && connected && !closing && !failure && h == conn;
     }
 
-    bool fail(const char* why) {
-        if (!failure) failure = why;
+    bool fail(const char* why, int status = 0) {
+        if (!failure) {
+            failure = why;
+            failureCode = status;
+        }
         number = -1;
         if (mode == Mode::Tls) stream.abort();
         return false;
@@ -87,9 +91,9 @@ struct Security {
     }
 } security;
 
-bool fail(const char* why) {
+bool fail(const char* why, int status = 0) {
     Guard lock;
-    return s.fail(why);
+    return s.fail(why, status);
 }
 
 template<class Predicate>
@@ -149,7 +153,7 @@ int gap(ble_gap_event* event, void* arg) {
     if (arg != s.tag || !s.connected) return 0;
     if (event->type == BLE_GAP_EVENT_DISCONNECT && event->disconnect.conn.conn_handle == s.conn) {
         s.connected = false;
-        if (!s.closing) s.fail("Sensor disconnected");
+        if (!s.closing) s.fail("Sensor disconnected", event->disconnect.reason);
         return 0;
     }
     if (s.closing || s.failure) return 0;
@@ -163,13 +167,13 @@ int gap(ble_gap_event* event, void* arg) {
         }
     } else if (event->type == BLE_GAP_EVENT_ENC_CHANGE && event->enc_change.conn_handle == s.conn) {
         if (event->enc_change.status || s.mode != Mode::Pairing || !s.confirmed) {
-            s.fail("Sensor pairing failed");
+            s.fail("Encryption failed", event->enc_change.status);
         } else {
             s.encrypted = true;
         }
     } else if (event->type == BLE_GAP_EVENT_PARING_COMPLETE &&
-               event->pairing_complete.conn_handle == s.conn && event->pairing_complete.status) {
-        s.fail("Sensor pairing failed");
+               event->pairing_complete.conn_handle == s.conn) {
+        if (event->pairing_complete.status) s.fail("Sensor pairing failed", event->pairing_complete.status);
     }
     return 0;
 }
@@ -234,10 +238,10 @@ int descriptor(uint16_t h, const ble_gatt_error* e, uint16_t value, const ble_ga
 }
 
 bool completed(int rc, const char* why) {
-    if (rc) return fail(why);
+    if (rc) return fail(why, rc);
     if (!waitFor([] { return s.result >= 0; }, GATT_MS, why)) return false;
     Guard lock;
-    if (s.result) return s.fail(why);
+    if (s.result) return s.fail(why, s.result);
     s.result = -1;
     return !s.failure;
 }
@@ -325,16 +329,20 @@ bool enroll(const uint8_t* key) {
     const uint16_t h = s.conn;
     if (ble_att_mtu(h) < oarwire::KEY_SIZE + 3) return fail("MTU too small for linking");
     security.numericComparison();
-    if (ble_gap_security_initiate(h)) return fail("Cannot start pairing");
+    int rc = ble_gap_security_initiate(h);
+    if (rc) return fail("Cannot start pairing", rc);
     if (!waitFor([] { return s.confirmed; }, PAIR_MS, "Comparison timed out")) return false;
     ble_sm_io io{};
     io.action = BLE_SM_IOACT_NUMCMP;
     io.numcmp_accept = 1;
-    if (ble_sm_inject_io(h, &io)) return fail("Comparison failed");
+    rc = ble_sm_inject_io(h, &io);
+    if (rc) return fail("Comparison failed", rc);
     if (!waitFor([] { return s.encrypted; }, PAIR_MS, "Pairing timed out")) return false;
     ble_gap_conn_desc desc{};
     const auto& sec = desc.sec_state;
-    if (ble_gap_conn_find(h, &desc) || !sec.encrypted || !sec.authenticated || sec.bonded || sec.key_size != 16)
+    rc = ble_gap_conn_find(h, &desc);
+    if (rc) return fail("Cannot read security state", rc);
+    if (!sec.encrypted || !sec.authenticated || sec.bonded || sec.key_size != 16)
         return fail("Unauthenticated sensor");
     {
         Guard lock;
@@ -377,8 +385,19 @@ void cancel() {
 }
 
 const char* error() {
-    Guard lock;
-    return s.failure ? s.failure : "";
+    // Only the radio worker consumes this text. Format outside the GAP lock.
+    static char detail[80];
+    const char* why;
+    int status;
+    {
+        Guard lock;
+        why = s.failure;
+        status = s.failureCode;
+    }
+    if (!why) return "";
+    if (!status) return why;
+    snprintf(detail, sizeof(detail), "%s (0x%x)", why, unsigned(status));
+    return detail;
 }
 
 void disconnect() {
