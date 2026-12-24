@@ -645,6 +645,15 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
 
     char paths[8][96];
     int count = recordings::listFiles(number, paths, 8);
+    // Raw calibration data is local to the card / USB export, not part
+    // of the analysis service's session format.
+    for (int i = count - 1; i >= 0; --i) {
+        size_t len = strlen(paths[i]);
+        if (len >= 12 && !strcasecmp(paths[i] + len - 12, "_oardiag.csv")) {
+            --count;
+            if (i != count) strlcpy(paths[i], paths[count], sizeof(paths[i]));
+        }
+    }
     if (count <= 0) {
         setStatus("No files found for session", true);
         return false;

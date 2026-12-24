@@ -3,8 +3,8 @@
 // What an oar sensor (M5Stack StickS3, see stick/) broadcasts, and what OpenRowCoach listens for.
 // Shared by both firmwares: the stick build adds ../src to its include path.
 //
-// The stick never connects. It puts this struct in the manufacturer data of a non-connectable
-// advertisement every 50 ms. Everything about the last stroke is repeated in every packet until the
+// Telemetry uses manufacturer data in advertisements, independent of optional
+// control connections. Everything about the last stroke is repeated until the
 // next stroke, so a lost packet costs nothing. All fields are little endian.
 //
 // The stick keeps its own clock (`ms`, milliseconds since it started). Stroke times are sent as
@@ -26,6 +26,7 @@ constexpr uint8_t FLAG_BUTTON = 0x01;   // button A is down right now: used to p
 constexpr uint8_t FLAG_ZEROED = 0x02;   // the oar angle has been zeroed square to the boat
 constexpr uint8_t FLAG_STROKE = 0x04;   // the stroke fields below hold a real stroke
 constexpr uint8_t FLAG_AUTO_ZERO = 0x10;  // with FLAG_ZEROED: the stick found square itself, from the boat's surge
+constexpr uint8_t FLAG_CONTROL = 0x20;  // supports the separate authenticated control service
 
 constexpr uint16_t AGO_NONE = 0xFFFF;   // time too long ago to send
 
@@ -92,10 +93,29 @@ struct Packet2 {
 };
 #pragma pack(pop)
 
+// Calibration sticks interleave one diagnostic after three ordinary v2 pages.
+// This is a separate packet, never a stroke page or a pairing request. Its
+// timestamp is the IMU sample time; accel and gyro alternate, not simultaneous.
+constexpr uint8_t DIAGNOSTIC = 3;
+constexpr uint8_t DIAG_GYRO = 1, DIAG_STILL = 2, DIAG_REC = 4, DIAG_AXIS = 8;
+constexpr uint8_t DIAG_DRIVE = 16, DIAG_RECOVERY = 32;
+#pragma pack(push, 1)
+struct Diagnostic {
+    uint8_t magic, version;
+    uint16_t id;
+    uint32_t ms;
+    uint8_t flags;
+    int8_t shaft[3];  // learned axis, 127 counts/unit; absent until DIAG_AXIS
+    int16_t up[3];    // gyro-propagated gravity reference, 16384 counts/unit
+    int16_t raw[3];   // accel at 2048/g or gyro at 16/(deg/s)
+};
+#pragma pack(pop)
+
 // Manufacturer data is a 2 byte company id and then the packet. With the 3 byte flags field a legacy
 // advertisement has 31 - 3 - 4 = 24 bytes left for the packet.
 static_assert(sizeof(Packet) == 24, "the packet must fit a legacy advertisement");
 static_assert(sizeof(Packet2) == 24, "the packet must fit a legacy advertisement");
+static_assert(sizeof(Diagnostic) == 24, "the packet must fit a legacy advertisement");
 
 // Finds a packet of the given version in a raw advertisement payload (a list of length, type, data
 // fields). Returns false when it is not one of ours. `out` is only written on success.
@@ -121,6 +141,7 @@ inline bool parseAs(const uint8_t* p, size_t len, uint8_t version, P& out) {
 
 inline bool parse(const uint8_t* p, size_t len, Packet& out) { return parseAs(p, len, VERSION, out); }
 inline bool parse(const uint8_t* p, size_t len, Packet2& out) { return parseAs(p, len, VERSION_2, out); }
+inline bool parse(const uint8_t* p, size_t len, Diagnostic& out) { return parseAs(p, len, DIAGNOSTIC, out); }
 
 // Four hex digits, the way the stick shows its id and OpenRowCoach lists it. `out` needs 5 bytes.
 inline void idText(uint16_t id, char* out) {

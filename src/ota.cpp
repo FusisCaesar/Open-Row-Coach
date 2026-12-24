@@ -20,6 +20,7 @@
 #include "logger.h"
 #include "metrics.h"
 #include "net.h"
+#include "oar_cache.h"
 #include "ota_version.h"
 
 #ifndef FW_VERSION
@@ -353,6 +354,7 @@ void workerTask(void*) {
             setStatus("Couldn't connect to Wi-Fi", true);
         } else if (k == JobKind::Check) {
             fetchManifest(false);
+            oarcache::checkWhileConnected();  // independent of the Tab5 version and manifest
         } else if (k == JobKind::Install) {
             doInstall();
         }
@@ -366,6 +368,7 @@ void workerTask(void*) {
 }
 
 bool startJob(JobKind k) {
+    if (oarcache::view().busy) return false;
     xSemaphoreTake(mtx, portMAX_DELAY);
     if (job != JobKind::None) {
         xSemaphoreGive(mtx);
@@ -391,6 +394,7 @@ void begin() {
     mtx = xSemaphoreCreateMutex();
     // Confirm the current OTA slot is healthy so the bootloader won't roll back.
     esp_ota_mark_app_valid_cancel_rollback();
+    oarcache::begin();
 }
 
 const char* currentVersion() { return FW_VERSION; }
@@ -415,7 +419,10 @@ void checkWhileConnected() {
     xSemaphoreTake(mtx, portMAX_DELAY);
     bool running = job != JobKind::None;
     xSemaphoreGive(mtx);
-    if (!running) fetchManifest(true);
+    if (!running) {
+        fetchManifest(true);
+        oarcache::checkWhileConnected();
+    }
 }
 
 bool install() { return startJob(JobKind::Install); }

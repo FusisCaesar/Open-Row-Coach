@@ -12,6 +12,7 @@
 #include "board.h"
 #include "logger.h"
 #include "oar_assignments.h"
+#include "oar_control.h"
 #include "oar_protocol.h"
 #include "oar_strokes.h"
 
@@ -76,6 +77,8 @@ struct Sensor {
     ArcCentre centre;
     int64_t learnAfterUs = 0;
     float feather = NAN, tilt = NAN;  // the blade now, version 2 sticks
+    oarproto::Diagnostic diagnostic{};
+    uint32_t diagnosticMs = 0, generation = 0;
     Pending pend;
     uint32_t pktCount = 0, rateStartMs = 0;
     float pps = 0;
@@ -118,6 +121,8 @@ public:
 
 void resetClock(Sensor& s) {
     s.init = false;
+    ++s.generation;
+    s.diagnostic = {};
     s.centre = ArcCentre{};
     s.learnAfterUs = 0;
     s.offsetUs = 0;
@@ -152,8 +157,11 @@ bool saveMapping(const Assignments& next, int seat) {
     if (!saved) return false;
     nvs_backup::markDirty();
 #endif
-    for (int k = 0; k < MAX_SENSORS; ++k)
-        if (mapping.slots[k].id != next.slots[k].id) resetSensor(k);
+    for (int k = 0; k < MAX_SENSORS; ++k) {
+        if (mapping.slots[k].id == next.slots[k].id) continue;
+        resetSensor(k);
+        oarctl::assign(k, next.slots[k].id);
+    }
     mapping = next;
     seats[seat] = Seat{};
     spreadHead = spreadN = 0;
@@ -577,6 +585,17 @@ void simTick(uint32_t nowMs) {
         }
         if (slot.seat == 0 && slot.starboard && nowMs % 60000 >= 48000) continue;
         ingest2(k, p, -55 - 3 * k, board::nowUs());
+        auto& d = sensors[k].diagnostic;
+        d.id = p.id;
+        d.ms = p.ms;
+        d.flags = oarproto::DIAG_AXIS | (ph < SIM_DRIVE_FRAC ? oarproto::DIAG_DRIVE : oarproto::DIAG_RECOVERY);
+        d.shaft[0] = 127;
+        float el = tilt * 0.017453293f, roll = (90 - feather) * 0.017453293f;
+        d.up[0] = lroundf(16384 * sinf(el));
+        d.up[1] = lroundf(16384 * cosf(el) * sinf(roll));
+        d.up[2] = lroundf(16384 * cosf(el) * cosf(roll));
+        for (int i = 0; i < 3; ++i) d.raw[i] = d.up[i] / 8;
+        sensors[k].diagnosticMs = nowMs;
     }
 }
 #endif
@@ -610,6 +629,7 @@ void begin() {
     }
     prefs.end();
 #endif
+    for (int k = 0; k < MAX_SENSORS; ++k) oarctl::assign(k, mapping.slots[k].id);
     countPaired();
 }
 
@@ -738,6 +758,31 @@ View view() {
     return v;
 }
 
+Probe probe(int seat, Side side) {
+    Lock lock;
+    Probe out;
+    int k = mapping.index(seat, side);
+    if (k < 0) return out;
+    const Sensor& s = sensors[k];
+    uint32_t now = millis();
+    out.id = mapping.slots[k].id;
+    out.generation = s.generation;
+    if (s.heard) out.ageMs = now - s.lastRecvMs;
+    out.stickMs = s.last32;
+    out.battery = s.battery;
+    out.rssi = s.rssi;
+    out.zeroed = s.zeroed;
+    out.sweep = s.angle;
+    out.feather = s.feather;
+    out.tilt = s.tilt;
+    const Rec& last = s.ring[(s.ringHead + RING - 1) % RING];
+    out.catchUs = last.catchUs;
+    out.finishUs = last.finishUs;
+    out.packet = s.diagnostic;
+    if (out.packet.id) out.diagnosticAgeMs = now - s.diagnosticMs;
+    return out;
+}
+
 void toggleLineUp() {
     Lock lock;
     lineUp = !lineUp;
@@ -758,12 +803,14 @@ bool calibrateFan(int seat, bool manual, Side side) {
 }
 
 bool setMode(int seat, Side existingSide) {
+    if (oarctl::busy()) return false;
     Lock lock;
     Assignments next = mapping;
     return next.setMode(seat, existingSide) && saveMapping(next, seat);
 }
 
 bool startPairing(int seat, Side side) {
+    if (oarctl::busy()) return false;
     Lock lock;
     if (!mapping.canAssign(seat, side)) return false;
     pairStartMs = millis();
@@ -784,6 +831,7 @@ void cancelPairing() {
 }
 
 void forget(int seat, Side side) {
+    if (oarctl::busy()) return;
     Lock lock;
     int k = mapping.index(seat, side);
     if (k < 0) return;
@@ -816,13 +864,24 @@ size_t describe(char* out, size_t n) {
 }
 
 void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* payload, size_t len) {
-    (void)addr;
-    (void)addrType;
     if (!mutex) return;
     oarproto::Packet p;
     oarproto::Packet2 p2;
     bool v2 = oarproto::parse(payload, len, p2);
-    if (!v2 && !oarproto::parse(payload, len, p)) return;
+    if (!v2 && !oarproto::parse(payload, len, p)) {
+        oarproto::Diagnostic d;
+        if (!oarproto::parse(payload, len, d) || !d.id) return;
+        Lock lock;
+        int k = mapping.find(d.id);
+        if (k < 0) return;
+        Sensor& s = sensors[k];
+        // Never advance the stroke clock or refresh a stale v2 stream.
+        if (!s.init || abs((int32_t)(d.ms - s.last32)) > 1500 ||
+            (s.diagnostic.id && (int32_t)(d.ms - s.diagnostic.ms) <= 0)) return;
+        s.diagnostic = d;
+        s.diagnosticMs = millis();
+        return;
+    }
     uint16_t id = v2 ? p2.id : p.id;
     uint8_t flags = v2 ? p2.flags : p.flags;
     int64_t recvUs = board::nowUs();
@@ -836,6 +895,7 @@ void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* pa
         if (next.assign(ps, pairSide, id) >= 0 && saveMapping(next, ps))
             Serial.printf("[oars] seat %d is stick %04X (rssi %d)\n", ps + 1, id, rssi);
     } else if (k >= 0) {
+        oarctl::observe(k, addr, addrType, v2 && (flags & oarproto::FLAG_CONTROL));
         if (v2) ingest2(k, p2, rssi, recvUs);
         else ingest(k, p, rssi, recvUs);
     }

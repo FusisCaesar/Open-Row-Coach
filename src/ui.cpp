@@ -26,6 +26,8 @@
 #include "navigation.h"
 #include "net.h"
 #include "oars.h"
+#include "oar_control_ui.h"
+#include "oar_test_ui.h"
 #include "ota.h"
 #include "press_feedback.h"
 #include "remote.h"
@@ -678,6 +680,11 @@ void drawButtons(const metrics::View& v) {
     }
     if (screen == Screen::Maps) {
         drawMapsButtons();
+        return;
+    }
+    if (oarcontrolui::locked()) {
+        for (int i = 0; i < 4; ++i) drawButton(i, "", false);
+        drawButton(4, "BACK", oarcontrolui::canBack());
         return;
     }
     const Settings& s = settings::get();
@@ -3270,7 +3277,11 @@ void cancelPlaceSegment();
 void setScreen(Screen next) {
     if (next == screen) return;
     pending = {};
-    if (screen == Screen::OarSeats) cancelOarPairing();
+    if (screen == Screen::OarSeats) {
+        cancelOarPairing();
+        if (oartestui::visible()) oartestui::close();
+        if (oarcontrolui::visible()) oarcontrolui::close();
+    }
     raceStart.offer(-1);
     if (segPlacing && next != Screen::Map) cancelPlaceSegment();
     if (screen == Screen::Maps) {
@@ -4204,6 +4215,7 @@ void finishRace() {
     race.maxHr = v.maxHr;
     if (session >= 0) snprintf(race.saved, sizeof(race.saved), "S%04d", session);
     else snprintf(race.saved, sizeof(race.saved), "NO CARD");
+    if (oarcontrolui::visible()) oarcontrolui::close();
     race.open = true;
     menuOpen = false;
     pending = {};
@@ -4289,6 +4301,7 @@ constexpr int CREW_TABLE_X = 328;
 constexpr int CREW_BAR_W = 240, CREW_BAR_H = 14;
 constexpr float CREW_BAR_MS = 80.0f;  // a full half bar
 constexpr int SEATS_HEAD = 80, SEATS_ROW = 60, SEATS_BTN_W = 170;
+constexpr int MANAGE_X = 508, MANAGE_W = 206;
 constexpr int ZERO_X = 730, AUTO_X = 896, ZERO_W = 150;
 constexpr int MODE_Y = 96, SIDE_Y = 192, SIDE_H = 128, OAR_BTN_H = 68;
 constexpr int PAIR_X = W - 24 - SEATS_BTN_W;
@@ -4321,6 +4334,17 @@ void openOarSeats() {
 }
 
 void closeOarSeats() {
+    if (oarcontrolui::visible()) {
+        oarcontrolui::back();
+        forceRedraw = true;
+        return;
+    }
+    if (oartestui::visible()) {
+        forceRedraw = true;
+        if (oartestui::back()) return;
+        oartestui::close();
+        if (oarDetail >= 0) return;
+    }
     if (oarDetail >= 0) {
         cancelOarPairing();
         oarDetail = -1;
@@ -4889,6 +4913,8 @@ void drawCrew() {
     const int catchX = 500, finishX = 760, arcR = 1110, drR = W - 24;
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextColor(th->label);
+    c.setTextDatum(middle_left);
+    c.drawString("Seat  >", CREW_TABLE_X, CREW_HEAD + CREW_COLS / 2);
     c.setTextDatum(middle_center);
     c.drawString(i18n::tr(i18n::PhaseCatch), catchX + CREW_BAR_W / 2, CREW_HEAD + CREW_COLS / 2);
     c.drawString(i18n::tr(i18n::PhaseFinish), finishX + CREW_BAR_W / 2, CREW_HEAD + CREW_COLS / 2);
@@ -5015,6 +5041,7 @@ struct OarButton {
 
 constexpr OarButton SWEEP_BTN{24, MODE_Y, 268}, SCULL_BTN{312, MODE_Y, 240};
 constexpr OarButton PORT_BTN{312, MODE_Y, 440}, STARBOARD_BTN{772, MODE_Y, 484};
+constexpr OarButton DETAILS_BTN{956, 469, 300};
 
 void oarStatus(char* text, size_t n, const oars::SensorView& s, bool signal) {
     if (!s.paired) snprintf(text, n, "Not paired");
@@ -5100,20 +5127,21 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
         c.drawString(oarSideName(side), 24, mid);
         oarStatus(info, sizeof(info), s, true);
         c.setTextColor(wait ? th->accent : oarStatusColor(s));
-        c.drawString(wait ? "Waiting for button..." : info, 220, s.online ? mid - 17 : mid);
+        c.drawString(wait ? "Waiting for button..." : info, 196, s.online ? mid - 17 : mid);
         if (s.online) {
             snprintf(info, sizeof(info), "Stick: %s   OpenRowCoach: %s",
                      s.autoZero ? "auto" : s.zeroed ? "manual" : "not zeroed",
                      !v.lineUp ? "raw" : s.localZero ? "manual" : s.aligned ? "aligned" : "learning");
             c.setFont(&fonts::FreeSans9pt7b);
             c.setTextColor(th->label);
-            c.drawString(info, 220, mid + 18);
+            c.drawString(info, 196, mid + 18);
             if (!pairing) {
                 bool armed = k == armedRow;
                 OarButton{ZERO_X, by, ZERO_W}.draw(c, armed ? "CONFIRM" : "ZERO", v.lineUp && s.localZero, armed);
                 OarButton{AUTO_X, by, ZERO_W}.draw(c, "AUTO", v.lineUp && !s.localZero);
             }
         }
+        if (s.paired && !pairing) OarButton{MANAGE_X, by, MANAGE_W}.draw(c, "MANAGEMENT");
         if (wait) OarButton{CANCEL_X, by, SEATS_BTN_W}.draw(c, "CANCEL", true);
         else if (!pairing) OarButton{PAIR_X, by, SEATS_BTN_W}.draw(c, s.paired ? "FORGET" : "PAIR");
     }
@@ -5121,13 +5149,27 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextColor(th->label);
     c.setTextDatum(middle_left);
+    if (seat.paired && !pairing) DETAILS_BTN.draw(c,"DETAILS / TEST",true);
+    c.setTextDatum(middle_left);
+    c.setTextColor(th->label);
+    c.setFont(&fonts::FreeSans9pt7b);
     c.drawString("Tap PAIR, then press the button on the stick for that oar.", 24, 482);
     c.setFont(&fonts::FreeSans9pt7b);
     c.drawString(i18n::tr(i18n::CrewZeroHelp), 24, 526);
 }
 
 void drawSeats() {
+    if (oartestui::visible()) {
+        oartestui::draw(wifiC,{th->bg,th->fg,th->label,th->accent,th->dim,th->btn,th->btnText,th->warn,th->ok});
+        fb::push(wifiC,0,BAR_H);
+        return;
+    }
     oars::View v = oars::view();
+    if (oarcontrolui::visible()) {
+        oarcontrolui::draw(wifiC, {th->bg,th->fg,th->label,th->accent,th->dim,th->btn,th->btnText,th->warn,th->ok}, v);
+        fb::push(wifiC, 0, BAR_H);
+        return;
+    }
     int armedRow = -1;
     uint32_t h = 2166136261u;
     auto mix = [&](int32_t x) { h = (h ^ (uint32_t)x) * 16777619u; };
@@ -5185,6 +5227,14 @@ void drawSeats() {
 
 void onSeatsTap(int x, int y, const TapConfirm& previous) {
     int cy = y - BAR_H;
+    if (oarcontrolui::visible()) {
+        oarcontrolui::tap(x, cy, oars::view());
+        return;
+    }
+    if (oartestui::visible()) {
+        oartestui::tap(x,cy);
+        return;
+    }
     if (cy < SEATS_HEAD) return;
     if (oarDetail < 0) {
         int row = (cy - SEATS_HEAD) / SEATS_ROW;
@@ -5194,6 +5244,10 @@ void onSeatsTap(int x, int y, const TapConfirm& previous) {
     oars::View v = oars::view();
     const int i = oarDetail;
     const auto& seat = v.seat[i];
+    if (seat.paired && v.pairingSeat < 0 && DETAILS_BTN.hit(x,cy)) {
+        oartestui::open(i,seat.sculling);
+        return;
+    }
     if (cy < SIDE_Y) {
         if (v.pairingSeat >= 0) return;
         oars::Side mode;
@@ -5216,6 +5270,10 @@ void onSeatsTap(int x, int y, const TapConfirm& previous) {
             cancelOarPairing();
             showHint("Pairing cancelled");
         }
+        return;
+    }
+    if (s.paired && OarButton{MANAGE_X, by, MANAGE_W}.hit(x, cy)) {
+        oarcontrolui::open(i, side, s.id);
         return;
     }
     char msg[48];
@@ -5347,7 +5405,7 @@ void menuCellRect(int j, int& x, int& y) {
 }
 
 void openMenu() {
-    if (race.open || menuOpen) return;
+    if (race.open || menuOpen || oarcontrolui::locked()) return;
     menuOpen = true;
     dragging = false;
     dragKind = DragKind::None;
@@ -5532,6 +5590,10 @@ void handleRemote(remote::Event e) {
         dismissRace();
         return;
     }
+    if (oarcontrolui::locked()) {
+        if (e == Event::Single || e == Event::Double) closeOarSeats();
+        return;
+    }
     if (menuOpen) closeMenu();
     switch (e) {
         case Event::Single: nextScreen(); break;
@@ -5640,6 +5702,12 @@ void onTap(int x, int y) {
         onMenuTap(x, y, previous);
         return;
     }
+    // Keep comparisons and transfers visible. BACK dismisses prompts; the queue
+    // has its own cancel button. Session controls return when the operation ends.
+    if (oarcontrolui::locked() && (y < BAR_H || y >= BTN_Y)) {
+        if (y >= BTN_Y && x / BTN_W == 4) closeOarSeats();
+        return;
+    }
     // Centre of the top bar is the GPS status. Tap it for diagnostics.
     if (y < BAR_H && x >= 220 && x < 1000) {
         if (screen == Screen::Gps) closeGps();
@@ -5674,6 +5742,18 @@ void onTap(int x, int y) {
     if (screen == Screen::Crew && y >= BAR_H && y < BAR_H + CREW_HEAD &&
         x >= LINE_UP_X && x < LINE_UP_X + LINE_UP_W) {
         oars::toggleLineUp();
+        return;
+    }
+    if (screen == Screen::Crew && x >= CREW_TABLE_X &&
+        y >= BAR_H + CREW_HEAD + CREW_COLS && y < BAR_H + EFF_H) {
+        int row = (y - BAR_H - CREW_HEAD - CREW_COLS) / CREW_ROW;
+        auto seats = oars::view();
+        for (int i=oars::MAX_SEATS-1; i>=0; --i) {
+            if (!seats.seat[i].paired || row-- != 0) continue;
+            openOarSeats();
+            oartestui::open(i,seats.seat[i].sculling);
+            break;
+        }
         return;
     }
     if (screen == Screen::OarSeats && y < BTN_Y) {
@@ -6094,6 +6174,10 @@ void command(char c) {
         if (c == 'N') dismissRace();
         return;
     }
+    if (oarcontrolui::locked()) {
+        if (c == 'N') closeOarSeats();
+        return;
+    }
     if (menuOpen) closeMenu();
     switch (c) {
         case 'N': nextScreen(); break;
@@ -6318,6 +6402,7 @@ void loop() {
         }
     }
 
+    if (oartestui::visible()) oartestui::update();
     if (millis() - lastFrame < cfg::UI_FRAME_MS && !forceRedraw) return;
     lastFrame = millis();
 

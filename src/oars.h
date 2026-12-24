@@ -2,10 +2,11 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "oar_protocol.h"
 
 // Oar sensors: one M5Stack StickS3 per measured oar, firmware in stick/.
 //
-// The sticks never connect. Each broadcasts its oar angle and, for every stroke, when its catch and
+// No connection is needed for rowing. Each broadcasts its oar angle and, for every stroke, when its catch and
 // finish were (oar_protocol.h). OpenRowCoach listens with the scan that already runs in the hr task, which
 // owns the Bluetooth stack; this module parses the packets, keeps the clocks of the sticks and the
 // OpenRowCoach together, and compares every seat with the reference seat: the highest numbered seat that is
@@ -74,6 +75,20 @@ void begin();
 void update();
 
 View view();
+
+// Read one physical sensor, never the combined seat. Keep this out of
+// View: most screens don't need IMU packets for all eight seats.
+struct Probe {
+    uint16_t id = 0;
+    uint32_t ageMs = UINT32_MAX, diagnosticAgeMs = UINT32_MAX;
+    uint32_t stickMs = 0, generation = 0;
+    int battery = -1, rssi = 0;
+    bool zeroed = false;
+    float sweep = 0, feather = 0, tilt = 0;
+    int64_t catchUs = 0, finishUs = 0;
+    oarproto::Diagnostic packet{};
+};
+Probe probe(int seat, Side side);
 
 // Local display only. Sticks broadcast; these do not send a command or change recordings.
 void toggleLineUp();
