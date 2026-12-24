@@ -64,6 +64,26 @@
         color: var(--muted);
         font-size: 0.95rem;
       }
+      .choice p:last-child {
+        margin-bottom: 0;
+      }
+      button[slot="activate"] {
+        max-width: 100%;
+        padding: 0.65rem 0.9rem;
+        border: 1px solid var(--text);
+        border-radius: 8px;
+        background: var(--text);
+        color: var(--card);
+        font: 600 1rem/1.35 "Segoe UI", sans-serif;
+        cursor: pointer;
+      }
+      button[slot="activate"]:hover {
+        opacity: 0.85;
+      }
+      button[slot="activate"]:focus-visible {
+        outline: 3px solid var(--muted);
+        outline-offset: 3px;
+      }
       a {
         color: inherit;
       }
@@ -74,7 +94,8 @@
       <h1>Install OpenRowCoach</h1>
       <p class="lead">
         Use Chrome or Edge on a computer, and a USB-C cable that carries data.
-        Plug in OpenRowCoach, then press the button that matches it.
+        Connect one device at a time. Choose your tablet below or
+        <a href="#sticks">skip to StickS3 sensors</a>.
       </p>
 
       <div class="choices">
@@ -94,11 +115,11 @@
         </div>
       </div>
 
-      <h2>Oar sensor (experimental)</h2>
+      <h2 id="sticks">Oar sensors (experimental)</h2>
       <p class="lead">
-        One M5Stack StickS3 goes on the oar of each rower. Plug the stick in
-        (not OpenRowCoach) and press the button. Flash every stick the same way;
-        each one gets its own id from its hardware, shown on its screen.
+        Connect the StickS3, not the tablet. Back up recordings before switching
+        firmware. Leave <strong>Erase device</strong> unchecked to keep the
+        stick’s settings and Tab5 link.
       </p>
       <div class="choices">
         <div class="choice">
@@ -107,10 +128,24 @@
             <span slot="unsupported">Use Chrome or Edge on a computer.</span>
           </esp-web-install-button>
           <p>
-            Flash OpenRowCoach from this same page so both speak the same protocol.
-            Pairing, mounting and zeroing are in the
-            <a href="https://github.com/FusisCaesar/Open-Row-Coach#oar-sensors-experimental">project readme</a>.
-            Erasing is fine: the stick keeps nothing that matters.
+            Standard firmware for rowing. Supports wireless updates from the Tab5.
+            <a href="https://github.com/FusisCaesar/Open-Row-Coach#oar-sensors-experimental">Pairing and mounting guide</a>
+          </p>
+        </div>
+        <div class="choice" id="calibration">
+          <esp-web-install-button manifest="manifest-sticks3_cal.json">
+            <button slot="activate">Oar sensor (StickS3 Calibration)</button>
+            <span slot="unsupported">Use Chrome or Edge on a computer.</span>
+          </esp-web-install-button>
+          <p>
+            Records raw motion for blade-height tests. Uses the wireless update
+            slot for recording, so updates require USB.
+          </p>
+          <p>
+            Look for <strong>CAL READY</strong>. If you see <strong>CAL PREP</strong>,
+            <a href="https://github.com/FusisCaesar/Open-Row-Coach/blob/main/stick/kalibratie-nl.md#techniek--thuis-voorbereiden-en-uitlezen">prepare storage over USB</a>
+            or reinstall with <strong>Erase device</strong> checked. Erasing
+            deletes all recordings and settings. Link the stick again afterwards.
           </p>
         </div>
       </div>
@@ -118,7 +153,7 @@
       <h2>If it does not start</h2>
       <ul>
         <li>If no port appears, hold the boot button while resetting OpenRowCoach, then try again.</li>
-        <li>If the screen stays black after flashing, flash the other button. A wrong pick can be flashed over.</li>
+        <li>If the tablet screen stays black after flashing, try the other tablet revision.</li>
         <li>If no port appears for a StickS3, put it in download mode as described in M5Stack's StickS3 documentation, then try again.</li>
       </ul>
       <p>

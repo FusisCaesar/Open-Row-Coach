@@ -109,7 +109,9 @@ const char* recover() {
 }
 
 void scan(void*) {
-    status(recover(), true);
+    const char* result = recover();
+    Serial.printf("[oar-update] boot: %s %s\n", result, view().cached);
+    status(result, true);
     vTaskDelete(nullptr);
 }
 
@@ -168,6 +170,7 @@ const char* save() {
     if (auto error = checkRelease(h)) return error;
     if (!view().available) return "Cached sensor firmware is up to date";
     if (recording()) return RECORDING;
+    Serial.printf("[oar-update] downloading %s (%u bytes)\n", h.version, (unsigned)h.size);
     status("Downloading sensor firmware...");
     int next = active == 0 ? 1 : 0;
     File f = SD_MMC.open(SLOT[next], FILE_WRITE);
@@ -187,17 +190,14 @@ const char* save() {
 
 void worker(void*) {
     const char* result;
-    bool disconnect = false;
     {
-        net::Transfer transfer("oar-update");
+        net::Transfer transfer("oar-update", net::Transfer::Mode::Exclusive);
         if (!transfer || oarctl::busy() || ota::busy()) result = "Radio busy - try again";
         else if (recording()) result = RECORDING;
-        else {
-            disconnect = !net::connected();
-            result = transfer.ensureConnected() ? save() : "Could not connect to Wi-Fi";
-        }
+        else if (!transfer.ensureConnected()) result = "Could not connect to Wi-Fi";
+        else result = save();
     }
-    if (disconnect) net::disconnect();
+    Serial.printf("[oar-update] %s (%d%%)\n", result, view().percent);
     status(result, true);  // only release the cache after Wi-Fi clients and guard are gone
     vTaskDelete(nullptr);
 }

@@ -99,10 +99,23 @@ class SignOarTest(unittest.TestCase):
         self.assertEqual(header[36:68], hashlib.sha256(image).digest())
         with self.assertRaises(ValueError):
             sign_oar.sign_header((folder / factory).read_bytes(), "1.2.3", self.key, self.pin)
-        calibration = builds / "sticks3_cal" / "partitions.bin"
-        if calibration.exists():
-            with self.assertRaises(ValueError):
-                sign_oar.check_layout(calibration.read_bytes())
+
+    def test_calibration_factory_image_is_usb_only(self):
+        root = Path(__file__).resolve().parents[1]
+        staged = root / "web" / "firmware"
+        if (staged / "sticks3.firmware.bin").exists():
+            factory = staged / "sticks3_cal.factory.bin"
+        else:
+            factory = root / "stick" / ".pio" / "build" / "sticks3_cal" / "firmware.factory.bin"
+            if not factory.exists():
+                self.skipTest("no calibration build or staged installer")
+        image = factory.read_bytes()
+        partitions = image[0x8000:0x9000]
+        recorder = struct.pack("<HBBII16s", 0x50AA, 1, 0x40, 0x340000, 0x4B0000, b"oarcal")
+        self.assertIn(recorder, partitions)
+        self.assertEqual(image[0x10000:0x10001], b"\xe9")
+        with self.assertRaises(ValueError):
+            sign_oar.check_layout(partitions)
 
 
 if __name__ == "__main__":
