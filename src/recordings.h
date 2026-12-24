@@ -20,8 +20,9 @@ struct Info {
     uint32_t startUtc;          // from info.csv, for comparison with the analysis app
     bool hasImu;
     bool ambiguous;            // mixed labels or unexpected files: no bulk actions
+    bool hasDiagnostics;       // even a short static measurement may be intentional
 
-    constexpr bool shortSession() const { return !ambiguous && durationS > 0 && durationS < 30; }
+    constexpr bool shortSession() const { return !ambiguous && !hasDiagnostics && durationS > 0 && durationS < 30; }
     constexpr bool uploadable() const { return !ambiguous && hasImu; }
 };
 

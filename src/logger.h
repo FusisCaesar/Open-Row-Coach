@@ -8,9 +8,9 @@
 
 namespace logger {
 
-// Oars, OarLive and Raw are opened lazily, on their first line: a session without oar sensors or raw
+// Oar and raw streams are opened lazily, on their first line: a session without oar sensors or raw
 // logging has no such file. Everything before Oars is opened when the session starts. Raw must stay last.
-enum class Stream : uint8_t { Strokes = 0, Seconds, Laps, Info, Oars, OarLive, Raw, Count };
+enum class Stream : uint8_t { Strokes = 0, Seconds, Laps, Info, Oars, OarLive, OarDiag, Raw, Count };
 
 bool begin();
 bool sdReady();
@@ -33,6 +33,7 @@ bool rawActive();
 // Non-blocking; lines are dropped (and counted) if the queue is full.
 void write(Stream s, const char* line);
 uint32_t dropped();
+bool diagnosticError();
 
 // Waits until everything queued so far, including the end of a session, is written and flushed to the card.
 // Call it before a restart or power off. False if the logger did not finish within timeoutMs.

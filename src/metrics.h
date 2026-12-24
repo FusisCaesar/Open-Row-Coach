@@ -30,6 +30,7 @@ struct View {
     float avgSplit = 0;    // s / 500 m, session
     float avgRate = 0;     // spm, session
     int strokes = 0;       // session
+    int64_t lastCatchUs = 0;  // hull detector, Tab5 monotonic clock
     float ratio = 0;       // recovery / drive, averaged
     float checkMg = 0;     // averaged
     float bounceMg = 0;    // averaged

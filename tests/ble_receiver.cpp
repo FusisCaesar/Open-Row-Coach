@@ -1,5 +1,7 @@
 // Compile-only tests: c++ -std=c++17 -fsyntax-only tests/ble_receiver.cpp
 #include "../src/ble_receiver.h"
+#include "../src/oar_wire.h"
+#include "../src/oar_protocol.h"
 
 #include <cstdlib>
 
@@ -82,3 +84,26 @@ static_assert(dropout(310201, 39864));
 static_assert(dropout(357900, 39928));
 static_assert(dropout(230821, 39504));
 static_assert(dropout(UINT32_MAX - 4000, 40000));
+
+constexpr bool controlReply() {
+    using namespace oarwire;
+    Request req{oarwire::Action::Status, 0x4be3, 0, 1234};
+    Reply r{};
+    r.id = req.id;
+    r.token = req.token;
+    r.hardware = 0x102030405060ULL;
+    check(matches(req, r, 0));  // first authenticated read after approval
+    check(matches(req, r, r.hardware));
+    check(!matches(req, r, 0x223344556677ULL));  // same short ID, different device
+    ++r.token;
+    check(!matches(req, r, r.hardware));
+    --r.token;
+    ++r.id;
+    check(!matches(req, r, r.hardware));
+    --r.id;
+    r.version[23] = 'x';
+    return !matches(req, r, r.hardware);
+}
+static_assert(controlReply());
+static_assert(!(oarproto::FLAG_CONTROL & (oarproto::FLAG_BUTTON | oarproto::FLAG_ZEROED |
+    oarproto::FLAG_STROKE | oarproto::FLAG_BLADE | oarproto::FLAG_AUTO_ZERO)));

@@ -5,13 +5,15 @@
 The simulation turns a stick about the vertical pin like an oar: a drive from the catch to the finish, a
 longer recovery, the blade feathering about the oar's own axis at the finish and squaring up before the
 catch, a stick mounted at any angle, gyro bias and noise. It then compares what the tracker finds with
-the known turning points.
+the known turning points. Pauses with the oar being handled, slow starts and a stick that is moved are
+simulated too: they must not swap the catch and the finish or the two ends of the oar.
 
     python tools\\oar_sim.py              # a crew of sticks with known offsets, prints the errors
     python tools\\oar_sim.py --selftest   # the same, exits 1 when a tolerance is missed
     python tools\\oar_sim.py --plot       # needs matplotlib
 """
 import argparse
+import bisect
 import math
 import sys
 
@@ -33,6 +35,16 @@ SHAPE_N = 1200
 FEATHER_MIN_DEG = 30.0
 TURN_SEARCH_S = 0.3
 TILT_SIDE_DEG = 1.0
+REAL_ARC_DEG = 45.0
+REAL_FEATHER_DEG = 45.0
+DIR_VOTE_MAX = 0.7
+DIR_HINT = 0.2
+DIR_LOCK = 1.5
+DIR_MAX = 4.0
+END_VOTE_MAX = 8.0
+END_LOCK = 12.0
+END_MAX = 24.0
+SQUARE_GAIN = 0.3
 AUTO_TAU_S = 40.0
 AUTO_MIN_STROKES = 12
 AUTO_STEADY = 4
@@ -89,6 +101,21 @@ def _solve3(a, b):
         m = [[b[r] if k == c else a[r][k] for k in range(3)] for r in range(3)]
         x[c] = det(m) / d
     return x
+
+
+def _limit(x, m):
+    return -m if x < -m else (m if x > m else x)
+
+
+class Phase:
+    """One phase of the stroke, from turn to turn."""
+    def __init__(self, kind=0, a=0.0, b=0.0, arc=0.0):
+        self.kind = kind
+        self.a = a
+        self.b = b
+        self.arc = arc
+        self.shape = False
+        self.el = self.roll = 0.0
 
 
 class Tracker:
@@ -157,8 +184,12 @@ class Tracker:
         self.feather_sgn = 1.0
         self.tilt_known = False
         self.tilt_sgn = 1.0
-        self.tilt_diff = 0.0
-        self.tilt_n = 0
+
+        self.phase = Phase()
+        self.dir_ev = 0.0
+        self.end_ev = 0.0
+        self.dir_locked = self.end_locked = False
+        self.blade_axis = [0.0, 0.0, 0.0]
 
         self.auto_zeroed = False
         self.az_turns = self.az_turns_n = 0
@@ -508,15 +539,6 @@ class Tracker:
             return
         rec_el /= mn
 
-        diff = drive_el - rec_el
-        self.tilt_diff = 0.8 * self.tilt_diff + 0.2 * diff if self.tilt_n else diff
-        self.tilt_n += 1
-        if self.tilt_diff > TILT_SIDE_DEG:
-            self.tilt_sgn = -1.0
-            self.tilt_known = True
-        elif self.tilt_diff < -TILT_SIDE_DEG:
-            self.tilt_sgn = 1.0
-            self.tilt_known = True
         if self.tilt_known:
             s.drive_tilt_deg = self.tilt_sgn * drive_el
             s.recovery_tilt_deg = self.tilt_sgn * rec_el
@@ -527,7 +549,11 @@ class Tracker:
         s.feather_deg = full
         if full < FEATHER_MIN_DEG:
             return
-        self.square_roll = square
+        # One odd stroke does not move square far.
+        if self.square_valid and self.dir_locked:
+            self.square_roll += SQUARE_GAIN * _wrap180(square - self.square_roll)
+        else:
+            self.square_roll = square
         self.feather_sgn = sgn
         self.square_valid = True
         tf = self._crossing(pf - TURN_SEARCH_S, ct, square, sgn, full, True)
@@ -557,6 +583,10 @@ class Tracker:
             return
         for i in range(3):
             sh[i] = v[i] / vn
+        # The axis has no direction of its own. After other movements it must not come back end for end.
+        if self.end_locked and _dot(sh, self.blade_axis) < 0:
+            for i in range(3):
+                sh[i] = -sh[i]
         trace = c[0] + c[3] + c[5]
         lam = sh[0] * v[0] + sh[1] * v[1] + sh[2] * v[2]
         self.shaft_valid = trace > 2000.0 and lam > 0.65 * trace
@@ -627,7 +657,7 @@ class Tracker:
                 arc = abs(th - self.last_th)
                 self.arc_ema = 0.7 * self.arc_ema + 0.3 * arc if self.arc_n else arc
                 self.arc_n += 1
-                self._classify()
+                self._learn_mounting(self.last_t, tt, arc)
                 if self.catch_kind != 0 and kind != self.catch_kind:
                     pending = self._emit(self.last_t, self.last_th, tt, th)
         self.last_kind = kind
@@ -637,6 +667,83 @@ class Tracker:
         if pending != 0:
             self.theta += pending
             self.last_th += pending
+
+    def _phase_shape(self, p):
+        d2r, r2d = 0.017453292, 57.29578
+        d = p.b - p.a
+        a, b = p.a + 0.25 * d, p.b - 0.25 * d
+        el = cs = sn = 0.0
+        n = 0
+        for k in range(self.shape_count):
+            i = self._shape_at(k)
+            if self.shape_t[i] < a or self.shape_t[i] > b or math.isnan(self.shape_roll[i]):
+                continue
+            el += self.shape_el[i]
+            cs += math.cos(self.shape_roll[i] * d2r)
+            sn += math.sin(self.shape_roll[i] * d2r)
+            n += 1
+        p.shape = n >= 5
+        if not p.shape:
+            return
+        p.el = el / n
+        p.roll = math.atan2(sn, cs) * r2d
+
+    def _turned_share(self, p, other):
+        n = m = 0
+        for k in range(self.shape_count):
+            i = self._shape_at(k)
+            if self.shape_t[i] < p.a or self.shape_t[i] > p.b or math.isnan(self.shape_roll[i]):
+                continue
+            n += 1
+            if abs(_wrap180(self.shape_roll[i] - other)) < abs(_wrap180(self.shape_roll[i] - p.roll)):
+                m += 1
+        return m / n if n else 0.0
+
+    def _learn_mounting(self, a, b, arc):
+        now = Phase(self.last_kind, a, b, arc)
+        self._phase_shape(now)
+        p = self.phase
+        self.phase = now
+        # Until real strokes have been seen the length of the phases has to do.
+        if not self.dir_locked and abs(self.dir_ev) <= DIR_HINT:
+            self._classify()
+        if p.kind != -now.kind or abs(p.b - a) > 0.01 or not p.shape or not now.shape:
+            return
+        if p.arc < REAL_ARC_DEG or arc < REAL_ARC_DEG or abs(_wrap180(p.roll - now.roll)) < REAL_FEATHER_DEG:
+            return
+
+        # Two signs that this phase is the drive (+) or the one before it: it is the shorter one, and the
+        # blade turned and squared up inside the other.
+        r = _limit(math.log((p.b - p.a) / (b - a)), DIR_VOTE_MAX)
+        if abs(r) <= 0.1:
+            r = 0.0
+        c = _limit(5.0 * (self._turned_share(p, now.roll) - self._turned_share(now, p.roll)), DIR_VOTE_MAX)
+        self.dir_ev = _limit(self.dir_ev + (r + c) * now.kind, DIR_MAX)
+        if abs(self.dir_ev) >= DIR_LOCK:
+            self.dir_locked = True
+        was = self.catch_kind
+        if abs(self.dir_ev) >= (DIR_LOCK if self.dir_locked else DIR_HINT):
+            self.catch_kind = 1 if self.dir_ev > 0 else -1
+        if self.catch_kind == 0:
+            return
+        if was != 0 and was != self.catch_kind:
+            # What was gathered so far had the drive and the recovery the wrong way round.
+            self.end_ev = -self.end_ev
+            self.square_valid = False
+
+        # The blade end is lower in the drive than in the recovery.
+        drive, rec = (now, p) if now.kind == self.catch_kind else (p, now)
+        lift = _limit(rec.el - drive.el, END_VOTE_MAX)
+        if abs(lift) < TILT_SIDE_DEG:
+            return
+        self.end_ev = _limit(self.end_ev + lift, END_MAX)
+        if abs(self.end_ev) >= END_LOCK:
+            self.end_locked = True
+        if abs(self.end_ev) >= (END_LOCK if self.end_locked else TILT_SIDE_DEG):
+            self.tilt_sgn = 1.0 if self.end_ev > 0 else -1.0
+            self.tilt_known = True
+        if self.end_locked:
+            self.blade_axis = list(self.shaft)
 
     def _classify(self):
         if not self.seg_n[0] or not self.seg_n[1]:
@@ -780,6 +887,60 @@ class Rower:
             out.append((c, c + self.drive))
             k += 1
         return out
+
+
+class ScriptedRower(Rower):
+    """Strokes that differ: (drive s, recovery s, catch deg, finish deg, feather deg, drive tilt, recovery
+    tilt, rowing). `rowing` is False for the oar being handled, which is not checked."""
+
+    def __init__(self, strokes, side=+1):
+        super().__init__(side=side)
+        self.list = strokes
+        self.starts = []
+        self.end = 0.0
+        for s in strokes:
+            self.starts.append(self.end)
+            self.end += s[0] + s[1]
+        self.catch_deg = strokes[0][2]
+
+    @staticmethod
+    def ramp(z):
+        return 0.0 if z <= 0 else 1.0 if z >= 1 else 0.5 - 0.5 * math.cos(math.pi * z)
+
+    def at(self, t):
+        k = max(0, bisect.bisect_right(self.starts, t) - 1)
+        return t - self.starts[k], self.list[max(0, k - 1)], self.list[k], self.list[min(k + 1, len(self.list) - 1)]
+
+    def phase(self, t):  # stretched to the regular stroke, for the boat's surge
+        p, _, s, _ = self.at(t)
+        if p < s[0]:
+            return p / s[0] * self.drive
+        return self.drive + min(1.0, (p - s[0]) / s[1]) * (self.period - self.drive)
+
+    def angle(self, t):
+        p, _, s, after = self.at(t)
+        if p < s[0]:
+            return s[2] + (s[3] - s[2]) * self.ramp(p / s[0])
+        return s[3] + (after[2] - s[3]) * self.ramp((p - s[0]) / s[1])
+
+    def tilt(self, t):
+        p, before, s, after = self.at(t)
+        if t < 0:
+            return s[5]
+        w = self.TILT_RAMP_S
+        if p < s[0] / 2:
+            start = before[6] if self.starts[1] <= t else s[5]
+            return start + (s[5] - start) * self.ramp(p / w + 0.5)
+        if p < s[0] + s[1] / 2:
+            return s[5] + (s[6] - s[5]) * self.ramp((p - s[0]) / w + 0.5)
+        return s[6] + (after[5] - s[6]) * self.ramp((p - s[0] - s[1]) / w + 0.5)
+
+    def feathering(self, t):
+        p, _, s, _ = self.at(t)
+        if p < s[0]:
+            return 0.0
+        q, ramp = p - s[0], self.FEATHER_RAMP_S
+        return math.radians(s[4]) * (self.ramp(q / ramp) - self.ramp((q - s[1] + self.square_early_s + ramp) / ramp))
 
 
 PRELUDE_S = 2.0  # from square to the first catch
@@ -980,6 +1141,75 @@ def check_zero_branch():
         assert tr.zero_off == tr.theta
 
 
+ROW = (0.95, 1.55, 55, -35, 85, -8, -1, True)
+REST = (0.95, 9.0, 55, -35, 85, -8, -1, True)      # a stroke, then a pause
+HANDLING = (0.8, 1.3, 12, -13, 0, 4, -6, False)    # narrow, no feathering, the blade high in the "drive"
+EVEN = (1.15, 1.12, 50, -32, 85, -7, -1, True)     # the drive as long as the recovery
+SLOW = [(2.0 - 0.1 * i, 1.5, 50, -30, 85, -7, -1, True) for i in range(6)]  # longer than the recovery
+
+# Name, strokes, is the stick turned round in the pause, most strokes swapped / with the wrong end up.
+MOUNTING_CASES = [
+    ("handling in a pause", [ROW] * 20 + [REST] + [HANDLING] * 12 + [ROW] * 12, False, 0, 0),
+    ("handling before the first stroke", [HANDLING] * 12 + [ROW] * 12, False, 0, 0),
+    ("slow start", SLOW + [ROW] * 12, False, 1, 0),
+    ("handling and a slow start in a pause", [ROW] * 20 + [REST] + [HANDLING] * 5 + SLOW + [ROW] * 8, False, 0, 0),
+    ("drive as long as the recovery", [ROW] * 15 + [REST] + [EVEN] * 8 + [ROW] * 8, False, 0, 0),
+    ("stick turned round in a pause", [ROW] * 20 + [REST] + [ROW] * 25, True, 1, 4),
+]
+
+
+def mounting_errors(strokes, turned, side, mount):
+    """How many strokes have the catch and finish swapped, the wrong end up, or are missing, and whether the
+    last ten are all right."""
+    rower = ScriptedRower(strokes, side)
+    row0 = 3.0 + PRELUDE_S
+    ts, accs, gyros = mounting_sim(strokes, turned, side, mount)
+    tr = Tracker()
+    for t, a, g in zip(ts, accs, gyros):
+        if not tr.zeroed_ and t >= 2.7:
+            tr.zero()
+        tr.update(float(t), [float(x) for x in a], [float(x) for x in g])
+    marks = []
+    for start, s in zip(rower.starts, strokes):
+        c, f = row0 + start, row0 + start + s[0]
+        if not s[7] or f > ts[-1] - 1.0:
+            continue
+        hit = [x for x in tr.history if abs(x.catch_t - c) < 0.25]
+        if hit:
+            marks.append("end" if hit[0].drive_tilt_deg > hit[0].recovery_tilt_deg else "ok")
+        else:
+            marks.append("swap" if any(abs(x.catch_t - f) < 0.25 for x in tr.history) else "missing")
+    return marks.count("swap"), marks.count("end"), marks.count("missing"), all(m == "ok" for m in marks[-10:])
+
+
+def mounting_sim(strokes, turned, side, mount):
+    rower = ScriptedRower(strokes, side)
+    ts, accs, gyros = simulate(rower, seconds=3.0 + PRELUDE_S + rower.end - 1.0, mount=mount,
+                               rho=(0.9, 0.0, 0.025) if side > 0 else (-0.8, 0.02, 0.03))
+    if turned:
+        # The other way along the oar: half a turn about the vertical, in the stick's own frame.
+        r = rot_z(mount[0]) @ rot_y(mount[1]) @ rot_x(mount[2])
+        half = r.T @ rot_z(math.pi) @ r
+        after = ts > 3.0 + PRELUDE_S + rower.starts[21] - 3.0
+        accs[after] = accs[after] @ half
+        gyros[after] = gyros[after] @ half
+    return ts, accs, gyros
+
+
+def report_mounting():
+    """The catch and finish, and the two ends of the oar, must survive what happens around the rowing."""
+    bad = 0
+    for name, strokes, turned, max_swap, max_end in MOUNTING_CASES:
+        for side, mount in ((+1, (0.4, -0.7, 1.1)), (-1, (2.0, 0.5, -0.4))):
+            swap, end, missing, settled = mounting_errors(strokes, turned, side, mount)
+            label = f"{name}, {'stroke' if side > 0 else 'bow'} side"
+            print(f"{label:50s} swapped {swap}  wrong end up {end}  missing {missing}")
+            if swap > max_swap or end > max_end or missing > 3 or not settled:
+                print("   -> mounting out of tolerance")
+                bad += 1
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
@@ -1040,6 +1270,8 @@ def main():
         if abs(np.mean(diffs) - 40) > 20:
             print("   -> offset out of tolerance")
             bad += 1
+
+    bad += report_mounting()
 
     if args.plot:
         import matplotlib.pyplot as plt

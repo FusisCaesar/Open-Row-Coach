@@ -7,8 +7,9 @@
 // The stick sits anywhere on the oar, in any orientation. The oar turns about the vertical pin, so the
 // angle is the gyro rate projected on "up" (found from the accelerometer, and carried along by the
 // gyro while the oar feathers) and integrated. The stroke is its two turning points, found where the
-// rate crosses zero: the catch is the one followed by the shorter phase (the drive), and the finish
-// the other. That works the same on stroke side and bow side and for any mounting.
+// rate crosses zero: the catch is the one followed by the drive, the finish the other. The drive is the
+// shorter phase, and the blade turns and squares up inside the recovery, never inside the drive. That works
+// the same on stroke side and bow side and for any mounting.
 //
 // The catch here is the oar turning round at the stern end of the arc, not the blade entering the
 // water. Everything is timed the same way on every stick, so seats can still be compared with each other.
@@ -17,6 +18,10 @@
 // on the stick. Where it is square is learnt from the middle of every drive, so the mounting does not
 // matter; feathered is the middle of the recovery. The tilt of the shaft is the angle between the shaft
 // and level; which end is the blade is learnt from the stroke too: it is lower in the drive.
+//
+// Which way the drive turns and which end is the blade do not change while the stick stays on the oar. Both
+// are gathered over real strokes only (wide, with a feathering blade), not from the oar being handled in a
+// pause, and once known they only change when several strokes say otherwise: the stick was moved.
 //
 // Square to the boat can be found without the button. The oar turns about a pin on the boat, so what the
 // accelerometer feels is gravity, the swing of the oar about the pin (known from the gyro once it is known
@@ -44,6 +49,16 @@ constexpr int SHAPE_N = 1200;              // 12 s of samples at 100 Hz: the lon
 constexpr float FEATHER_MIN_DEG = 30.0f;   // a smaller turn of the blade is not feathering
 constexpr float TURN_SEARCH_S = 0.3f;      // the blade may turn this far past the catch or before the finish
 constexpr float TILT_SIDE_DEG = 1.0f;      // drive and recovery tilt must differ this much to tell the blade end
+constexpr float REAL_ARC_DEG = 45.0f;      // only strokes this wide, with the blade turning this far, tell
+constexpr float REAL_FEATHER_DEG = 45.0f;  // how the stick is mounted
+constexpr float DIR_VOTE_MAX = 0.7f;       // most that one sign can say about which phase is the drive
+constexpr float DIR_HINT = 0.2f;           // evidence that beats the length of the phases alone
+constexpr float DIR_LOCK = 1.5f;           // evidence that settles which way the drive turns
+constexpr float DIR_MAX = 4.0f;            // no more is kept, so a moved stick is noticed in a few strokes
+constexpr float END_VOTE_MAX = 8.0f;       // the same for the blade end, in degrees of tilt
+constexpr float END_LOCK = 12.0f;
+constexpr float END_MAX = 24.0f;
+constexpr float SQUARE_GAIN = 0.3f;        // share of a new square taken per stroke once that is settled
 constexpr float AUTO_TAU_S = 40.0f;        // the boat's surge is summed over about this long
 constexpr int AUTO_MIN_STROKES = 12;       // strokes summed before square is looked for
 constexpr int AUTO_STEADY = 4;             // square must come out the same this many strokes running
@@ -216,6 +231,14 @@ public:
     }
     // The shaft's tilt now, positive with the blade end up. NAN until the blade end is known.
     float tiltNowDeg() const { return tiltKnown_ && !isnan(elNow_) ? tiltSgn_ * elNow_ : NAN; }
+
+    // Read-only diagnostics, including before the first full stroke.
+    const float* upVector() const { return haveU_ ? u_ : nullptr; }
+    const float* shaftVector() const { return shaftValid_ ? shaft_ : nullptr; }
+    int phaseDirection() const {
+        if (!catchKind_ || fabsf(wf_) < 5) return 0;
+        return wf_ * catchKind_ < 0 ? 1 : -1;  // drive / recovery
+    }
 
 private:
     static float norm(const float* v) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
@@ -488,16 +511,6 @@ private:
         if (mn < 3) return;
         recEl /= mn;
 
-        // The blade end is lower in the drive than in the recovery.
-        tiltDiff_ = tiltN_ ? 0.8f * tiltDiff_ + 0.2f * (driveEl - recEl) : driveEl - recEl;
-        tiltN_++;
-        if (tiltDiff_ > TILT_SIDE_DEG) {
-            tiltSgn_ = -1.0f;
-            tiltKnown_ = true;
-        } else if (tiltDiff_ < -TILT_SIDE_DEG) {
-            tiltSgn_ = 1.0f;
-            tiltKnown_ = true;
-        }
         if (tiltKnown_) {
             s.driveTiltDeg = tiltSgn_ * driveEl;
             s.recoveryTiltDeg = tiltSgn_ * recEl;
@@ -508,7 +521,9 @@ private:
         float sgn = turn >= 0 ? 1.0f : -1.0f;
         s.featherDeg = full;
         if (full < FEATHER_MIN_DEG) return;
-        squareRoll_ = square;
+        // One odd stroke does not move square far.
+        if (squareValid_ && dirLocked_) squareRoll_ += SQUARE_GAIN * wrap180(square - squareRoll_);
+        else squareRoll_ = square;
         featherSgn_ = sgn;
         squareValid_ = true;
         float tf = crossing(pf - TURN_SEARCH_S, ct, square, sgn, full, true);
@@ -538,6 +553,9 @@ private:
         float vn = norm(v);
         if (vn < 1e-3f) return;
         for (int i = 0; i < 3; i++) shaft_[i] = v[i] / vn;
+        // The axis has no direction of its own. After other movements it must not come back end for end.
+        if (endLocked_ && dot(shaft_, bladeAxis_) < 0)
+            for (int i = 0; i < 3; i++) shaft_[i] = -shaft_[i];
         float trace = cov_[0] + cov_[3] + cov_[5];
         float lam = shaft_[0] * v[0] + shaft_[1] * v[1] + shaft_[2] * v[2];
         shaftValid_ = trace > 2000.0f && lam > 0.65f * trace;
@@ -609,7 +627,7 @@ private:
                 float arc = fabsf(th - lastTh_);
                 arcEma_ = arcN_ ? 0.7f * arcEma_ + 0.3f * arc : arc;
                 arcN_++;
-                classify();
+                learnMounting(lastT_, tt, arc);
                 if (catchKind_ != 0 && kind != catchKind_) pending = emit(lastT_, lastTh_, tt, th);
             }
         }
@@ -621,6 +639,95 @@ private:
             theta_ += pending;
             lastTh_ += pending;
         }
+    }
+
+    // One phase of the stroke, from turn to turn.
+    struct Phase {
+        int kind = 0;  // the turn it started with: +1 peak, -1 trough
+        double a = 0, b = 0;
+        float arc = 0;
+        bool shape = false;       // the two below are known
+        float el = 0, roll = 0;   // the shaft's elevation and the blade's turn in the middle half
+    };
+
+    void phaseShape(Phase& p) const {
+        const float D2R = 0.017453292f, R2D = 57.29578f;
+        double d = p.b - p.a;
+        double a = p.a + 0.25 * d, b = p.b - 0.25 * d;
+        float el = 0, cs = 0, sn = 0;
+        int n = 0;
+        for (int k = 0; k < shapeCount_; k++) {
+            int i = shapeAt(k);
+            if (shapeT_[i] < a || shapeT_[i] > b || isnan(shapeRoll_[i])) continue;
+            el += shapeEl_[i];
+            cs += cosf(shapeRoll_[i] * D2R);
+            sn += sinf(shapeRoll_[i] * D2R);
+            n++;
+        }
+        p.shape = n >= 5;
+        if (!p.shape) return;
+        p.el = el / n;
+        p.roll = atan2f(sn, cs) * R2D;
+    }
+
+    // The part of a phase in which the blade is turned as in the middle of the other phase.
+    float turnedShare(const Phase& p, float other) const {
+        int n = 0, m = 0;
+        for (int k = 0; k < shapeCount_; k++) {
+            int i = shapeAt(k);
+            if (shapeT_[i] < p.a || shapeT_[i] > p.b || isnan(shapeRoll_[i])) continue;
+            n++;
+            if (fabsf(wrap180(shapeRoll_[i] - other)) < fabsf(wrap180(shapeRoll_[i] - p.roll))) m++;
+        }
+        return n ? (float)m / n : 0.0f;
+    }
+
+    static float limit(float x, float m) { return x < -m ? -m : (x > m ? m : x); }
+
+    // A phase has ended: which turn is the catch, and which end of the shaft is the blade.
+    void learnMounting(double a, double b, float arc) {
+        Phase now;
+        now.kind = lastKind_;
+        now.a = a;
+        now.b = b;
+        now.arc = arc;
+        phaseShape(now);
+        Phase p = phase_;
+        phase_ = now;
+        // Until real strokes have been seen the length of the phases has to do.
+        if (!dirLocked_ && fabsf(dirEv_) <= DIR_HINT) classify();
+        if (p.kind != -now.kind || fabs(p.b - a) > 0.01 || !p.shape || !now.shape) return;
+        if (p.arc < REAL_ARC_DEG || arc < REAL_ARC_DEG || fabsf(wrap180(p.roll - now.roll)) < REAL_FEATHER_DEG) return;
+
+        // Two signs that this phase is the drive (+) or the one before it: it is the shorter one, and the
+        // blade turned and squared up inside the other.
+        float r = limit(logf((float)((p.b - p.a) / (b - a))), DIR_VOTE_MAX);
+        if (fabsf(r) <= 0.1f) r = 0;
+        float c = limit(5.0f * (turnedShare(p, now.roll) - turnedShare(now, p.roll)), DIR_VOTE_MAX);
+        dirEv_ = limit(dirEv_ + (r + c) * now.kind, DIR_MAX);
+        if (fabsf(dirEv_) >= DIR_LOCK) dirLocked_ = true;
+        int was = catchKind_;
+        if (fabsf(dirEv_) >= (dirLocked_ ? DIR_LOCK : DIR_HINT)) catchKind_ = dirEv_ > 0 ? +1 : -1;
+        if (catchKind_ == 0) return;
+        if (was != 0 && was != catchKind_) {
+            // What was gathered so far had the drive and the recovery the wrong way round.
+            endEv_ = -endEv_;
+            squareValid_ = false;
+        }
+
+        // The blade end is lower in the drive than in the recovery.
+        const Phase& drive = now.kind == catchKind_ ? now : p;
+        const Phase& rec = now.kind == catchKind_ ? p : now;
+        float lift = limit(rec.el - drive.el, END_VOTE_MAX);
+        if (fabsf(lift) < TILT_SIDE_DEG) return;
+        endEv_ = limit(endEv_ + lift, END_MAX);
+        if (fabsf(endEv_) >= END_LOCK) endLocked_ = true;
+        if (fabsf(endEv_) >= (endLocked_ ? END_LOCK : TILT_SIDE_DEG)) {
+            tiltSgn_ = endEv_ > 0 ? 1.0f : -1.0f;
+            tiltKnown_ = true;
+        }
+        if (endLocked_)
+            for (int i = 0; i < 3; i++) bladeAxis_[i] = shaft_[i];
     }
 
     // The turn followed by the shorter phase is the catch. Switches only on a clear difference.
@@ -725,8 +832,14 @@ private:
     bool squareValid_ = false;
     float squareRoll_ = 0, featherSgn_ = 1.0f;
     bool tiltKnown_ = false;
-    float tiltSgn_ = 1.0f, tiltDiff_ = 0;
-    int tiltN_ = 0;
+    float tiltSgn_ = 1.0f;
+
+    // How the stick is mounted.
+    Phase phase_;  // the last one that ended
+    float dirEv_ = 0;  // + the peak of the angle is the catch, - the trough
+    float endEv_ = 0;  // + the blade is at the positive end of the shaft
+    bool dirLocked_ = false, endLocked_ = false;
+    float bladeAxis_[3] = {0, 0, 0};  // the shaft when the blade end was last seen
 
     // The auto zero.
     bool autoZeroed_ = false;

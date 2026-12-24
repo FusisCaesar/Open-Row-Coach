@@ -12,6 +12,7 @@
 #include "imu_stroke.h"
 #include "i18n.h"
 #include "logger.h"
+#include "oar_control.h"
 #include "oars.h"
 #include "rtclock.h"
 #include "settings.h"
@@ -183,6 +184,7 @@ void onStroke(const StrokeEvent& ev) {
 
     if (v.state != State::Running) return;
     v.strokes++;
+    v.lastCatchUs = catchUs;
     lapStrokes++;
     if (ev.rateSpm > 0) {
         rateSum += ev.rateSpm;
@@ -278,6 +280,7 @@ void clearSession() {
     v.avgSplit = 0;
     v.avgRate = 0;
     v.strokes = 0;
+    v.lastCatchUs = 0;
     v.lapNumber = 1;
     v.hasLap = false;
     rateSum = 0;
@@ -410,7 +413,7 @@ void note(const char* key, const char* value) {
 }
 
 void start() {
-    if (v.state == State::Running) return;
+    if (v.state == State::Running || oarctl::blocksRecording()) return;
     clearSession();
     startUs = board::nowUs();
     startDistance = gps::get().distance;

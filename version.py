@@ -2,6 +2,7 @@
 # ("6dc772d 30 Nov 18:32"). Settings -> SYSTEM shows it on the Build row, so you can check
 # the tablet runs the build you think it does. A + after the commit means uncommitted changes.
 import os
+import re
 import subprocess
 import time
 
@@ -30,6 +31,12 @@ if version.startswith("v"):
 variant = env.subst("$PIOENV")  # noqa: F821
 if variant not in ("tab5", "tab5x"):
     variant = "tab5"
+
+pin = os.environ.get("OAR_PUBLIC_KEY_HEX", "").strip().lower()
+if pin:
+    if not re.fullmatch(r"04[0-9a-f]{128}", pin):
+        raise ValueError("OAR_PUBLIC_KEY_HEX must be an uncompressed P-256 point")
+    env.Append(CPPDEFINES=[("OAR_PUBLIC_KEY_HEX", env.StringifyMacro(pin))])  # noqa: F821
 
 env.Append(  # noqa: F821
     CPPDEFINES=[

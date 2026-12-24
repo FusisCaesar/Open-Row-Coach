@@ -16,7 +16,7 @@ namespace {
 
 constexpr const char* DIR = "/rowing";
 constexpr int MAX_FILES_PER_SESSION = 8;
-constexpr const char* STREAMS[] = {"imu", "oars", "oarlive", "strokes", "laps", "info", "seconds"};
+constexpr const char* STREAMS[] = {"imu", "oars", "oarlive", "oardiag", "strokes", "laps", "info", "seconds"};
 
 struct Entry {
     Info info;
@@ -151,6 +151,7 @@ void scan() {
                 else {
                     e->streams |= bit;
                     if (strcmp(stream, "imu") == 0 && f.size()) e->info.hasImu = true;
+                    if (strcmp(stream, "oardiag") == 0) e->info.hasDiagnostics = true;
                 }
             }
         }

@@ -18,6 +18,14 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sign: ${{ steps.stage.outputs.sign }}
+      pin: ${{ steps.stage.outputs.pin }}
+    env:
+      FW_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      OAR_PUBLIC_KEY_HEX: ${{ vars.OAR_PUBLIC_KEY_HEX }}
     steps:
       - uses: actions/checkout@v7
 
@@ -44,8 +52,6 @@ jobs:
         run: echo "PLATFORMIO_CORE_DIR=$HOME/.platformio" >> "$GITHUB_ENV"
 
       - name: Build both OpenRowCoach variants
-        env:
-          FW_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: pio run -e tab5 -e tab5x
 
       - name: Build the oar sensor (StickS3)
@@ -53,8 +59,14 @@ jobs:
         run: pio run -e sticks3
 
       - name: Stage the firmware images
+        id: stage
         run: |
           mkdir -p web/firmware
+          rm -f web/firmware/sticks3.ota
+          if [[ -n "$OAR_PUBLIC_KEY_HEX" && "$FW_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+            echo "pin=$OAR_PUBLIC_KEY_HEX" >> "$GITHUB_OUTPUT"
+          fi
           # Keep the single-file factory images for the GitHub Release assets.
           cp .pio/build/tab5/firmware.factory.bin web/firmware/tab5.factory.bin
           cp .pio/build/tab5x/firmware.factory.bin web/firmware/tab5x.factory.bin
@@ -108,13 +120,57 @@ jobs:
           print(f"Stamped {version}")
           PY
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-installer
+          path: web
+          include-hidden-files: true
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # Keep the signing secret off the runner that executes PlatformIO dependencies.
+    environment: ${{ needs.build.outputs.sign == 'true' && 'oar-signing' || 'installer' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            tools
+            tests
+      - uses: actions/download-artifact@v5
+        with:
+          name: staged-installer
+          path: web
+
+      - uses: actions/setup-python@v7
+        if: needs.build.outputs.sign == 'true'
+        with:
+          python-version: "3.12"
+      - name: Test the sensor signer
+        if: needs.build.outputs.sign == 'true'
+        run: |
+          python -m pip install cryptography
+          python tests/test_sign_oar.py
+      - name: Sign standard StickS3 OTA metadata
+        if: needs.build.outputs.sign == 'true'
+        env:
+          FW_VERSION: ${{ github.ref_name }}
+          OAR_PUBLIC_KEY_HEX: ${{ needs.build.outputs.pin }}
+          OAR_SIGNING_KEY_PEM: ${{ secrets.OAR_SIGNING_KEY_PEM }}
+        run: python tools/sign_oar.py
+
       - name: Attach the images to the GitHub release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v3
         with:
           fail_on_unmatched_files: true
           body: |
-            Factory images for the browser installer.
+            **Oar sensors (experimental):** Existing StickS3 sensors need a one-time USB update from the [installer](https://fusiscaesar.github.io/Open-Row-Coach/). Older sticks still broadcast rowing data. In Settings → Oar sensors, select the seat and side, then Management to link the stick, change its broadcast rate or confirm power-off.
+
+            Standard sticks can receive newer signed releases from the tablet's SD card. Calibration sticks support remote recording controls but remain USB-only for updates. See the [management guide](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README.md#manage-sticks-from-the-tab5) and [hardware checks](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/oar-bench.md) before use.
+
+            Factory images:
 
             - `tab5.factory.bin` is the original OpenRowCoach hardware (chip revision below 300), the tested build.
             - `tab5x.factory.bin` is the newer OpenRowCoach (chip revision 300 and above). It has not been run on hardware.
@@ -133,7 +189,7 @@ jobs:
           path: web
 
   deploy:
-    needs: build
+    needs: publish
     runs-on: ubuntu-latest
     environment:
       name: github-pages

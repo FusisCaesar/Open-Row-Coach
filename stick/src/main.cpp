@@ -4,18 +4,24 @@
 // it. After a dozen or so strokes it finds square to the boat itself; holding the front button for two
 // seconds with the oar square sets the angle to zero by hand instead.
 // The stick tells OpenRowCoach the angle of the oar and, for every stroke, when its catch and finish were,
-// by Bluetooth advertisements: nothing is paired, nothing connects.
+// by Bluetooth advertisements. Only management needs a temporary connection.
 
 #include <M5Unified.h>
 #include <NimBLEDevice.h>
+#include <Preferences.h>
 #include <esp_mac.h>
 #include <esp_timer.h>
 
 #include <algorithm>
 
 #include "oar_battery.h"
+#include "oar_menu.h"
 #include "oar_protocol.h"
+#include "oar_server.h"
 #include "oar_tracker.h"
+#ifdef OAR_CALIBRATION
+#include "oar_calibration.h"
+#endif
 
 #ifndef FW_BUILD
 #define FW_BUILD "unknown build"  // set by version.py: git commit and build date
@@ -24,7 +30,6 @@
 namespace {
 
 constexpr uint32_t IMU_PERIOD_US = 10000;  // 100 Hz
-constexpr uint32_t ADV_PERIOD_MS = 50;
 constexpr uint32_t DRAW_PERIOD_MS = 100;
 constexpr uint32_t ZERO_HOLD_MS = 2000;
 // The screen is the biggest consumer after the radio, so it sleeps when nobody is looking: it is on for a
@@ -34,9 +39,20 @@ constexpr uint32_t SCREEN_ON_MS = 30000;
 constexpr uint8_t SCREEN_BRIGHTNESS = 80;
 
 oartrack::Tracker tracker;
+oarmenu::Menu menu;
+oarmenu::BroadcastClock broadcast;
+Preferences settings;
+uint8_t broadcastHz = oarmenu::rates[0];
+const char* menuError = nullptr;
 M5Canvas canvas(&M5.Display);
 bool screenOn = true;
 uint32_t screenUntil = 0;
+bool controlReady = false, advertised = false;
+#ifndef OAR_CALIBRATION
+unsigned goodSamples = 0;
+uint32_t bootTestStart = 0;
+#endif
+bool codeDrawn = false;
 
 void setScreen(bool on) {
     if (on == screenOn) return;
@@ -45,6 +61,7 @@ void setScreen(bool on) {
         M5.Display.wakeup();
         M5.Display.setBrightness(SCREEN_BRIGHTNESS);
     } else {
+        menu.close();
         M5.Display.setBrightness(0);
         M5.Display.sleep();
     }
@@ -61,6 +78,23 @@ uint8_t batteryPct = 255;
 uint32_t zeroFlashMs = 0;
 bool zeroDone = false;  // the long press of this hold has already been used
 int page = 0;           // 0 angle, 1 big id
+
+bool recordingCalibration() {
+#ifdef OAR_CALIBRATION
+    return oarcal::active();
+#else
+    return false;
+#endif
+}
+
+oarmenu::Menu::Action calibrationAction() {
+#ifdef OAR_CALIBRATION
+    if (oarcal::active()) return oarmenu::Menu::StopCal;
+    if (oarcal::state == oarcal::READY) return oarmenu::Menu::StartCal;
+    if (oarcal::hasRecording()) return oarmenu::Menu::DeleteCal;
+#endif
+    return oarmenu::Menu::None;
+}
 
 inline uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 inline double nowS() { return esp_timer_get_time() * 1e-6; }
@@ -104,29 +138,145 @@ int8_t halfOrNone(float deg) {
 
 NimBLEAdvertising* adv = nullptr;
 
-void bleBegin() {
-    NimBLEDevice::init("OAR");
-    NimBLEDevice::setPower(9);  // dBm: the stick may be a few metres from OpenRowCoach, with a rower in between
-    adv = NimBLEDevice::getAdvertising();
-    adv->setConnectableMode(BLE_GAP_CONN_MODE_NON);
-    adv->enableScanResponse(false);
-    adv->setMinInterval(80);  // 50 ms, in units of 0.625 ms
-    adv->setMaxInterval(80);
+bool changeRate(uint8_t hz) {
+    if (!adv) return false;
+    if (hz == broadcastHz) return true;
+    // Changing the interval only takes effect on the next advertising start.
+    if (adv->isAdvertising() && !adv->stop()) return false;
+    adv->setAdvertisingInterval(oarmenu::interval(hz));
+    if (!oarserver::busy() && !adv->start()) {
+        adv->setAdvertisingInterval(oarmenu::interval(broadcastHz));
+        adv->start();
+        return false;
+    }
+    broadcastHz = hz;
+    Serial.printf("[oar] broadcast target %u Hz\n", hz);
+    return true;
 }
 
-void advertise(const oarproto::Packet2& p) {
-    uint8_t buf[2 + sizeof(oarproto::Packet2)];
+const char* applyRate(uint8_t hz) {
+    if (!changeRate(hz)) return "Radio error - rate unchanged";
+    if (settings.getUChar("hz", 0) != hz && !settings.putUChar("hz", hz)) return "Rate active but not saved";
+    return nullptr;
+}
+
+#ifdef OAR_CALIBRATION
+oarcmd::RecorderHistory history;
+
+const char* setRecorder(bool start) {
+    if (start == oarcal::active()) {
+        return start || oarcal::hasRecording() ? nullptr : "Not recording";
+    }
+    if (start && oarcal::state != oarcal::READY) return "Recorder not ready";
+    oarcal::toggle(M5.Imu.getType(), FW_BUILD);
+    return oarcal::state == oarcal::ERROR_FLASH ? "Save failed - check USB" : nullptr;
+}
+#endif
+
+void handleCommand(const oarwire::Request& q, oarwire::Reply& r) {
+    using oarwire::Action;
+    r = {};
+    r.id = stickId;
+    r.hardware = ESP.getEfuseMac();
+    r.token = q.token;
+    r.battery = batteryPct;
+    r.ota = oarupdate::available();
+#ifdef OAR_CALIBRATION
+    r.calibration = true;
+#endif
+    const char* error = oarcmd::check(q, stickId, r.calibration, recordingCalibration(), r.ota, batteryPct);
+    if (!error && q.action == Action::Rate) error = applyRate(q.hz);
+#ifdef OAR_CALIBRATION
+    if (!error && (q.action == Action::Start || q.action == Action::Stop) && !history.seen(q)) {
+        error = setRecorder(q.action == Action::Start);
+        if (!error) history.remember(q);
+    }
+    snprintf(r.recorder, sizeof(r.recorder), "%s", oarcal::status());
+#endif
+    r.hz = broadcastHz;
+    snprintf(r.version, sizeof(r.version), "%s", FW_VERSION);
+    if (error) snprintf(r.error, sizeof(r.error), "%s", error);
+}
+
+void bleBegin() {
+    if (!NimBLEDevice::init("OAR")) return;
+    NimBLEDevice::setPower(9);  // dBm: the stick may be a few metres from OpenRowCoach, with a rower in between
+    adv = NimBLEDevice::getAdvertising();
+    if (!adv) return;
+    adv->enableScanResponse(false);
+    if (settings.begin("oar-radio", false)) {
+        broadcastHz = oarmenu::rates[oarmenu::rateIndex(settings.getUChar("hz", broadcastHz))];
+        controlReady = oarserver::begin(settings);
+    }
+    adv->setConnectableMode(controlReady ? BLE_GAP_CONN_MODE_UND : BLE_GAP_CONN_MODE_NON);
+    adv->setAdvertisingInterval(oarmenu::interval(broadcastHz));
+    Serial.printf("[oar] broadcast target %u Hz\n", broadcastHz);
+}
+
+template <typename Packet>
+void advertise(const Packet& p) {
+    uint8_t buf[2 + sizeof(Packet)];
     buf[0] = oarproto::COMPANY_ID & 0xFF;
     buf[1] = oarproto::COMPANY_ID >> 8;
     memcpy(buf + 2, &p, sizeof(p));
     NimBLEAdvertisementData data;
     data.setFlags(0x06);  // general discoverable, no classic Bluetooth
     data.setManufacturerData(buf, sizeof(buf));
-    adv->setAdvertisementData(data);
-    if (!adv->isAdvertising()) adv->start();
+    if (!adv->setAdvertisementData(data) || oarserver::busy()) return;
+    if (adv->isAdvertising() || adv->start()) advertised = true;
 }
 
+#ifdef OAR_CALIBRATION
+oarproto::Diagnostic diagnostic{};
+bool sendGyro = false;
+
+void diagnosticSample(uint64_t us, const float* a, const float* w) {
+    // Start on two consecutive rowing strokes, not on power-up or static
+    // checks. Button B remains available to capture the whole procedure.
+    static uint32_t seen = 0;
+    static bool previous = false;
+    if (seen != tracker.strokeCount()) {
+        seen = tracker.strokeCount();
+        const auto& s = tracker.last();
+        bool rowing = oarcal::state == oarcal::READY && s.catchDeg - s.finishDeg >= oartrack::REAL_ARC_DEG &&
+                      s.featherDeg >= oartrack::REAL_FEATHER_DEG && s.recoveryS > 0 && !oarbat::usb();
+        if (rowing && previous) {
+            oarserver::LocalAction guard;
+            if (guard.held) setRecorder(true);
+        }
+        previous = rowing;
+    }
+    const float* up = tracker.upVector();
+    if (!up) return;
+    const float* shaft = tracker.shaftVector();
+    int phase = tracker.phaseDirection();
+    diagnostic.magic = oarproto::MAGIC;
+    diagnostic.version = oarproto::DIAGNOSTIC;
+    diagnostic.id = stickId;
+    diagnostic.ms = us / 1000;
+    diagnostic.flags = (sendGyro ? oarproto::DIAG_GYRO : 0) | (shaft ? oarproto::DIAG_AXIS : 0) |
+                       (oarcal::active() ? oarproto::DIAG_REC : 0) |
+                       (tracker.still() ? oarproto::DIAG_STILL : phase > 0 ? oarproto::DIAG_DRIVE :
+                        phase < 0 ? oarproto::DIAG_RECOVERY : 0);
+    for (int i = 0; i < 3; ++i) {
+        diagnostic.up[i] = oarcal::quantize(up[i] * 16384);
+        diagnostic.shaft[i] = shaft ? (int8_t)lroundf(shaft[i] * 127) : 0;
+        diagnostic.raw[i] = oarcal::quantize(sendGyro ? w[i] * 16 : a[i] * 2048);
+    }
+}
+#endif
+
 void buildAndAdvertise(bool buttonDown) {
+#ifdef OAR_CALIBRATION
+    static int normalPages = 0;
+    if (normalPages >= 3 && diagnostic.id && nowMs() - diagnostic.ms < 100) {
+        advertise(diagnostic);
+        sendGyro = !sendGyro;
+        normalPages = 0;
+        return;  // do not advance the v2 page counter
+    }
+    ++normalPages;
+#endif
     oarproto::Packet2 p{};
     uint32_t ms = nowMs();
     p.magic = oarproto::MAGIC;
@@ -139,7 +289,8 @@ void buildAndAdvertise(bool buttonDown) {
     float feather = tracker.featherNowDeg(), tilt = tracker.tiltNowDeg();
     p.featherDeci = deciOrNone(feather);
     p.tiltDeci = deciOrNone(tilt);
-    p.flags = (buttonDown ? oarproto::FLAG_BUTTON : 0) | (tracker.zeroed() ? oarproto::FLAG_ZEROED : 0) |
+    p.flags = (controlReady ? oarproto::FLAG_CONTROL : 0) |
+              (buttonDown ? oarproto::FLAG_BUTTON : 0) | (tracker.zeroed() ? oarproto::FLAG_ZEROED : 0) |
               (tracker.autoZeroed() ? oarproto::FLAG_AUTO_ZERO : 0) |
               (!isnan(feather) || !isnan(tilt) ? oarproto::FLAG_BLADE : 0);
     if (tracker.strokeCount() > 0) {
@@ -179,7 +330,133 @@ void readImu() {
     float a[3], w[3];
     M5.Imu.getAccel(&a[0], &a[1], &a[2]);
     M5.Imu.getGyro(&w[0], &w[1], &w[2]);
-    tracker.update(nowS(), a, w);
+#ifndef OAR_CALIBRATION
+    if (goodSamples < 10 && isfinite(a[0] + a[1] + a[2] + w[0] + w[1] + w[2]) &&
+        fabsf(a[0]) + fabsf(a[1]) + fabsf(a[2]) > 0.1f) ++goodSamples;
+#endif
+    const uint64_t sampleUs = esp_timer_get_time();
+    tracker.update(sampleUs * 1e-6, a, w);
+#ifdef OAR_CALIBRATION
+    if (oarcal::active()) {
+        oarcal::sample(sampleUs, a, w, deci(tracker.angleDeg()), deciOrNone(tracker.featherNowDeg()),
+                       deciOrNone(tracker.tiltNowDeg()), tracker.strokeCount());
+    }
+    diagnosticSample(sampleUs, a, w);
+#endif
+}
+
+#ifdef OAR_CALIBRATION
+void drawEraseProgress(unsigned percent) {
+    char text[32];
+    snprintf(text, sizeof(text), "Deleting... %u%%", percent);
+    canvas.fillSprite(TFT_BLACK);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font4);
+    canvas.setTextColor(TFT_ORANGE, TFT_BLACK);
+    canvas.drawString(text, canvas.width() / 2, 49);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+    canvas.drawString("Keep power on", canvas.width() / 2, 89);
+    canvas.pushSprite(0, 0);
+}
+#endif
+
+void menuItem(int x, int y, int w, uint8_t index, const char* label) {
+    bool selected = menu.selected == index;
+    bool warn = index == oarmenu::Menu::Power || index == oarmenu::Menu::Unlink ||
+                (index == oarmenu::Menu::Calibration && calibrationAction() == oarmenu::Menu::DeleteCal);
+    uint16_t bg = selected ? (warn ? TFT_ORANGE : TFT_CYAN) : 0x18E3;
+    canvas.fillRoundRect(x, y, w, 36, 5, bg);
+    canvas.setTextColor(selected ? TFT_BLACK : TFT_WHITE, bg);
+    canvas.drawString(label, x + w / 2, y + 18);
+}
+
+void drawMenu(const char* id) {
+    using Menu = oarmenu::Menu;
+    const int W = canvas.width(), H = canvas.height();
+    char title[32];
+    canvas.setTextDatum(middle_center);
+    canvas.setTextSize(1);
+    canvas.setFont(&fonts::Font2);
+    if (menu.confirming) {
+        bool deleting = menu.selected == Menu::Calibration;
+        bool unlink = menu.selected == Menu::Unlink;
+        if (deleting) snprintf(title, sizeof(title), "Delete log %s?", id);
+        canvas.setFont(&fonts::Font4);
+        canvas.setTextColor(TFT_ORANGE, TFT_BLACK);
+        canvas.drawString(deleting ? title : unlink ? "Unlink Tab5?" : "Power off?", W / 2, 37);
+        canvas.setFont(&fonts::Font2);
+        canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+        canvas.drawString(deleting ? "Permanent. Back up first." : unlink ? "Forget the trusted Tab5" :
+                          recordingCalibration() ? "Stop recording first" : "Stop broadcasting", W / 2, 72);
+        canvas.drawString(deleting ? "A: Cancel     2x A: Delete" : unlink ? "A: Cancel     2x A: Unlink" :
+                          "A: Cancel     2x A: Power off", W / 2, H - 17);
+        return;
+    }
+    const char* link = !controlReady ? "BLE error" : oarserver::linked ? "Linked" : "No Tab";
+#ifdef OAR_CALIBRATION
+    snprintf(title, sizeof(title), "%s  %s  %s  %u Hz", id, oarcal::status(), link, broadcastHz);
+#else
+    snprintf(title, sizeof(title), "%s    %s    %u Hz", id, link, broadcastHz);
+#endif
+    canvas.setTextColor(menuError ? TFT_ORANGE : TFT_WHITE, TFT_BLACK);
+    canvas.drawString(menuError ? menuError : title, W / 2, 13);
+    canvas.setFont(&fonts::Font4);
+    int w = (W - 16) / 3;
+    for (uint8_t i = 0; i < oarmenu::rateCount; ++i) {
+        char label[8];
+        snprintf(label, sizeof(label), "%u Hz", oarmenu::rates[i]);
+        menuItem(4 + i * (w + 4), 28, w, i, label);
+    }
+    auto cal = calibrationAction();
+    if (oarserver::linked) {
+        canvas.setFont(&fonts::Font2);
+        bool hasCal = cal != Menu::None;
+        if (hasCal) menuItem(4, 69, 60, Menu::Calibration,
+                             cal == Menu::StartCal ? "Start" : cal == Menu::StopCal ? "Stop" : "Delete");
+        menuItem(hasCal ? 68 : 4, 69, hasCal ? 46 : 92, Menu::Power, hasCal ? "Off" : "Power off");
+        menuItem(hasCal ? 118 : 100, 69, hasCal ? 60 : 78, Menu::Unlink, "Unlink");
+        menuItem(182, 69, W - 186, Menu::Back, "Back");
+    } else if (cal != Menu::None) {
+        canvas.setFont(&fonts::Font2);
+        const char* label = cal == Menu::StartCal ? "Start CAL" : cal == Menu::StopCal ? "Stop CAL" : "Delete CAL";
+        menuItem(4, 69, 89, Menu::Calibration, label);
+        menuItem(97, 69, 81, Menu::Power, "Power off");
+        menuItem(182, 69, W - 186, Menu::Back, "Back");
+    } else {
+        menuItem(4, 69, 134, Menu::Power, "Power off");
+        menuItem(142, 69, W - 146, Menu::Back, "Back");
+    }
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+    canvas.drawString("A: Next       2x A: Select", W / 2, H - 14);
+}
+
+void drawControl(const char* id) {
+    using namespace oarserver;
+    int x = canvas.width() / 2;
+    char line[40];
+    bool comparing = phase == Compare && !cancelled;
+    int progress = percent;
+    canvas.setTextDatum(middle_center);
+    canvas.setTextSize(1);
+    canvas.setFont(&fonts::Font2);
+    snprintf(line, sizeof(line), "OAR %s    %s", id, comparing ? "Compare with Tab5" :
+             progress >= 0 ? "Firmware update" : linked ? "Tab5 linked" : "Tab5 connection");
+    canvas.drawString(line, x, 16);
+    canvas.setFont(&fonts::Font4);
+    canvas.setTextColor(TFT_CYAN, TFT_BLACK);
+    if (comparing) snprintf(line, sizeof(line), "%06lu", (unsigned long)pin);
+    else if (progress >= 0) snprintf(line, sizeof(line), "%d%%", progress);
+    else snprintf(line, sizeof(line), "%s", cancelled ? "Closing" : phase == Approved ?
+                  "Confirm on Tab5" : recordingCalibration() ? "Recording" : "Connected");
+    canvas.drawString(line, x, 61);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+    canvas.drawString(comparing ? "A: Codes match    B: Cancel" :
+                      progress == 100 ? "Restarting" : "B: Cancel", x, 113);
+    canvas.pushSprite(0, 0);
+    codeDrawn = comparing;
 }
 
 void draw(bool buttonDown) {
@@ -189,11 +466,21 @@ void draw(bool buttonDown) {
     canvas.fillSprite(TFT_BLACK);
     canvas.setTextColor(TFT_WHITE, TFT_BLACK);
 
+    if (oarserver::busy()) return drawControl(idText);
+    if (menu.open) {
+        drawMenu(idText);
+        canvas.pushSprite(0, 0);
+        return;
+    }
+
     if (page == 1) {
         canvas.setTextDatum(middle_center);
         canvas.setTextSize(1);
-        canvas.setFont(&fonts::Font4);
-        canvas.drawString("OAR", W / 2, 18);
+        canvas.setFont(&fonts::Font2);
+        char title[48];
+        snprintf(title, sizeof(title), "%s   %u Hz   %s", FW_VERSION, broadcastHz,
+                 oarserver::linked ? "Tab5 linked" : "No Tab5");
+        canvas.drawString(title, W / 2, 18);
         // DejaVu72, not Font8: Font8 is a numbers-only font (digits, ':', '-' and '.'; every other
         // character is drawn as a space), so a hex id such as 4BE3 lost its letters and read "4 3".
         // DejaVu72 is about as large and has the whole ASCII set; four characters fit the 240 px width.
@@ -220,6 +507,23 @@ void draw(bool buttonDown) {
     canvas.setFont(&fonts::Font2);
     snprintf(b, sizeof(b), "%.2f V", oarbat::millivolts() / 1000.0f);
     canvas.drawString(b, W - 4, 26);
+    canvas.setTextDatum(top_left);
+    snprintf(b, sizeof(b), "%u Hz", broadcastHz);
+    canvas.drawString(b, 4, 26);
+    canvas.setTextDatum(bottom_right);
+    canvas.drawString("2x A: menu", W - 6, H - 1);
+#ifdef OAR_CALIBRATION
+    canvas.setTextDatum(top_center);
+    canvas.setTextColor(oarcal::active() ? TFT_RED : TFT_ORANGE, TFT_BLACK);
+    char cal[24];
+    if (oarcal::active()) {
+        unsigned seconds = (esp_timer_get_time() - oarcal::block.startUs) / 1000000;
+        snprintf(cal, sizeof(cal), "REC %02u:%02u", seconds / 60, seconds % 60);
+    } else {
+        snprintf(cal, sizeof(cal), "CAL %s", oarcal::status());
+    }
+    canvas.drawString(cal, W / 2, 5);
+#endif
     canvas.setTextColor(TFT_WHITE, TFT_BLACK);
 
     // The oar angle on a scale of -90 to +90 degrees, with the last stroke's catch and finish.
@@ -275,7 +579,7 @@ void draw(bool buttonDown) {
 // ---- charge mode ------------------------------------------------------------------------------------------------
 //
 // The charger of the StickS3 has a fixed current and no way to set it, and everything the stick does while it
-// charges (the radio sends 20 packets a second, the IMU runs at 100 Hz) is taken out of that current. So a stick that
+// charges (the radio sends 20-40 packets a second, the IMU runs at 100 Hz) is taken out of that current. So a stick that
 // sits still on USB stops advertising and sleeps its screen, and only watches for being picked up, a button, or USB
 // going away. It then also does not show on the Crew screen, which is fine at the dock.
 constexpr uint32_t CHARGE_STILL_MS = 60000;  // sitting still on USB for this long
@@ -294,6 +598,8 @@ bool readAccel(float a[3]) {
 }
 
 void enterChargeMode(uint32_t now) {
+    oarserver::LocalAction guard;
+    if (!guard.held) return;
     chargeMode = true;
     setScreen(false);
     if (adv && adv->isAdvertising()) adv->stop();
@@ -329,11 +635,61 @@ void chargeStep(uint32_t now) {
     }
 }
 
+void menuAction(oarmenu::Menu::Action action) {
+    if (action == oarmenu::Menu::None) {
+        menuError = nullptr;
+        return;
+    }
+    oarserver::LocalAction guard;
+    if (!guard.held) return;
+    menuError = nullptr;
+    if (action == oarmenu::Menu::TogglePage) {
+        page = 1 - page;
+    } else if (action == oarmenu::Menu::ApplyRate) {
+        menuError = applyRate(oarmenu::rates[menu.selected]);
+    } else if (action == oarmenu::Menu::ForgetTab) {
+        if (!oarserver::forget()) menuError = "Unlink failed";
+#ifdef OAR_CALIBRATION
+        else history = {};
+    } else if (action == oarmenu::Menu::StartCal || action == oarmenu::Menu::StopCal) {
+        page = 0;
+        if (action == calibrationAction()) menuError = setRecorder(action == oarmenu::Menu::StartCal);
+        if (menuError) menu.selected = oarmenu::Menu::Back;
+    } else if (action == oarmenu::Menu::DeleteCal && oarcal::hasRecording()) {
+        // Only erase on explicit confirmation, never on Start or Stop.
+        drawEraseProgress(0);
+        if (!oarcal::erase(drawEraseProgress)) {
+            menu.selected = oarmenu::Menu::Back;
+            menuError = "Erase failed - check USB";
+        }
+        wakeScreen(millis());
+#endif
+    } else if (action == oarmenu::Menu::Shutdown) {
+        if (recordingCalibration()) menuError = "Stop recording first";
+        if (!menuError) {
+            if (adv) adv->stop();
+            M5.Power.powerOff();
+        }
+    }
+    if (menuError) menu.open = true;
+}
+
 void serialCommands(uint32_t now) {
     // USB serial commands for testing: h = print the battery log, x = clear it, s = screen on/off,
     // c = charge mode on/off (on USB; it ends when the stick is moved).
     while (Serial.available()) {
         int c = Serial.read();
+        if (oarserver::busy()) continue;
+#ifdef OAR_CALIBRATION
+        if (c == 'K') {
+            oarserver::LocalAction guard;
+            if (!guard.held) continue;
+            Serial.setTxTimeoutMs(250);
+            oarcal::command();
+            Serial.setTxTimeoutMs(0);
+            continue;
+        }
+#endif
         if (c == 'h') oarbat::dump(Serial);
         else if (c == 'x') { oarbat::clear(); Serial.println("[bat-hist] cleared"); }
         else if (c == 's') { if (screenOn) setScreen(false); else wakeScreen(now); }
@@ -341,7 +697,7 @@ void serialCommands(uint32_t now) {
             chargeAuto = !chargeAuto;
             Serial.printf("[oar] automatic charge mode %s\n", chargeAuto ? "on" : "off");
         }
-        else if (c == 'c') {
+        else if (c == 'c' && !recordingCalibration()) {
             if (chargeMode) leaveChargeMode(now, "command");
             else { chargeForced = true; enterChargeMode(now); }
         }
@@ -385,16 +741,59 @@ void setup() {
     batteryPct = (uint8_t)oarbat::percent();
 
     stickId = makeId();
+#ifdef OAR_CALIBRATION
+    oarcal::begin(stickId);
+#endif
     char idText[5];
     oarproto::idText(stickId, idText);
     Serial.printf("\n[oar] stick %s, build %s, imu %d, %d MHz, battery %d mV %d%%\n", idText, FW_BUILD,
                   (int)M5.Imu.getType(), (int)getCpuFrequencyMhz(), oarbat::millivolts(), oarbat::percent());
     bleBegin();
+#ifndef OAR_CALIBRATION
+    oarupdate::beginTrial();
+    bootTestStart = millis();
+#endif
+}
+
+void localButtons(uint32_t now, bool down) {
+    bool screenWasOn = screenOn;
+    static bool wakeB = false;
+    if (M5.BtnB.wasPressed()) wakeB = !screenWasOn;
+    if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed()) wakeScreen(now);
+    if (down || M5.BtnB.isPressed()) screenUntil = now + SCREEN_ON_MS;
+    bool clickA = M5.BtnA.wasClicked();
+    auto action = menu.updateA(now, broadcastHz, clickA, calibrationAction(), oarserver::linked);
+    if (clickA) menuAction(action);
+    else if (M5.BtnB.wasClicked() && !wakeB) menuAction(menu.clickB());
+    if (!menu.open && down && !zeroDone && M5.BtnA.pressedFor(ZERO_HOLD_MS)) {
+        tracker.zero();
+        zeroDone = true;
+        zeroFlashMs = now ? now : 1;
+        wakeScreen(now);
+        Serial.println("[oar] zero set");
+    }
+    if (!down) zeroDone = false;
+#ifdef OAR_CALIBRATION
+    // One action per hold, even if the display was asleep. A saved log
+    // cannot be overwritten by a second hold or by cycling power.
+    static bool holdUsed = false;
+    if (!M5.BtnB.isPressed()) holdUsed = false;
+    if (!menu.open && !holdUsed && M5.BtnB.pressedFor(2000)) {
+        oarserver::LocalAction guard;
+        if (!guard.held) return;
+        holdUsed = true;
+        page = 0;
+        oarcal::toggle(M5.Imu.getType(), FW_BUILD);
+        wakeScreen(now);
+    }
+#endif
+    if (screenOn && (int32_t)(now - screenUntil) > 0) setScreen(false);
 }
 
 void loop() {
     M5.update();
     uint32_t now = millis();
+    if (chargeMode && oarserver::busy()) leaveChargeMode(now, "connection");
     if (chargeMode) {
         chargeStep(now);
         oarbat::update(now, false, true);
@@ -403,28 +802,40 @@ void loop() {
         return;
     }
     readImu();
-
-    bool down = M5.BtnA.isPressed();
-    bool screenWasOn = screenOn;
-    if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed()) wakeScreen(now);
-    if (down) screenUntil = now + SCREEN_ON_MS;  // stay on while the button is held
-    if (down && !zeroDone && M5.BtnA.pressedFor(ZERO_HOLD_MS)) {
-        tracker.zero();
-        zeroDone = true;
-        zeroFlashMs = now ? now : 1;
-        wakeScreen(now);
-        Serial.println("[oar] zero set");
+#ifndef OAR_CALIBRATION
+    // Never report a new version to a reconnecting Tab until its IMU has
+    // produced live samples and the first connectable advertisement works.
+    if (oarupdate::trial) {
+        if (goodSamples >= 10 && controlReady && broadcast.due(now, broadcastHz)) buildAndAdvertise(false);
+        oarupdate::testBoot(now - bootTestStart, goodSamples, controlReady && advertised);
+        delay(1);
+        return;
     }
-    if (!down) zeroDone = false;
-    // The click that wakes the screen only wakes it.
-    if (M5.BtnB.wasClicked() && screenWasOn) page = 1 - page;
-    if (screenOn && (int32_t)(now - screenUntil) > 0) setScreen(false);
+#endif
+    bool down = M5.BtnA.isPressed();
+    static bool consumeRelease = false;
+    if (oarserver::busy()) {
+        if (adv->isAdvertising()) adv->stop();
+        consumeRelease = true;
+        menu.close();
+        menuError = nullptr;
+        wakeScreen(now);
+        auto result = oarserver::poll(now, batteryPct, codeDrawn && M5.BtnA.wasPressed(),
+                                      M5.BtnB.wasPressed(), handleCommand);
+        if (result == oarserver::Restart) ESP.restart();
+        if (result == oarserver::Shutdown && !recordingCalibration()) M5.Power.powerOff();
+        if (!oarserver::busy()) codeDrawn = false;
+    } else if (consumeRelease) {
+        // An approval/cancel press cannot become a menu, zero or CAL action.
+        if (!down && !M5.BtnB.isPressed()) consumeRelease = zeroDone = false;
+    } else localButtons(now, down);
 
-    static uint32_t lastAdv = 0, lastDraw = 0, lastLog = 0;
+    static uint32_t lastDraw = 0, lastLog = 0;
     oarbat::update(now, screenOn);
     int pct = oarbat::percent();
     batteryPct = pct >= 0 && pct <= 100 ? (uint8_t)pct : 255;
-    if (chargeAuto && oarbat::usb() && tracker.still() && !down) {
+    if (!oarserver::busy() && chargeAuto && !menu.open && !recordingCalibration() &&
+        oarbat::usb() && tracker.still() && !down) {
         if (!stillSinceMs) stillSinceMs = now ? now : 1;
         if (now - stillSinceMs >= CHARGE_STILL_MS) {
             enterChargeMode(now);
@@ -433,10 +844,8 @@ void loop() {
     } else {
         stillSinceMs = 0;
     }
-    if (now - lastAdv >= ADV_PERIOD_MS) {
-        lastAdv = now;
-        buildAndAdvertise(down);
-    }
+    if (adv && !oarserver::busy() && broadcast.due(now, broadcastHz))
+        buildAndAdvertise(down && !menu.open && !consumeRelease);
     if (screenOn && now - lastDraw >= DRAW_PERIOD_MS) {
         lastDraw = now;
         draw(down);

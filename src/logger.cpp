@@ -31,7 +31,7 @@ struct Msg {
     };
 };
 
-const char* const SUFFIX[] = {"strokes", "seconds", "laps", "info", "oars", "oarlive", "imu"};
+const char* const SUFFIX[] = {"strokes", "seconds", "laps", "info", "oars", "oarlive", "oardiag", "imu"};
 const char* const HEADER[] = {
     "elapsed_s,stroke,rate_spm,interval_s,drive_s,recovery_s,ratio,split_s,speed_mps,dps_m,"
     "distance_m,peak_decel_g,check_mg,bounce_mg,lat,lon,t_s,rescued,split3_s\n",
@@ -44,6 +44,9 @@ const char* const HEADER[] = {
     "recovery_s,rssi,battery_pct,feather_deg,feather_ms,square_ms,drive_tilt_deg,recovery_tilt_deg,"
     "stick_zeroed,stick_auto_zero,side,paired\n",
     "t_s,seat,angle_deg,feather_deg,tilt_deg,stick,side,paired\n",
+    "t_s,seat,stick,side,step,attempt,event,imu_ms,angle_ms,flags,axis,up_x,up_y,up_z,shaft_x,shaft_y,shaft_z,"
+    "raw_kind,raw_x,raw_y,raw_z,sweep_deg,feather_deg,tilt_deg,ref_turn_deg,axis_tilt_deg,blade_cm,grip_cm,"
+    "samples,result,check,zeroed\n",
     "t_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,surge_g,threshold_g,catch,gps_mps,surge_lin_g,vert_g,finish,sway_lin_g,roll_deg,yaw_deg\n",
 };
 static_assert(sizeof(SUFFIX) / sizeof(SUFFIX[0]) == (int)Stream::Count, "one suffix per stream");
@@ -56,6 +59,7 @@ std::atomic<unsigned> pendingEnds{0};
 std::atomic<bool> rawOn{false};
 std::atomic<int> session{-1};
 std::atomic<uint32_t> drops{0};
+std::atomic<bool> diagError{false};
 std::atomic<uint32_t> syncAsked{0}, syncDone{0};
 int nextSession = 1;
 char pendingLabel[25] = "";
@@ -89,7 +93,9 @@ void openFile(int sessionNo, Stream s, const char* label) {
     else
         snprintf(path, sizeof(path), "%s/S%04d_%s.csv", DIR, sessionNo, SUFFIX[(int)s]);
     files[(int)s] = SD_MMC.open(path, FILE_WRITE, true);
-    if (files[(int)s]) files[(int)s].print(HEADER[(int)s]);
+    auto& file = files[(int)s];
+    if ((!file || file.print(HEADER[(int)s]) != strlen(HEADER[(int)s])) && s == Stream::OarDiag)
+        diagError = true;
 }
 
 void closeAll() {
@@ -111,6 +117,7 @@ void task(void*) {
             switch (msg.kind) {
                 case Kind::Start:
                     closeAll();
+                    diagError = false;
                     current = msg.session;
                     strlcpy(label, msg.text, sizeof(label));
                     for (int i = 0; i < (int)Stream::Oars; i++) openFile(current, (Stream)i, label);
@@ -133,7 +140,8 @@ void task(void*) {
                     if (current < 0) break;
                     File& f = files[(int)msg.stream];
                     if (!f && msg.stream >= Stream::Oars) openFile(current, msg.stream, label);
-                    if (f) f.print(msg.text);
+                    if (f && f.print(msg.text) != strlen(msg.text) && msg.stream == Stream::OarDiag)
+                        diagError = true;
                     break;
                 }
             }
@@ -238,11 +246,15 @@ void write(Stream s, const char* line) {
     m.kind = Kind::Line;
     m.stream = s;
     m.session = 0;
-    strlcpy(m.text, line, sizeof(m.text));
-    enqueue(m, 0);
+    if (strlcpy(m.text, line, sizeof(m.text)) >= sizeof(m.text) && s == Stream::OarDiag) {
+        diagError = true;
+        return;
+    }
+    if (!enqueue(m, 0) && s == Stream::OarDiag) diagError = true;
 }
 
 uint32_t dropped() { return drops; }
+bool diagnosticError() { return diagError; }
 
 bool flushAll(uint32_t timeoutMs) {
     if (!queue || !sdOk) return true;

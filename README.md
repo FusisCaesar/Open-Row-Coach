@@ -51,7 +51,7 @@ Chrome or Edge on a computer, and a USB-C cable that carries data.
 4. If no port appears, hold the boot button while resetting OpenRowCoach, then try again.
 5. If the screen stays black, flash the other button. A wrong pick can be flashed over.
 
-The same page flashes an [oar sensor](#oar-sensors-experimental): plug in a StickS3 instead of OpenRowCoach and press **Oar sensor (StickS3)**. Flash OpenRowCoach from the same release so both speak the same protocol.
+The same page flashes an [oar sensor](#oar-sensors-experimental): plug in a StickS3 instead of the Tab5 and press **Oar sensor (StickS3)**. Use the same release for the Tab5. Existing sticks need this USB step once to enable [remote control and wireless updates](#manage-sticks-from-the-tab5).
 
 The page asks whether to erase the tablet. Erase on a first install. Leave the data in place when you are updating and want to keep the saved Wi-Fi network, the paired heart-rate sensor, and the stroke and display settings. Maps and session logs sit on the microSD card and are left alone either way.
 
@@ -103,6 +103,11 @@ The workflow sets `PLATFORMIO_CORE_DIR` instead of editing `platformio.ini`.
 Editing that tracked file would leave the checkout dirty, and `stick/version.py`
 would then report the build as `<commit>+` (built from uncommitted changes) even
 on a clean build.
+
+For sensor OTA, configure the [release signing key](docs/oar-signing.md) **before**
+shipping the first USB firmware. The public key must be in the Tab5 and the
+standard StickS3 builds. A build without it supports controls but cannot install
+sensor updates. Do not distribute a development build as the USB bootstrap.
 
 ## Using it
 
@@ -486,8 +491,8 @@ Fit one M5Stack StickS3 per measured oar. In sculling, fit port, starboard or
 both at each seat. OpenRowCoach accepts **eight sticks in total** across eight seats:
 a fully paired quad, a sweep eight, or a mix of single and paired scullers.
 Each stick works out its own oar angle and strokes from its IMU and
-broadcasts them as Bluetooth advertisements. Nothing connects, so the sticks
-never slow each other down and a stick can drop out and come back. OpenRowCoach
+broadcasts them as Bluetooth advertisements. Rowing does not require a
+connection, so a stick can drop out and come back. The Tab5
 listens with the scan it already runs for the heart rate sensor and the Shelly
 button. This is a first version: expect to tune it on the water.
 
@@ -532,7 +537,16 @@ the reference as long as at least one stick is online and reporting strokes.
 at the two ends of its arc, not the blade entering and leaving the water. Every
 stick measures them the same way, so seats compare fairly with each other, but
 the numbers will not match what you see at the blade. The catch is the turn that
-is followed by the shorter phase (the drive is shorter than the recovery).
+is followed by the drive. The stick knows the drive as the shorter phase, and as
+the one in which the blade does not turn: it feathers and squares up inside the
+recovery.
+
+**What a stick remembers.** Which way the drive turns and which end of the shaft
+is the blade do not change while the stick stays on the oar. A stick learns both
+from real strokes only (at least 45° wide, with the blade feathering at least
+45°), so handling the oar in a pause does not confuse it. Once known they hold
+for the rest of the outing, also in a slow start after a pause. A stick that is
+turned round on the shaft needs about five strokes to notice.
 
 **The blade.** The stick also follows the oar turning about its own shaft and the
 tilt of the shaft. Square is learnt from the middle of every drive and feathered
@@ -635,7 +649,46 @@ screen, USB and charge-mode state included, `c` for charge mode). Plug it in ove
 port (115200 baud) to print it, `x` to clear it, `s` to switch its screen, `c` to switch charge mode and `n` to
 turn the automatic charge mode off or on (for comparing charging speed, until the next start).
 
-**Flashing the stick.** Easiest from the [install page](https://fusiscaesar.github.io/Open-Row-Coach/) in Chrome or Edge: press **Oar sensor (StickS3)**, choose the port, repeat for every stick.
+#### Manage sticks from the Tab5
+
+1. **First install or recovery:** use the [install page](https://fusiscaesar.github.io/Open-Row-Coach/)
+   in Chrome or Edge, press **Oar sensor (StickS3)**, choose the USB port and
+   repeat for each standard stick. Older firmware still supplies rowing data,
+   but cannot receive commands. Keep calibration sticks on `sticks3_cal`.
+2. Assign the oar as above. In **Settings → Oar sensors**, open the seat and
+   tap **Management** on the correct side. Wake the stick if it is charging.
+   Select **Link**. Verify the stick ID and compare all six digits. Only if
+   they match, approve on the Tab5 and press **A** on the stick. **B** cancels.
+   This is separate from assigning a seat. Each stick accepts one controller.
+3. **Refresh** reads the current version, rate and capabilities, including
+   after a Tab5 restart. Choose **20, 30 or 40 Hz** to save a broadcast target;
+   sampling stays at 100 Hz. A short connection interrupts that stick's
+   broadcasts, so change settings at the dock. **Power off** requires a
+   second tap and is blocked while recording. Wake a powered-off stick by hand.
+4. On `sticks3_cal`, **Start** and **Stop & save** operate the local raw
+   recorder. A saved recording is never overwritten. Fetch it by USB. This
+   build uses the other firmware slot for samples, so updates are USB-only.
+   Never flash the standard layout over a calibration log you still need.
+
+To replace the Tab5, use the stick's menu (double-click A, single-click to
+advance, double-click to select and again to confirm unlink). **Unlink locally**
+on the Tab5 clears its copy only. Moving seats does not unlink a stick.
+Authorization keys are not included in SD backups. If linking was interrupted
+after approval, unlink on both devices before starting again.
+
+**Offline firmware update.** With a mounted SD card, open **Management →
+Firmware → Download** on Wi-Fi. The Tab5 keeps a verified copy across restarts.
+At the dock, stop recording, wake the sticks and make sure both devices have
+at least 25% charge. Refresh each linked stick if needed, select the eligible
+sticks, review the version and confirm installation. The Tab5 updates one
+stick at a time. Keep both powered on until it reconnects and verifies the
+new version. No Wi-Fi credentials are sent to the sticks.
+
+If an update is interrupted, refresh the version before retrying. Cancellation
+cannot undo a completed activation. The standard stick writes only the
+inactive slot and checks the image before switching. It tests its IMU and
+Bluetooth on first boot; a failed trial should revert to the previous slot.
+Use the USB installer if a stick no longer starts or advertises.
 
 **Building the stick firmware.** The stick is its own PlatformIO project in
 `stick/`; `src/oar_protocol.h` is shared with OpenRowCoach firmware:
@@ -648,12 +701,39 @@ python -m platformio run -e sticks3 -t upload
 There is no StickS3 board file yet, so the project builds as an ESP32-S3 dev
 board with the M5Unified library, and the stick runs `NimBLE-Arduino`.
 
+**Optional blade-height calibration.** See the [Dutch crew checklist and USB instructions](stick/kalibratie-nl.md).
+The separate `sticks3_cal` build uses the second app slot and SPIFFS space for one local
+recording (192,000 samples, 32 minutes at 100 Hz). Hold B for two seconds before
+the static checks; verify `REC` on both sticks. An unplugged calibration stick
+with empty storage also starts after two qualifying rowing strokes. Hold B again
+to save (`CAL SAVED`). No automatic erasing. Standard `sticks3` is unchanged.
+
+**Oar details / stage 1** (Tab5 + `sticks3_cal`): tap a seat row in Crew, or
+open Settings → Oar sensors → seat → DETAILS / TEST. Compare tracker readings
+with a signed sensor axis (`As`), chosen so blade-up increases tilt while
+feathering alone leaves tilt unchanged. Set the rig dimensions under `Afstelling`.
+Use the normal START button to record, select one or both oars, then `Test starten`.
+The Dutch wizard saves diagnostic packets and snapshots to `S####_oardiag.csv`
+on the SD card alongside the normal streams. Use `python tools/fetch.py COM10 latest`
+after STOP. Diagnostics stay local; no cloud upload or automatic calibration.
+Calibration sticks interleave one diagnostic advertisement per three ordinary
+v2 pages (~5 and ~15 Hz respectively at the default rate, before packet loss).
+The test wizard does not start the stick's separate high-rate recorder;
+use **Management** on a linked calibration stick for that.
+
+From the repository root, `python tools/stick_cal.py COM11` exports the stick's timestamped
+accelerometer (1/2048 g), gyro (1/16 °/s), tracker angles and stroke count to CSV.
+The stick clock is independent of the Tab5. Keep the matching Tab5 session including `_oarlive.csv`.
+Downloads never erase data. Back up the CSV before explicitly clearing or reflashing the stick.
+
 **Trying it without sticks.** The `tab5_sim` build creates a paired quad.
 Starboard catches about 40 ms after port, and seat 1 loses its starboard signal
 for the last 12 seconds of each minute. `tools/oar_sim.py` is a Python copy of the stick's tracker
 with a rowing simulation (`--selftest` checks catch and finish timing, bow and
 stroke side, seat offsets, and the blade: feather angle, when it feathers and
-squares, and the shaft's tilt; every case also rows once without a zero by hand
+squares, and the shaft's tilt; that pauses with the oar being handled, slow starts
+and a stick that is turned round do not swap the catch and the finish or the two
+ends of the oar; every case also rows once without a zero by hand
 and checks that the auto zero lands within 10° by stroke 30; `--plot` draws it).
 The simulated stick sits off the pin on the oar and the boat surges and sways. Change the tracker in
 `stick/src/oar_tracker.h` and the Python copy together.

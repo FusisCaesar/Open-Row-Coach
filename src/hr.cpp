@@ -7,6 +7,7 @@
 #include <atomic>
 
 #include "ble_receiver.h"
+#include "oar_control.h"
 #include "oars.h"
 #include "remote.h"
 
@@ -452,6 +453,15 @@ void task(void*) {
         }
 
         if (blePaused()) continue;
+        if (oarctl::pending()) {
+            // Lend the scanner to exactly one worker. Keep any established HR
+            // link alive, but do not reconnect/reset the host during maintenance.
+            watchdog.suspend(millis());
+            oarctl::service(bleUp && ble_hs_synced(), [] { return remoteScanStart(); }, remoteScanStop);
+            watchdog.suspend(millis());
+            if (bleUp && wantBackgroundScan()) remoteScanStart();
+            continue;
+        }
         if (bleUp && wantBackgroundScan()) remoteScanStart();
 
         if (saved && bleUp && ble_hs_synced()) {
@@ -563,6 +573,7 @@ bool pairFound() { return found; }
 
 bool pauseForWifi() {
 #if !SIM_MODE
+    if (oarctl::busy()) return false;
     pauseState = Pause::Requested;
     uint32_t start = millis();
     while (pauseState == Pause::Requested && millis() - start < REMOTE_PAIR_MS + 2000) {
