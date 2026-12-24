@@ -166,7 +166,7 @@ void publish(Sensor& s, const Reply& r) {
 // enrollment may only query identity, never change settings or firmware.
 const char* exchange(Sensor& s, Credential& cred, Action action, Reply& reply) {
     if (!cred.hardware && action != Action::Status) return "Refresh stick identity first";
-    if (!oarclient::secure(cred.key)) return "Authentication failed - check link";
+    if (!oarclient::secure(cred.key)) return oarclient::error();
     Request req{action, s.id, job.hz, esp_random()};
     auto& stream = oarclient::channel();
     if (cancelled || !stream.send(&req, sizeof(req)) || !stream.receive(&reply, sizeof(reply)))
@@ -184,7 +184,7 @@ const char* enroll(Sensor& s, Credential& cred) {
     if (auto err = connectTo(s)) return err;
     report(s, "Compare the numbers on both screens");
     esp_fill_random(cred.key, sizeof(cred.key));
-    if (!oarclient::enroll(cred.key)) return "Link failed - check approval or unlink on stick";
+    if (!oarclient::enroll(cred.key)) return oarclient::error();
     if (!credential(s.id, Storage::Write, cred)) return "Cannot save key - unlink on stick";
     {
         Guard lock;

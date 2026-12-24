@@ -166,7 +166,9 @@ jobs:
         with:
           fail_on_unmatched_files: true
           body: |
-            **Oar sensors (experimental):** Existing StickS3 sensors need a one-time USB update from the [installer](https://fusiscaesar.github.io/Open-Row-Coach/). Older sticks still broadcast rowing data. In Settings → Oar sensors, select the seat and side, then Management to link the stick, change its broadcast rate or confirm power-off.
+            **Upgrading from v1.19.0?** Update the tablet to fix Bluetooth linking failures after code confirmation. StickS3 sensors already on v1.19.0 do not need reflashing for this fix. If linking fails, the tablet now shows the failing step and Bluetooth status when available.
+
+            **Oar sensors (experimental):** Sticks older than v1.19.0 still broadcast rowing data but need a one-time USB update from the [installer](https://fusiscaesar.github.io/Open-Row-Coach/) to enable management. In Settings → Oar sensors, select the seat and side, then Management to link the stick, change its broadcast rate or confirm power-off.
 
             Standard sticks can receive newer signed releases from the tablet's SD card. Calibration sticks support remote recording controls but remain USB-only for updates. See the [management guide](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README.md#manage-sticks-from-the-tab5) and [hardware checks](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/oar-bench.md) before use.
 

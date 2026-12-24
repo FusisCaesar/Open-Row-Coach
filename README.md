@@ -58,7 +58,7 @@ The page asks whether to erase the tablet. Erase on a first install. Leave the d
 ### Build it yourself
 
 PlatformIO with the [pioarduino](https://github.com/pioarduino/platform-espressif32)
-platform `55.03.312-1` (Arduino core 3.3.12, ESP-IDF 5.5) and the `m5stack-tab5-p4`
+platform `55.03.313` (Arduino core 3.3.13, ESP-IDF 5.5.6) and the `m5stack-tab5-p4`
 board. `tab5` targets the pre-rev3 ESP32-P4 silicon. `tab5x` keeps that board
 and links the rev3 libraries for chip revision 300 and above. The
 camera library (`ESP_Video`) needs Arduino core 3.3.11 or later.
