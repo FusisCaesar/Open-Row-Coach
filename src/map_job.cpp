@@ -1,4 +1,5 @@
 #include "map_job.h"
+#include "i18n.h"
 
 #include <Arduino.h>
 #include <HTTPClient.h>
@@ -106,7 +107,7 @@ unsigned doJob(char* err, size_t errLen) {
     {
         net::Transfer transfer("map");
         if (!transfer || !net::connected()) {
-            snprintf(err, errLen, "radio busy or disconnected, try again");
+            snprintf(err, errLen, "%s", i18n::pick("radio busy or disconnected, try again", "radio bezet of verbinding verbroken, probeer opnieuw"));
             return 0;
         }
         String body = "data=" + urlEncode(mapbuild::query(job.s, job.w, job.n, job.e));
@@ -116,17 +117,17 @@ unsigned doJob(char* err, size_t errLen) {
         http.setConnectTimeout(15000);
         http.setTimeout(65000);  // uint16_t ms; Overpass usually answers in 30-45 s
         if (!http.begin(client, OVERPASS_URL)) {
-            snprintf(err, errLen, "cannot reach the map server");
+            snprintf(err, errLen, "%s", i18n::pick("cannot reach the map server", "kaartserver niet bereikbaar"));
             return 0;
         }
         http.addHeader("Content-Type", "application/x-www-form-urlencoded");
         int code = http.POST(body);
         if (code != HTTP_CODE_OK) {
             if (code == 429 || code == 502 || code == 503)
-                snprintf(err, errLen, "map server busy, try again in a minute");
-            else if (code == 504) snprintf(err, errLen, "map server timed out, try a smaller area");
-            else if (code < 0) snprintf(err, errLen, "no connection to the map server");
-            else snprintf(err, errLen, "map server error %d", code);
+                snprintf(err, errLen, "%s", i18n::pick("map server busy, try again in a minute", "kaartserver bezet, probeer het over een minuut"));
+            else if (code == 504) snprintf(err, errLen, "%s", i18n::pick("map server timed out, try a smaller area", "kaartserver reageert niet, kies een kleiner gebied"));
+            else if (code < 0) snprintf(err, errLen, "%s", i18n::pick("no connection to the map server", "geen verbinding met de kaartserver"));
+            else snprintf(err, errLen, i18n::pick("map server error %d", "kaartserverfout %d"), code);
             http.end();
             return 0;
         }
@@ -134,7 +135,7 @@ unsigned doJob(char* err, size_t errLen) {
         int got = http.writeToStream(&sink);
         http.end();
         if (got < 0 || !sink.buf) {
-            snprintf(err, errLen, "%s", sink.overflow ? "area too detailed, draw a smaller one" : "download interrupted");
+            snprintf(err, errLen, "%s", sink.overflow ? i18n::pick("area too detailed, draw a smaller one", "te veel details, teken een kleiner gebied") : i18n::pick("download interrupted", "download onderbroken"));
             return 0;
         }
     }
@@ -184,29 +185,29 @@ void pathFor(const char* name, char* out, size_t n) {
 
 bool start(const char* name, double south, double west, double north, double east, char* why, size_t whyLen) {
     if (running) {
-        snprintf(why, whyLen, "already downloading a map");
+        snprintf(why, whyLen, "%s", i18n::pick("already downloading a map", "er wordt al een kaart gedownload"));
         return false;
     }
     if (logger::sessionOpen()) {
-        snprintf(why, whyLen, "stop the session first");
+        snprintf(why, whyLen, "%s", i18n::pick("stop the session first", "stop eerst de sessie"));
         return false;
     }
     if (!logger::sdReady()) {
-        snprintf(why, whyLen, "no SD card");
+        snprintf(why, whyLen, "%s", i18n::pick("no SD card", "geen SD-kaart"));
         return false;
     }
     if (!net::connected()) {
-        snprintf(why, whyLen, "connect to Wi-Fi first");
+        snprintf(why, whyLen, "%s", i18n::pick("connect to Wi-Fi first", "maak eerst verbinding met Wi-Fi"));
         return false;
     }
     double hKm = (north - south) * 111.32;
     double wKm = (east - west) * 111.32 * cos((south + north) / 2 * M_PI / 180.0);
     if (hKm > MAX_EDGE_KM + 0.05 || wKm > MAX_EDGE_KM + 0.05) {
-        snprintf(why, whyLen, "area too large (max %.0f km)", MAX_EDGE_KM);
+        snprintf(why, whyLen, i18n::pick("area too large (max %.0f km)", "gebied te groot (max %.0f km)"), MAX_EDGE_KM);
         return false;
     }
     if (hKm < 0.2 || wKm < 0.2) {
-        snprintf(why, whyLen, "area too small");
+        snprintf(why, whyLen, "%s", i18n::pick("area too small", "gebied te klein"));
         return false;
     }
 
@@ -227,7 +228,7 @@ bool start(const char* name, double south, double west, double north, double eas
     if (xTaskCreatePinnedToCore(run, "mapjob", 16384, nullptr, 1, nullptr, 1) != pdPASS) {
         running = false;
         setPhase(Phase::Idle);
-        snprintf(why, whyLen, "out of memory");
+        snprintf(why, whyLen, "%s", i18n::pick("out of memory", "onvoldoende geheugen"));
         return false;
     }
     return true;

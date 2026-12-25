@@ -7,6 +7,7 @@
 
 #include "display_fb.h"
 #include "icons.h"
+#include "i18n.h"
 #include "gps_nav.h"
 #include "keyboard.h"
 #include "map_data.h"
@@ -167,11 +168,11 @@ void drawHeader() {
     cv.setTextSize(1);
     cv.setTextDatum(middle_left);
     cv.setTextColor(c.label);
-    const char* title = net::setupActive()      ? "WI-FI SETUP"
-                        : editing              ? "RENAME MAP"
-                        : cur == View::Library ? "MAP LIBRARY"
-                        : cur == View::Draw    ? "DRAW AN AREA"
-                                               : "MAPS ON CARD";
+    const char* title = net::setupActive()      ? i18n::pick("WI-FI SETUP", "WI-FI INSTELLEN")
+                        : editing              ? i18n::pick("RENAME MAP", "KAART HERNOEMEN")
+                        : cur == View::Library ? i18n::pick("MAP LIBRARY", "KAARTBIBLIOTHEEK")
+                        : cur == View::Draw    ? i18n::pick("DRAW AN AREA", "GEBIED TEKENEN")
+                                               : i18n::pick("MAPS ON CARD", "KAARTEN OP SD");
     cv.drawString(title, 20, HEADER_H / 2);
 
     char mid[96] = "";
@@ -186,23 +187,24 @@ void drawHeader() {
     } else {
         switch (js.phase) {
             case mapjob::Phase::Waiting:
-                snprintf(mid, sizeof(mid), "%s: map server preparing data  %u s", js.name, secs);
+                snprintf(mid, sizeof(mid), i18n::pick("%s: map server preparing data  %u s",
+                                                      "%s: kaartserver bereidt data voor  %u s"), js.name, secs);
                 midColor = c.accent;
                 break;
             case mapjob::Phase::Downloading:
-                snprintf(mid, sizeof(mid), "%s: downloading %s", js.name, size);
+                snprintf(mid, sizeof(mid), i18n::pick("%s: downloading %s", "%s: downloaden %s"), js.name, size);
                 midColor = c.accent;
                 break;
             case mapjob::Phase::Converting:
-                snprintf(mid, sizeof(mid), "%s: converting...", js.name);
+                snprintf(mid, sizeof(mid), i18n::pick("%s: converting...", "%s: converteren..."), js.name);
                 midColor = c.accent;
                 break;
             case mapjob::Phase::Done:
-                snprintf(mid, sizeof(mid), "%s ready (%u s)", js.name, secs);
+                snprintf(mid, sizeof(mid), i18n::pick("%s ready (%u s)", "%s klaar (%u s)"), js.name, secs);
                 midColor = c.ok;
                 break;
             case mapjob::Phase::Failed:
-                snprintf(mid, sizeof(mid), "%s failed: %s", js.name, js.msg);
+                snprintf(mid, sizeof(mid), i18n::pick("%s failed: %s", "%s mislukt: %s"), js.name, js.msg);
                 midColor = c.warn;
                 break;
             case mapjob::Phase::Idle: break;
@@ -215,9 +217,9 @@ void drawHeader() {
     char right[48];
     switch (net::state()) {
         case net::State::Connected: snprintf(right, sizeof(right), "Wi-Fi: %s", net::ssid()); break;
-        case net::State::Connecting: snprintf(right, sizeof(right), "Wi-Fi connecting..."); break;
-        case net::State::Failed: snprintf(right, sizeof(right), "Wi-Fi not connected"); break;
-        case net::State::Off: snprintf(right, sizeof(right), "Wi-Fi off"); break;
+        case net::State::Connecting: snprintf(right, sizeof(right), "%s", i18n::pick("Wi-Fi connecting...", "Wi-Fi verbinden...")); break;
+        case net::State::Failed: snprintf(right, sizeof(right), "%s", i18n::pick("Wi-Fi not connected", "Wi-Fi niet verbonden")); break;
+        case net::State::Off: snprintf(right, sizeof(right), "%s", i18n::pick("Wi-Fi off", "Wi-Fi uit")); break;
     }
     cv.setTextDatum(middle_right);
     cv.setTextColor(net::connected() ? c.ok : c.label);
@@ -238,28 +240,40 @@ void drawSetup() {
     cv.setTextDatum(top_left);
     cv.setFont(&fonts::FreeSansBold18pt7b);
     cv.setTextColor(c.fg);
-    cv.drawString("Set up Wi-Fi from your phone", x, y);
+    cv.drawString(i18n::pick("Set up Wi-Fi from your phone", "Stel Wi-Fi in vanaf je telefoon"), x, y);
     cv.setFont(&fonts::FreeSansBold12pt7b);
     y += 70;
     char line[96];
-    snprintf(line, sizeof(line), "1. Scan the code, or join the Wi-Fi network  %s", net::setupName());
+    snprintf(line, sizeof(line), i18n::pick("1. Scan the code, or join the Wi-Fi network  %s",
+                                            "1. Scan de code, of verbind met Wi-Fi-netwerk  %s"), net::setupName());
     cv.drawString(line, x, y);
     y += 50;
-    cv.drawString("2. A page opens. If not, browse to  http://192.168.4.1", x, y);
+    cv.drawString(i18n::pick("2. A page opens. If not, browse to  http://192.168.4.1",
+                             "2. Er opent een pagina. Zo niet, ga naar  http://192.168.4.1"), x, y);
     y += 50;
-    cv.drawString("3. Pick your home network (2.4 GHz) and enter its password", x, y);
+    cv.drawString(i18n::pick("3. Pick your home network (2.4 GHz) and enter its password",
+                             "3. Kies je thuisnetwerk (2.4 GHz) en voer het wachtwoord in"), x, y);
     y += 70;
     cv.setTextColor(net::connected() ? c.ok : net::state() == net::State::Failed ? c.warn : c.label);
-    if (net::setupClosing()) snprintf(line, sizeof(line), "Connected! This setup network closes in a moment.");
-    else if (net::connected()) snprintf(line, sizeof(line), "Now using %s. Pick another network to switch.", net::ssid());
-    else if (net::state() == net::State::Connecting) snprintf(line, sizeof(line), "Connecting...");
-    else if (net::state() == net::State::Failed) snprintf(line, sizeof(line), "Not connected yet (wrong password?)");
-    else snprintf(line, sizeof(line), "Waiting for your phone...");
+    if (net::setupClosing())
+        snprintf(line, sizeof(line), "%s", i18n::pick("Connected! This setup network closes in a moment.",
+                                                      "Verbonden! Dit instelnetwerk sluit zo."));
+    else if (net::connected())
+        snprintf(line, sizeof(line), i18n::pick("Now using %s. Pick another network to switch.",
+                                                "Gebruikt nu %s. Kies een ander netwerk om te wisselen."), net::ssid());
+    else if (net::state() == net::State::Connecting)
+        snprintf(line, sizeof(line), "%s", i18n::pick("Connecting...", "Verbinden..."));
+    else if (net::state() == net::State::Failed)
+        snprintf(line, sizeof(line), "%s", i18n::pick("Not connected yet (wrong password?)",
+                                                      "Nog niet verbonden (verkeerd wachtwoord?)"));
+    else
+        snprintf(line, sizeof(line), "%s", i18n::pick("Waiting for your phone...", "Wachten op je telefoon..."));
     cv.drawString(line, x, y);
     y += 60;
     cv.setFont(&fonts::FreeSans12pt7b);
     cv.setTextColor(c.label);
-    cv.drawString("Tap CANCEL SETUP to close this network.", x, y);
+    cv.drawString(i18n::pick("Tap CANCEL SETUP to close this network.",
+                             "Tik op ANNULEER om dit netwerk te sluiten."), x, y);
 }
 
 // ---- library ---------------------------------------------------------------
@@ -284,7 +298,8 @@ void drawLibrary() {
         bool thisJob = jobBusy && strcmp(js.name, e.name) == 0;
         char details[96];
         snprintf(details, sizeof(details), "%s   %.2g x %.2g km%s", e.region, e.halfWidthKm * 2, e.halfHeightKm * 2,
-                 thisJob ? "   downloading..." : have ? "   on card" : "");
+                 thisJob ? i18n::pick("   downloading...", "   downloaden...")
+                         : have ? i18n::pick("   on card", "   op kaart") : "");
         rowText(y, e.name, details, have || thisJob ? c.ok : c.label);
         if (thisJob) button(rowButton(i), "...", true, true);
         else iconButton(rowButton(i), have ? icons::Icon::Refresh : icons::Icon::Download, !jobBusy);
@@ -324,8 +339,9 @@ void drawOnCard() {
         cv.setFont(&fonts::FreeSans12pt7b);
         cv.setTextColor(c.label);
         cv.setTextDatum(middle_left);
-        cv.drawString("No maps yet. Download one from LIBRARY, or draw your own area with DRAW AREA.", 24,
-                      HEADER_H + ROW_H / 2);
+        cv.drawString(i18n::pick("No maps yet. Download one from LIBRARY, or draw your own area with DRAW AREA.",
+                                 "Nog geen kaarten. Download er een uit BIBLIOTHEEK, of teken een gebied."),
+                      24, HEADER_H + ROW_H / 2);
     }
     for (int r = 0; r < mapdata::fileCount(); r++) {
         int y = HEADER_H + r * ROW_H - scroll;
@@ -338,9 +354,10 @@ void drawOnCard() {
         areaKm(fi.south, fi.west, fi.north, fi.east, wKm, hKm);
         fmtBytes(size, sizeof(size), fi.bytes);
         bool confirm = r == confirmIdx;
-        if (confirm) snprintf(a, sizeof(a), "Tap the red button again to delete this map");
+        if (confirm) snprintf(a, sizeof(a), "%s", i18n::pick("Tap the red button again to delete this map",
+                                                             "Tik nogmaals op de rode knop om deze kaart te verwijderen"));
         else snprintf(a, sizeof(a), "%.1f x %.1f km   %s   %s", wKm, hKm, size,
-                     fi.loaded ? "showing" : "tap to show");
+                     fi.loaded ? i18n::pick("showing", "actief") : i18n::pick("tap to show", "tik om te tonen"));
         rowText(y, fi.name, a, confirm ? c.warn : fi.loaded ? c.ok : c.label);
         cv.drawFastHLine(0, y + ROW_H - 1, W, c.dim);
         iconButton(renameBtn(r), icons::Icon::Pencil);
@@ -361,7 +378,9 @@ void tapKeyboard(int x, int y) {
     if (r == osk::Result::Save) {
         const char* name = osk::text();
         bool ok = name[0] && mapdata::renameFile(editTarget, name);
-        message(ok ? "map renamed" : name[0] ? "could not rename the map" : "a map needs a name");
+        message(ok ? i18n::pick("map renamed", "kaart hernoemd")
+                   : name[0] ? i18n::pick("could not rename the map", "kon kaart niet hernoemen")
+                             : i18n::pick("a map needs a name", "een kaart heeft een naam nodig"));
         editing = false;
     } else if (r == osk::Result::Cancel) {
         editing = false;
@@ -396,7 +415,7 @@ void tapOnCard(int x, int y) {
     int r = (y - HEADER_H + scroll) / ROW_H;
     if (r < 0 || r >= mapdata::fileCount()) return;
     if (!mapdata::showIndex(r)) {
-        message("could not open that map");
+        message(i18n::pick("could not open that map", "kon die kaart niet openen"));
         return;
     }
     showRequested = true;
@@ -508,8 +527,11 @@ void drawPicker() {
     cv.clearClipRect();
 
     // Controls.
-    button(selectBtn(), selectMode ? "DRAG TO DRAW" : haveSel ? "NEW AREA" : "SELECT AREA", true, selectMode);
-    if (haveSel) button(downloadBtn(), "DOWNLOAD AREA", selValid() && !mapjob::busy());
+    button(selectBtn(), selectMode ? i18n::pick("DRAG TO DRAW", "TEKEN GEBIED")
+                                   : haveSel ? i18n::pick("NEW AREA", "NIEUW GEBIED")
+                                             : i18n::pick("SELECT AREA", "KIES GEBIED"),
+           true, selectMode);
+    if (haveSel) button(downloadBtn(), i18n::pick("DOWNLOAD AREA", "DOWNLOAD GEBIED"), selValid() && !mapjob::busy());
     cv.fillRoundRect(zoomInBtn().x, zoomInBtn().y, 64, 64, 10, TFT_WHITE);
     cv.drawRoundRect(zoomInBtn().x, zoomInBtn().y, 64, 64, 10, TFT_DARKGREY);
     cv.fillRoundRect(zoomOutBtn().x, zoomOutBtn().y, 64, 64, 10, TFT_WHITE);
@@ -532,7 +554,8 @@ void drawPicker() {
 
     if (!net::connected()) {
         cv.setFont(&fonts::FreeSansBold12pt7b);
-        const char* t = "Connect Wi-Fi (WIFI button) to see the map";
+        const char* t = i18n::pick("Connect Wi-Fi (WIFI button) to see the map",
+                                   "Verbind Wi-Fi (knop WI-FI) om de kaart te zien");
         int tw = cv.textWidth(t) + 40;
         cv.fillRoundRect(W / 2 - tw / 2, HEADER_H + bodyH() / 2 - 30, tw, 60, 10, TFT_WHITE);
         cv.setTextColor(TFT_BLACK);
@@ -540,7 +563,8 @@ void drawPicker() {
         cv.drawString(t, W / 2, HEADER_H + bodyH() / 2);
     } else if (selectMode) {
         cv.setFont(&fonts::FreeSansBold12pt7b);
-        const char* t = "Drag a rectangle over the water you row on";
+        const char* t = i18n::pick("Drag a rectangle over the water you row on",
+                                   "Sleep een rechthoek over het roeiwater");
         int tw = cv.textWidth(t) + 30;
         cv.fillRoundRect(16, HEADER_H + 16, tw, 44, 8, TFT_WHITE);
         cv.setTextColor(TFT_BLACK);
@@ -560,10 +584,10 @@ void tapPicker(int x, int y) {
         if (selectMode) haveSel = false;
     } else if (haveSel && downloadBtn().hit(x, y)) {
         if (!selValid()) {
-            message("area too large or too small");
+            message(i18n::pick("area too large or too small", "gebied te groot of te klein"));
         } else {
             char name[32];
-            snprintf(name, sizeof(name), "Area %.3f %.3f", (selS + selN) / 2, (selW + selE) / 2);
+            snprintf(name, sizeof(name), i18n::pick("Area %.3f %.3f", "Gebied %.3f %.3f"), (selS + selN) / 2, (selW + selE) / 2);
             startJob(name, selS, selW, selN, selE);
         }
     } else if (zoomInBtn().hit(x, y)) {

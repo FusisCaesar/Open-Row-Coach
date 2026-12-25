@@ -149,4 +149,8 @@ Lang current();
 const char* code();
 const char* tr(Id id);
 
+inline const char* pick(const char* en, const char* nl) {
+    return (current() == Lang::Nl && nl && nl[0]) ? nl : en;
+}
+
 }  // namespace i18n

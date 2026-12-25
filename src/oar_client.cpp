@@ -1,4 +1,5 @@
 #include "oar_client.h"
+#include "i18n.h"
 
 #if !SIM_MODE
 #include <Arduino.h>
@@ -120,7 +121,7 @@ void notification(const ble_gap_event& event, void* arg) {
     if (s.mode == Mode::Key && s.ack < 0) {
         s.ack = valid && len == 1 && data[0] == 1 ? 1 : 0;
     } else if (s.mode == Mode::Tls && (!valid || !stream.feed(data, len))) {
-        s.fail("Invalid sensor data");
+        s.fail(i18n::pick("Invalid sensor data", "Ongeldige sensorgegevens"));
     }
 }
 
@@ -136,7 +137,7 @@ int gap(ble_gap_event* event, void* arg) {
             if (arg == s.tag && s.connecting) {
                 s.connecting = false;
                 if (event->connect.status) {
-                    if (!s.closing) s.fail("Sensor connection failed");
+                    if (!s.closing) s.fail(i18n::pick("Sensor connection failed", "Sensorverbinding mislukt"));
                     return 0;
                 }
                 s.conn = event->connect.conn_handle;
@@ -153,7 +154,7 @@ int gap(ble_gap_event* event, void* arg) {
     if (arg != s.tag || !s.connected) return 0;
     if (event->type == BLE_GAP_EVENT_DISCONNECT && event->disconnect.conn.conn_handle == s.conn) {
         s.connected = false;
-        if (!s.closing) s.fail("Sensor disconnected", event->disconnect.reason);
+        if (!s.closing) s.fail(i18n::pick("Sensor disconnected", "Sensorverbinding verbroken"), event->disconnect.reason);
         return 0;
     }
     if (s.closing || s.failure) return 0;
@@ -161,19 +162,19 @@ int gap(ble_gap_event* event, void* arg) {
         const auto& p = event->passkey.params;
         if (s.mode != Mode::Pairing || s.number >= 0 || s.confirmed ||
             p.action != BLE_SM_IOACT_NUMCMP || p.numcmp > 999999) {
-            s.fail("Numeric comparison required");
+            s.fail(i18n::pick("Numeric comparison required", "Codevergelijking vereist"));
         } else {
             s.number = (int)p.numcmp;
         }
     } else if (event->type == BLE_GAP_EVENT_ENC_CHANGE && event->enc_change.conn_handle == s.conn) {
         if (event->enc_change.status || s.mode != Mode::Pairing || !s.confirmed) {
-            s.fail("Encryption failed", event->enc_change.status);
+            s.fail(i18n::pick("Encryption failed", "Versleuteling mislukt"), event->enc_change.status);
         } else {
             s.encrypted = true;
         }
     } else if (event->type == BLE_GAP_EVENT_PARING_COMPLETE &&
                event->pairing_complete.conn_handle == s.conn) {
-        if (event->pairing_complete.status) s.fail("Sensor pairing failed", event->pairing_complete.status);
+        if (event->pairing_complete.status) s.fail(i18n::pick("Sensor pairing failed", "Sensor koppelen mislukt"), event->pairing_complete.status);
     }
     return 0;
 }
@@ -247,10 +248,10 @@ bool completed(int rc, const char* why) {
 }
 
 bool open(const uint8_t* addr, uint8_t type) {
-    if (!addr || !ble_hs_synced()) return fail("Bluetooth unavailable");
+    if (!addr || !ble_hs_synced()) return fail(i18n::pick("Bluetooth unavailable", "Bluetooth niet beschikbaar"));
     if (ble_uuid_from_str(&s.serviceId, oarwire::SERVICE) || ble_uuid_from_str(&s.enrollId, oarwire::ENROLL) ||
         ble_uuid_from_str(&s.rxId, oarwire::RX) || ble_uuid_from_str(&s.txId, oarwire::TX)) {
-        return fail("Invalid sensor UUID");
+        return fail(i18n::pick("Invalid sensor UUID", "Ongeldige sensor-UUID"));
     }
     ble_addr_t peer{};
     peer.type = type;
@@ -263,22 +264,22 @@ bool open(const uint8_t* addr, uint8_t type) {
     if (ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &peer, CONNECT_MS, nullptr, gap, s.tag)) {
         Guard lock;
         s.connecting = false;
-        return s.fail("Cannot connect to sensor");
+        return s.fail(i18n::pick("Cannot connect to sensor", "Geen verbinding met sensor"));
     }
-    if (!waitFor([] { return s.connected; }, CONNECT_MS + 500, "Sensor connection timeout")) return false;
+    if (!waitFor([] { return s.connected; }, CONNECT_MS + 500, i18n::pick("Sensor connection timeout", "Sensor reageert niet"))) return false;
     const uint16_t h = s.conn;
-    if (!completed(ble_gattc_exchange_mtu(h, mtuDone, s.tag), "MTU exchange failed")) return false;
-    if (!completed(ble_gattc_disc_svc_by_uuid(h, &s.serviceId.u, service, s.tag), "Service discovery failed"))
+    if (!completed(ble_gattc_exchange_mtu(h, mtuDone, s.tag), i18n::pick("MTU exchange failed", "MTU-uitwisseling mislukt"))) return false;
+    if (!completed(ble_gattc_disc_svc_by_uuid(h, &s.serviceId.u, service, s.tag), i18n::pick("Service discovery failed", "Diensten zoeken mislukt")))
         return false;
-    if (!s.first || s.first >= s.last) return fail("Sensor service missing");
-    if (!completed(ble_gattc_disc_all_chrs(h, s.first, s.last, characteristic, s.tag), "Discovery failed"))
+    if (!s.first || s.first >= s.last) return fail(i18n::pick("Sensor service missing", "Sensordienst ontbreekt"));
+    if (!completed(ble_gattc_disc_all_chrs(h, s.first, s.last, characteristic, s.tag), i18n::pick("Discovery failed", "Zoeken mislukt")))
         return false;
-    if (!s.enroll || !s.rx || !s.tx || s.tx >= s.txEnd) return fail("Sensor characteristics missing");
-    if (!completed(ble_gattc_disc_all_dscs(h, s.tx, s.txEnd, descriptor, s.tag), "TX discovery failed"))
+    if (!s.enroll || !s.rx || !s.tx || s.tx >= s.txEnd) return fail(i18n::pick("Sensor characteristics missing", "Sensorkenmerken ontbreken"));
+    if (!completed(ble_gattc_disc_all_dscs(h, s.tx, s.txEnd, descriptor, s.tag), i18n::pick("TX discovery failed", "TX zoeken mislukt")))
         return false;
-    if (!s.cccd) return fail("Sensor TX descriptor missing");
+    if (!s.cccd) return fail(i18n::pick("Sensor TX descriptor missing", "TX-descriptor van sensor ontbreekt"));
     const uint8_t enable[] = {1, 0};
-    if (!completed(ble_gattc_write_flat(h, s.cccd, enable, sizeof(enable), writeDone, s.tag), "Subscribe failed"))
+    if (!completed(ble_gattc_write_flat(h, s.cccd, enable, sizeof(enable), writeDone, s.tag), i18n::pick("Subscribe failed", "Aanmelden mislukt")))
         return false;
     Guard lock;
     s.mode = Mode::Ready;
@@ -295,7 +296,7 @@ bool sendPacket(const uint8_t* data, size_t len) {
         int rc = ble_gattc_write_no_rsp_flat(s.conn, s.rx, data, len);
         if (!rc) return true;
         if ((rc != BLE_HS_EBUSY && rc != BLE_HS_ENOMEM && rc != BLE_HS_EAGAIN) || millis() - start >= 1000)
-            return fail("Sensor write failed");
+            return fail(i18n::pick("Sensor write failed", "Schrijven naar sensor mislukt"));
         vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
@@ -303,7 +304,7 @@ bool sendPacket(const uint8_t* data, size_t len) {
 bool choose(Mode mode, const uint8_t* key) {
     Guard lock;
     if (s.failure) return false;
-    if (!key || !s.connected || s.mode != Mode::Ready) return s.fail("New sensor link required");
+    if (!key || !s.connected || s.mode != Mode::Ready) return s.fail(i18n::pick("New sensor link required", "Koppel de sensor opnieuw"));
     s.mode = mode;
     return true;
 }
@@ -313,7 +314,7 @@ bool choose(Mode mode, const uint8_t* key) {
 bool connect(const uint8_t* addr, uint8_t type) {
     {
         Guard lock;
-        if (s.tag) return s.fail("Sensor link busy");
+        if (s.tag) return s.fail(i18n::pick("Sensor link busy", "Sensorverbinding bezet"));
         s = Session{};
         if (!++generation) ++generation;
         s.tag = reinterpret_cast<void*>(generation);
@@ -327,40 +328,40 @@ bool connect(const uint8_t* addr, uint8_t type) {
 bool enroll(const uint8_t* key) {
     if (!choose(Mode::Pairing, key)) return false;
     const uint16_t h = s.conn;
-    if (ble_att_mtu(h) < oarwire::KEY_SIZE + 3) return fail("MTU too small for linking");
+    if (ble_att_mtu(h) < oarwire::KEY_SIZE + 3) return fail(i18n::pick("MTU too small for linking", "MTU te klein om te koppelen"));
     security.numericComparison();
     int rc = ble_gap_security_initiate(h);
-    if (rc) return fail("Cannot start pairing", rc);
-    if (!waitFor([] { return s.confirmed; }, PAIR_MS, "Comparison timed out")) return false;
+    if (rc) return fail(i18n::pick("Cannot start pairing", "Koppelen starten mislukt"), rc);
+    if (!waitFor([] { return s.confirmed; }, PAIR_MS, i18n::pick("Comparison timed out", "Vergelijken duurde te lang"))) return false;
     ble_sm_io io{};
     io.action = BLE_SM_IOACT_NUMCMP;
     io.numcmp_accept = 1;
     rc = ble_sm_inject_io(h, &io);
-    if (rc) return fail("Comparison failed", rc);
-    if (!waitFor([] { return s.encrypted; }, PAIR_MS, "Pairing timed out")) return false;
+    if (rc) return fail(i18n::pick("Comparison failed", "Vergelijken mislukt"), rc);
+    if (!waitFor([] { return s.encrypted; }, PAIR_MS, i18n::pick("Pairing timed out", "Koppelen duurde te lang"))) return false;
     ble_gap_conn_desc desc{};
     const auto& sec = desc.sec_state;
     rc = ble_gap_conn_find(h, &desc);
-    if (rc) return fail("Cannot read security state", rc);
+    if (rc) return fail(i18n::pick("Cannot read security state", "Beveiligingsstatus lezen mislukt"), rc);
     if (!sec.encrypted || !sec.authenticated || sec.bonded || sec.key_size != 16)
-        return fail("Unauthenticated sensor");
+        return fail(i18n::pick("Unauthenticated sensor", "Sensoridentiteit niet bevestigd"));
     {
         Guard lock;
         if (s.failure) return false;
         // The notification can precede the ATT write response.
         s.mode = Mode::Key;
     }
-    if (!completed(ble_gattc_write_flat(h, s.enroll, key, oarwire::KEY_SIZE, writeDone, s.tag), "Link write failed"))
+    if (!completed(ble_gattc_write_flat(h, s.enroll, key, oarwire::KEY_SIZE, writeDone, s.tag), i18n::pick("Link write failed", "Koppeling schrijven mislukt")))
         return false;
-    if (!waitFor([] { return s.ack >= 0; }, GATT_MS, "No link confirmation")) return false;
-    return s.ack == 1 || fail("Link rejected");
+    if (!waitFor([] { return s.ack >= 0; }, GATT_MS, i18n::pick("No link confirmation", "Koppeling niet bevestigd"))) return false;
+    return s.ack == 1 || fail(i18n::pick("Link rejected", "Koppeling geweigerd"));
 }
 
 bool secure(const uint8_t* key) {
     if (!choose(Mode::Tls, key)) return false;
     uint16_t mtu = ble_att_mtu(s.conn);
-    if (mtu < 23 || !stream.begin(false, key, sendPacket, mtu - 3)) return fail("TLS setup failed");
-    if (!stream.handshake()) return fail("Sensor authentication failed");
+    if (mtu < 23 || !stream.begin(false, key, sendPacket, mtu - 3)) return fail(i18n::pick("TLS setup failed", "TLS instellen mislukt"));
+    if (!stream.handshake()) return fail(i18n::pick("Sensor authentication failed", "Sensoridentiteit controleren mislukt"));
     Guard lock;
     return !s.failure;
 }
@@ -381,7 +382,7 @@ void confirm() {
 
 void cancel() {
     Guard lock;
-    if (s.tag && !s.closing) s.fail("Cancelled");
+    if (s.tag && !s.closing) s.fail(i18n::pick("Cancelled", "Geannuleerd"));
 }
 
 const char* error() {

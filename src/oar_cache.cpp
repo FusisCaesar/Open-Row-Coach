@@ -1,4 +1,5 @@
 #include "oar_cache.h"
+#include "i18n.h"
 
 #include <Arduino.h>
 #include <HTTPClient.h>
@@ -19,9 +20,9 @@ using oarpkg::Header;
 constexpr const char* META = "https://fusiscaesar.github.io/Open-Row-Coach/firmware/sticks3.ota";
 constexpr const char* APP = "https://fusiscaesar.github.io/Open-Row-Coach/firmware/sticks3.firmware.bin";
 constexpr const char* SLOT[] = {"/oar-a.ota", "/oar-b.ota"};
-constexpr const char* NO_SD = "SD card required for sensor updates";
-constexpr const char* NO_KEY = "Sensor updates disabled: no release key";
-constexpr const char* RECORDING = "Stop recording before downloading";
+const char* noCard() { return i18n::pick("SD card required for sensor updates", "SD-kaart nodig voor sensorupdates"); }
+const char* noKey() { return i18n::pick("Sensor updates disabled: no release key", "Sensorupdates uit: releasesleutel ontbreekt"); }
+const char* stopRecording() { return i18n::pick("Stop recording before downloading", "Stop de opname voor het downloaden"); }
 
 // Only the owner of state.busy touches the files and scratch buffer. The
 // spinlock protects small UI snapshots, never SD, network or crypto calls.
@@ -104,8 +105,8 @@ const char* recover() {
         }
     }
     setVersion(true, best.version);
-    if (active >= 0) return "Sensor update ready offline";
-    return found ? "Invalid sensor package - download again" : "No sensor update on SD";
+    if (active >= 0) return i18n::pick("Sensor update ready offline", "Sensorupdate offline beschikbaar");
+    return found ? i18n::pick("Invalid sensor package - download again", "Ongeldig sensorpakket - download opnieuw") : i18n::pick("No sensor update on SD", "Geen sensorupdate op SD");
 }
 
 void scan(void*) {
@@ -124,29 +125,29 @@ const char* fetch(Header& h, File* file) {
     HTTPClient http;
     http.setTimeout(15000);
     http.setConnectTimeout(15000);
-    if (!http.begin(client, file ? APP : META)) return "Cannot reach sensor release server";
+    if (!http.begin(client, file ? APP : META)) return i18n::pick("Cannot reach sensor release server", "Updateserver voor sensoren onbereikbaar");
     int code = http.GET();
-    if (code == 404 && !file) return "No signed sensor release published";
-    if (code != 200) return "Sensor release request failed";
+    if (code == 404 && !file) return i18n::pick("No signed sensor release published", "Geen ondertekende sensorversie beschikbaar");
+    if (code != 200) return i18n::pick("Sensor release request failed", "Sensorversie ophalen mislukt");
     size_t total = file ? h.size : sizeof(h);
-    if (http.getSize() != int(total)) return "Sensor package size mismatch";
+    if (http.getSize() != int(total)) return i18n::pick("Sensor package size mismatch", "Onjuiste grootte van sensorpakket");
     auto* stream = http.getStreamPtr();
-    if (!stream) return "Sensor download interrupted";
+    if (!stream) return i18n::pick("Sensor download interrupted", "Sensordownload onderbroken");
     uint32_t started = millis(), last = started;
     for (size_t pos = 0; pos < total;) {
-        if (recording()) return RECORDING;
-        if (millis() - started > 180000 || millis() - last > 8000) return "Sensor download timed out";
+        if (recording()) return stopRecording();
+        if (millis() - started > 180000 || millis() - last > 8000) return i18n::pick("Sensor download timed out", "Sensordownload duurde te lang");
         int avail = stream->available();
         if (avail <= 0) {
-            if (!http.connected()) return "Sensor download interrupted";
+            if (!http.connected()) return i18n::pick("Sensor download interrupted", "Sensordownload onderbroken");
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
         size_t want = min(min(sizeof(buffer), total - pos), size_t(avail));
         size_t n = stream->readBytes(buffer, want);
-        if (!n || n > want) return "Sensor download interrupted";
+        if (!n || n > want) return i18n::pick("Sensor download interrupted", "Sensordownload onderbroken");
         if (file) {
-            if (file->write(buffer, n) != n) return "SD write failed - check free space";
+            if (file->write(buffer, n) != n) return i18n::pick("SD write failed - check free space", "SD-schrijffout - controleer vrije ruimte");
         } else {
             memcpy(reinterpret_cast<uint8_t*>(&h) + pos, buffer, n);
         }
@@ -160,7 +161,7 @@ const char* fetch(Header& h, File* file) {
 const char* checkRelease(Header& h) {
     setVersion(false, "");
     if (auto error = fetch(h, nullptr)) return error;
-    if (!oarpkg::verify(h)) return "Invalid signature or incompatible sensor release";
+    if (!oarpkg::verify(h)) return i18n::pick("Invalid signature or incompatible sensor release", "Ongeldige handtekening of ongeschikte sensorversie");
     setVersion(false, h.version);
     return nullptr;
 }
@@ -168,33 +169,33 @@ const char* checkRelease(Header& h) {
 const char* save() {
     Header h{};
     if (auto error = checkRelease(h)) return error;
-    if (!view().available) return "Cached sensor firmware is up to date";
-    if (recording()) return RECORDING;
+    if (!view().available) return i18n::pick("Cached sensor firmware is up to date", "Sensorfirmware op SD is actueel");
+    if (recording()) return stopRecording();
     Serial.printf("[oar-update] downloading %s (%u bytes)\n", h.version, (unsigned)h.size);
-    status("Downloading sensor firmware...");
+    status(i18n::pick("Downloading sensor firmware...", "Sensorfirmware downloaden..."));
     int next = active == 0 ? 1 : 0;
     File f = SD_MMC.open(SLOT[next], FILE_WRITE);
     if (!f || f.write(reinterpret_cast<const uint8_t*>(&h), sizeof(h)) != sizeof(h))
-        return "Cannot write sensor update to SD";
+        return i18n::pick("Cannot write sensor update to SD", "Sensorupdate opslaan op SD mislukt");
     if (auto error = fetch(h, &f)) return error;
     f.close();
-    status("Verifying sensor firmware on SD...");
+    status(i18n::pick("Verifying sensor firmware on SD...", "Sensorfirmware op SD controleren..."));
     f = SD_MMC.open(SLOT[next], FILE_READ);
     Header saved{};
-    if (!validate(f, saved) || memcmp(&saved, &h, sizeof(h))) return "Sensor package verification failed";
+    if (!validate(f, saved) || memcmp(&saved, &h, sizeof(h))) return i18n::pick("Sensor package verification failed", "Controle van sensorpakket mislukt");
     active = next;
     setVersion(true, h.version);
     progress(100);
-    return "Sensor update ready offline";
+    return i18n::pick("Sensor update ready offline", "Sensorupdate offline beschikbaar");
 }
 
 void worker(void*) {
     const char* result;
     {
         net::Transfer transfer("oar-update", net::Transfer::Mode::Exclusive);
-        if (!transfer || oarctl::busy() || ota::busy()) result = "Radio busy - try again";
-        else if (recording()) result = RECORDING;
-        else if (!transfer.ensureConnected()) result = "Could not connect to Wi-Fi";
+        if (!transfer || oarctl::busy() || ota::busy()) result = i18n::pick("Radio busy - try again", "Radio bezet - probeer opnieuw");
+        else if (recording()) result = stopRecording();
+        else if (!transfer.ensureConnected()) result = i18n::pick("Could not connect to Wi-Fi", "Wi-Fi-verbinding mislukt");
         else result = save();
     }
     Serial.printf("[oar-update] %s (%d%%)\n", result, view().percent);
@@ -210,36 +211,36 @@ View view() {
 }
 
 void begin() {
-    if (!claim("Checking SD for sensor updates...")) return;
-    if (!oarpkg::configured()) status(NO_KEY, true);
-    else if (!logger::sdReady()) status(NO_SD, true);
+    if (!claim(i18n::pick("Checking SD for sensor updates...", "Sensorupdates zoeken op SD..."))) return;
+    if (!oarpkg::configured()) status(noKey(), true);
+    else if (!logger::sdReady()) status(noCard(), true);
     else if (xTaskCreatePinnedToCore(scan, "oar-scan", 8192, nullptr, 1, nullptr, 0) != pdPASS)
-        status("Cannot start sensor cache check", true);
+        status(i18n::pick("Cannot start sensor cache check", "Controle van sensorupdates starten mislukt"), true);
 }
 
 void checkWhileConnected() {
     if (!oarpkg::configured() || !logger::sdReady() || recording() || oarctl::busy() ||
-        !claim("Checking sensor release...")) return;
+        !claim(i18n::pick("Checking sensor release...", "Sensorversie controleren..."))) return;
     Header h{};
     const char* error = checkRelease(h);
-    status(error ? error : view().available ? "Sensor update available" : "Cached sensor firmware is up to date", true);
+    status(error ? error : view().available ? i18n::pick("Sensor update available", "Sensorupdate beschikbaar") : i18n::pick("Cached sensor firmware is up to date", "Sensorfirmware op SD is actueel"), true);
 }
 
 void download() {
-    if (!claim("Checking sensor release...")) return;
-    if (!oarpkg::configured()) status(NO_KEY, true);
-    else if (!logger::sdReady()) status(NO_SD, true);
-    else if (recording()) status(RECORDING, true);
+    if (!claim(i18n::pick("Checking sensor release...", "Sensorversie controleren..."))) return;
+    if (!oarpkg::configured()) status(noKey(), true);
+    else if (!logger::sdReady()) status(noCard(), true);
+    else if (recording()) status(stopRecording(), true);
     else if (oarctl::busy() || ota::busy() || net::transferring() || net::setupActive() || net::scanning())
-        status("Radio busy - try again", true);
+        status(i18n::pick("Radio busy - try again", "Radio bezet - probeer opnieuw"), true);
     else if (xTaskCreatePinnedToCore(worker, "oar-download", 12288, nullptr, 1, nullptr, 0) != pdPASS)
-        status("Cannot start sensor download", true);
+        status(i18n::pick("Cannot start sensor download", "Sensordownload starten mislukt"), true);
 }
 
 bool open(Header& header) {
-    if (!claim("Verifying sensor update on SD...")) return false;
+    if (!claim(i18n::pick("Verifying sensor update on SD...", "Sensorupdate op SD controleren..."))) return false;
     if (!oarpkg::configured() || !logger::sdReady() || active < 0) {
-        status(!oarpkg::configured() ? NO_KEY : !logger::sdReady() ? NO_SD : "No sensor update on SD", true);
+        status(!oarpkg::configured() ? noKey() : !logger::sdReady() ? noCard() : i18n::pick("No sensor update on SD", "Geen sensorupdate op SD"), true);
         return false;
     }
     reader = SD_MMC.open(SLOT[active], FILE_READ);
@@ -248,14 +249,14 @@ bool open(Header& header) {
         reader.close();
         // Never silently substitute a different version in a confirmed install.
         recover();
-        status(active >= 0 ? "SD package changed - review again" : "Invalid sensor package - download again", true);
+        status(active >= 0 ? i18n::pick("SD package changed - review again", "SD-pakket gewijzigd - controleer opnieuw") : i18n::pick("Invalid sensor package - download again", "Ongeldig sensorpakket - download opnieuw"), true);
         return false;
     }
     header = h;
     reading = true;
     remaining = h.size;
     setVersion(true, h.version);
-    status("Sensor update ready offline");
+    status(i18n::pick("Sensor update ready offline", "Sensorupdate offline beschikbaar"));
     return true;
 }
 
@@ -264,7 +265,7 @@ bool read(uint8_t* data, size_t len) {
     if (!reader || reader.read(data, len) != len) {
         remaining = 0;
         setVersion(true, "");
-        status("Cannot read sensor package from SD");
+        status(i18n::pick("Cannot read sensor package from SD", "Sensorpakket lezen van SD mislukt"));
         return false;
     }
     remaining -= len;
