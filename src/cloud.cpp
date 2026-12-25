@@ -1,4 +1,5 @@
 #include "cloud.h"
+#include "i18n.h"
 
 #include <Arduino.h>
 #include <HTTPClient.h>
@@ -163,7 +164,7 @@ bool saveQueue() {
                            : !p.getBytesLength("queue") || p.remove("queue");
         p.end();
     }
-    if (!ok) statusLocked("Could not save Strava settings or pending sessions", true);
+    if (!ok) statusLocked(i18n::pick("Could not save Strava settings or pending sessions", "Opslaan van Strava-instellingen of wachtrij mislukt"), true);
     return ok;
 }
 
@@ -210,7 +211,7 @@ void loadQueue() {
     if (loaded && savedToken[0] && queue.validFor(savedEmail, savedUrl)) {
         strlcpy(currentLink, queue.link, sizeof(currentLink));
         strava.linked = true;
-        if (queue.count) strlcpy(strava.message, "Waiting for Wi-Fi", sizeof(strava.message));
+        if (queue.count) strlcpy(strava.message, i18n::pick("Waiting for Wi-Fi", "Wachten op Wi-Fi"), sizeof(strava.message));
     } else if (size) {
         queue = {};
         saveQueue();
@@ -395,7 +396,7 @@ int requestJson(const char* path, const char* jsonBody, const char* bearer, Stri
 }
 
 void doRequestCode(const char* em) {
-    setStatus("Sending login code...");
+    setStatus(i18n::pick("Sending login code...", "Inlogcode versturen..."));
     char esc[128], body[180];
     jsonEscape(em, esc, sizeof(esc));
     const char* lang = settings::get().lang == 1 ? "nl" : "en";
@@ -404,19 +405,19 @@ void doRequestCode(const char* em) {
     String resp;
     int code = requestJson("/api/auth/request", body, nullptr, resp);
     if (code == 200) {
-        setStatus("Code sent - check your email");
+        setStatus(i18n::pick("Code sent - check your email", "Code verstuurd - controleer je e-mail"));
     } else {
         char err[80];
         if (jsonGetString(resp, "error", err, sizeof(err))) setStatus(err, true);
         else {
-            snprintf(err, sizeof(err), "Request failed (HTTP %d)", code);
+            snprintf(err, sizeof(err), i18n::pick("Request failed (HTTP %d)", "Verzoek mislukt (HTTP %d)"), code);
             setStatus(err, true);
         }
     }
 }
 
 void doVerifyCode(const char* em, const char* cd) {
-    setStatus("Signing in...");
+    setStatus(i18n::pick("Signing in...", "Inloggen..."));
     char escEm[128], escCd[32], body[220];
     jsonEscape(em, escEm, sizeof(escEm));
     jsonEscape(cd, escCd, sizeof(escCd));
@@ -436,16 +437,16 @@ void doVerifyCode(const char* em, const char* cd) {
             saveCreds();
             bump();
             xSemaphoreGive(mtx);
-            setStatus("Signed in");
+            setStatus(i18n::pick("Signed in", "Ingelogd"));
         } else {
-            setStatus("Server did not return a token", true);
+            setStatus(i18n::pick("Server did not return a token", "Geen token van de server ontvangen"), true);
         }
         cJSON_Delete(obj);
     } else {
         char err[80];
         if (jsonGetString(resp, "error", err, sizeof(err))) setStatus(err, true);
         else {
-            snprintf(err, sizeof(err), "Sign in failed (HTTP %d)", code);
+            snprintf(err, sizeof(err), i18n::pick("Sign in failed (HTTP %d)", "Inloggen mislukt (HTTP %d)"), code);
             setStatus(err, true);
         }
     }
@@ -466,7 +467,7 @@ void doLogout(bool radioReady) {
         String resp;
         requestJson("/api/auth/logout", "{}", tok, resp);
     }
-    setStatus("Signed out");
+    setStatus(i18n::pick("Signed out", "Uitgelogd"));
 }
 
 // Parse one object at a time: a large club's list can exceed the space
@@ -507,7 +508,7 @@ bool compareSessions(const char* p) {
 }
 
 void doCheck() {
-    setStatus("Checking the analysis app...");
+    setStatus(i18n::pick("Checking the analysis app...", "Analyse-app controleren..."));
     String body;
     // /api/sessions also serves demos to signed-out users. A stale token
     // must not make every session look like it needs uploading.
@@ -518,13 +519,13 @@ void doCheck() {
     bool expired = code == 401 || cJSON_IsNull(user);
     cJSON_Delete(me);
     if (!valid) {
-        setStatus(expired ? "Session expired. Sign in again in Settings." : "Couldn't verify your account.", true);
+        setStatus(expired ? i18n::pick("Session expired. Sign in again in Settings.", "Sessie verlopen. Log opnieuw in bij Instellingen.") : i18n::pick("Couldn't verify your account.", "Account controleren mislukt."), true);
         return;
     }
     body = "";
     if (checkCancelled) return;
     if (requestJson("/api/sessions", nullptr, savedToken, body) != 200 || !compareSessions(body.c_str())) {
-        setStatus("Couldn't check the analysis app. Please try again.", true);
+        setStatus(i18n::pick("Couldn't check the analysis app. Please try again.", "Analyse-app niet bereikbaar. Probeer het opnieuw."), true);
         return;
     }
     xSemaphoreTake(mtx, portMAX_DELAY);
@@ -622,12 +623,12 @@ void doCheck() {
         }
         if (!checkCancelled) ota::checkWhileConnected();
     }
-    setStatus("Session check complete");
+    setStatus(i18n::pick("Session check complete", "Sessiecontrole voltooid"));
 }
 
 bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* staging = nullptr, bool manual = false) {
     if (logger::sessionOpen()) {
-        setStatus("Stop recording before uploading", true);
+        setStatus(i18n::pick("Stop recording before uploading", "Stop de opname voor het uploaden"), true);
         return false;
     }
     char tok[128], baseUrl[96];
@@ -637,7 +638,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
     xSemaphoreGive(mtx);
 
     if (!tok[0]) {
-        setStatus("Sign in under Settings -> ACCOUNT", true);
+        setStatus(i18n::pick("Sign in under Settings -> ACCOUNT", "Log in onder Instellingen -> ACCOUNT"), true);
         return false;
     }
     size_t bl = strlen(baseUrl);
@@ -655,7 +656,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         }
     }
     if (count <= 0) {
-        setStatus("No files found for session", true);
+        setStatus(i18n::pick("No files found for session", "Geen bestanden voor deze sessie gevonden"), true);
         return false;
     }
 
@@ -670,7 +671,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         if (staging && stravaCancelled) return false;
         File f = SD_MMC.open(paths[i], FILE_READ);
         if (!f) {
-            setStatus("Could not open session file", true);
+            setStatus(i18n::pick("Could not open session file", "Sessiebestand openen mislukt"), true);
             return false;
         }
         sizes[i] = f.size();
@@ -679,7 +680,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         bases[i] = base ? base + 1 : paths[i];
         if (staging) {
             if (!files.add(bases[i], number) || !sizes[i]) {
-                setStatus("Strava: incomplete or mixed recording on SD", true);
+                setStatus(i18n::pick("Strava: incomplete or mixed recording on SD", "Strava: onvolledige of gemengde opname op SD"), true);
                 return false;
             }
             if (!strcmp(strrchr(bases[i], '_'), "_info.csv")) {
@@ -699,17 +700,17 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         totalFileBytes += sizes[i];
     }
     if (staging && (!matchingInfo || !files.complete())) {
-        setStatus("Strava: recording does not match this SD card", true);
+        setStatus(i18n::pick("Strava: recording does not match this SD card", "Strava: opname hoort niet bij deze SD-kaart"), true);
         return false;
     }
     if (!hasImu) {
-        setStatus("Session has no _imu.csv to upload", true);
+        setStatus(i18n::pick("Session has no _imu.csv to upload", "Sessie heeft geen _imu.csv om te uploaden"), true);
         return false;
     }
 
     uint32_t tStart = millis();
     char msg[64];
-    snprintf(msg, sizeof(msg), "Uploading S%04d...", number);
+    snprintf(msg, sizeof(msg), i18n::pick("Uploading S%04d...", "S%04d uploaden..."), number);
     setStatus(msg);
     Serial.printf("[cloud] uploading S%04d (%d files, %llu bytes, deflate) to %s\n", number, count,
                   (unsigned long long)totalFileBytes, baseUrl);
@@ -721,7 +722,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         free(rawBuf);
         free(compBuf);
         free(comp);
-        setStatus("Out of memory", true);
+        setStatus(i18n::pick("Out of memory", "Onvoldoende geheugen"), true);
         return false;
     }
     bool https = strncasecmp(baseUrl, "https://", 8) == 0;
@@ -764,7 +765,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
                 vTaskDelay(pdMS_TO_TICKS(500 * attempt));
             }
             if (!transfer.ensureConnected(staging ? &stravaCancelled : nullptr)) {
-                localError = "Wi-Fi lost; could not reconnect";
+                localError = i18n::pick("Wi-Fi lost; could not reconnect", "Wi-Fi verbroken; opnieuw verbinden mislukt");
                 return false;
             }
             lastResp = "";
@@ -800,7 +801,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         }
         File f = SD_MMC.open(paths[i], FILE_READ);
         if (!f) {
-            localError = "Could not open session file";
+            localError = i18n::pick("Could not open session file", "Sessiebestand openen mislukt");
             ok = false;
             break;
         }
@@ -814,7 +815,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
             size_t n = sizes[i] > offset ? f.read(rawBuf, std::min(sizes[i] - offset, RAW_CHUNK)) : 0;
             readMs += millis() - start;
             if (sizes[i] > 0 && !n) {
-                localError = "SD read failed during upload";
+                localError = i18n::pick("SD read failed during upload", "SD-leesfout tijdens upload");
                 ok = false;
                 break;
             }
@@ -869,16 +870,16 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
     if (!ok) {
         http.end();
         if (staging && stravaCancelled) {
-            setStatus("Strava transfer deferred while recording");
+            setStatus(i18n::pick("Strava transfer deferred while recording", "Strava-overdracht uitgesteld tot na de opname"));
         } else if (localError) {
             setStatus(localError, true);
         } else if (lastCode == 401) {
-            setStatus("Session expired - sign in again", true);
+            setStatus(i18n::pick("Session expired - sign in again", "Sessie verlopen - log opnieuw in"), true);
         } else {
             char err[80];
             if (jsonGetString(lastResp, "error", err, sizeof(err))) setStatus(err, true);
             else {
-                snprintf(err, sizeof(err), "Upload failed (HTTP %d)", lastCode);
+                snprintf(err, sizeof(err), i18n::pick("Upload failed (HTTP %d)", "Upload mislukt (HTTP %d)"), lastCode);
                 setStatus(err, true);
             }
         }
@@ -887,7 +888,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
 
     // Only the chunk endpoint is idempotent: finish moves the staged files.
     if (!transfer.ensureConnected(staging ? &stravaCancelled : nullptr)) {
-        setStatus("Wi-Fi lost before upload finish", true);
+        setStatus(i18n::pick("Wi-Fi lost before upload finish", "Wi-Fi verbroken voor einde upload"), true);
         return false;
     }
     http.end();  // clear the last chunk's Content-Encoding and Content-Length
@@ -958,7 +959,7 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
                           session_sync::sessionNumber(jsonString(receipt, "id")) == number;
             cJSON_Delete(receipt);
             if (!queued) {
-                setStatus("Strava finish unconfirmed - check status", true);
+                setStatus(i18n::pick("Strava finish unconfirmed - check status", "Strava-upload niet bevestigd - controleer status"), true);
                 return false;
             }
         }
@@ -967,19 +968,19 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         Serial.printf("[cloud] S%04d done in %.1f s (%.0f KB/s raw, %llu -> %llu wire bytes)\n", number, dt,
                       dt > 0 ? (totalFileBytes / 1024.0f) / dt : 0.0f, (unsigned long long)totalFileBytes,
                       (unsigned long long)wireBytes);
-        snprintf(msg, sizeof(msg), "Uploaded S%04d", number);
+        snprintf(msg, sizeof(msg), i18n::pick("Uploaded S%04d", "S%04d geupload"), number);
         setStatus(msg);
         return true;
     } else if (httpCode < 0) {
-        setStatus("Finish unconfirmed - check dashboard", true);
+        setStatus(i18n::pick("Finish unconfirmed - check dashboard", "Upload niet bevestigd - controleer dashboard"), true);
     } else if (httpCode == 401) {
-        setStatus("Session expired - sign in again", true);
+        setStatus(i18n::pick("Session expired - sign in again", "Sessie verlopen - log opnieuw in"), true);
     } else {
         if (staging && httpCode == 409) staging->conflict = 1;
         char err[80];
         if (jsonGetString(respBody, "error", err, sizeof(err))) setStatus(err, true);
         else {
-            snprintf(err, sizeof(err), "Upload failed (HTTP %d)", httpCode);
+            snprintf(err, sizeof(err), i18n::pick("Upload failed (HTTP %d)", "Upload mislukt (HTTP %d)"), httpCode);
             setStatus(err, true);
         }
     }
@@ -991,7 +992,7 @@ void doBatch(net::Transfer& transfer) {
         auto& item = checks[i];
         if (item.number < 0 || item.match != session_sync::Match::Missing) continue;
         if (stopping) {
-            setStatus("Upload stopped");
+            setStatus(i18n::pick("Upload stopped", "Upload gestopt"));
             return;
         }
         xSemaphoreTake(mtx, portMAX_DELAY);
@@ -1005,7 +1006,7 @@ void doBatch(net::Transfer& transfer) {
             return;
         }
     }
-    setStatus("Upload complete");
+    setStatus(i18n::pick("Upload complete", "Upload voltooid"));
 }
 
 // Called under mtx for authenticated status and history responses. Link
@@ -1039,7 +1040,7 @@ bool applyStrava(const cJSON* root, bool& known, bool& send) {
         (*link && !session_sync::validId(link)) || !cJSON_IsBool(enabled) || !cJSON_IsBool(receipt) ||
         session_sync::stravaState(state) == StravaState::Unknown ||
         (action == "start" && (strncmp(url, "https://", 8) || strlen(url) >= sizeof(strava.url)))) {
-        setStatus("Invalid Strava response", true);
+        setStatus(i18n::pick("Invalid Strava response", "Ongeldig antwoord van Strava"), true);
         return false;
     }
 
@@ -1048,7 +1049,7 @@ bool applyStrava(const cJSON* root, bool& known, bool& send) {
     bool ok = applyLink(link, jsonString(root, "athlete"), active);
     if (action == "enable") {
         if (!active || !*link || strcmp(jobLink, link)) {
-            statusLocked("Check the athlete and enable again", true);
+            statusLocked(i18n::pick("Check the athlete and enable again", "Controleer de sporter en schakel opnieuw in"), true);
             ok = false;
         } else {
             ++consentGeneration;
@@ -1079,8 +1080,8 @@ bool applyStrava(const cJSON* root, bool& known, bool& send) {
     if (ok) {
         if (state == "error" || state == "review") statusLocked(message, true);
         else if (queue.enabled && queue.count && queue.nextReady(0) < 0)
-            statusLocked("Recording conflict. Check OpenRowCoach before retrying.", true);
-        else if (queue.enabled && queue.count && !send && !known) statusLocked("Waiting to send");
+            statusLocked(i18n::pick("Recording conflict. Check OpenRowCoach before retrying.", "Opnameconflict. Controleer eerst OpenRowCoach."), true);
+        else if (queue.enabled && queue.count && !send && !known) statusLocked(i18n::pick("Waiting to send", "Wachten op verzending"));
         else statusLocked("");
     }
     xSemaphoreGive(mtx);
@@ -1105,7 +1106,7 @@ bool doStrava(net::Transfer& transfer) {
     if (code != 200) {
         char error[96];
         if (!jsonGetString(response, "error", error, sizeof(error)))
-            snprintf(error, sizeof(error), "Strava request failed (HTTP %d)", code);
+            snprintf(error, sizeof(error), i18n::pick("Strava request failed (HTTP %d)", "Strava-verzoek mislukt (HTTP %d)"), code);
         setStatus(error, true);
         return false;
     }
@@ -1120,7 +1121,7 @@ bool doStrava(net::Transfer& transfer) {
         if (stravaCancelled || !logger::sdReady()) return false;
         xSemaphoreTake(mtx, portMAX_DELAY);
         curUpload = jobPending.number;
-        strlcpy(strava.message, "Sending to OpenRowCoach", sizeof(strava.message));
+        strlcpy(strava.message, i18n::pick("Sending to OpenRowCoach", "Versturen naar OpenRowCoach"), sizeof(strava.message));
         bump();
         xSemaphoreGive(mtx);
         ok = doUpload(jobPending.number, transfer, &jobPending);
@@ -1141,7 +1142,7 @@ bool doStrava(net::Transfer& transfer) {
     }
     if (send && ok) {
         processing = true;
-        strlcpy(strava.message, "Processing on OpenRowCoach", sizeof(strava.message));
+        strlcpy(strava.message, i18n::pick("Processing on OpenRowCoach", "Verwerken op OpenRowCoach"), sizeof(strava.message));
     }
     if (ok) historyChanged = true;
     bump();
@@ -1214,12 +1215,12 @@ bool doHistory(bool manual) {
     if (code != 200 && !(manual && code == 202)) {
         char error[96];
         if (!jsonGetString(response, "error", error, sizeof(error)))
-            snprintf(error, sizeof(error), "Strava request failed (HTTP %d)", code);
+            snprintf(error, sizeof(error), i18n::pick("Strava request failed (HTTP %d)", "Strava-verzoek mislukt (HTTP %d)"), code);
         setStatus(error, true);
         return false;
     }
     bool ok = applyHistory(response, manual);
-    if (!ok) setStatus("Could not confirm Strava history. Check status again.", true);
+    if (!ok) setStatus(i18n::pick("Could not confirm Strava history. Check status again.", "Strava-historie niet bevestigd. Controleer de status."), true);
     return ok;
 }
 
@@ -1258,17 +1259,17 @@ void workerTask(void*) {
     bool success = false;
     if (k == JobKind::Check || k == JobKind::Auto || historyJob) checkMarker = CHECK_IN_PROGRESS;
     {
-        setStatus("Preparing Wi-Fi...");
+        setStatus(i18n::pick("Preparing Wi-Fi...", "Wi-Fi voorbereiden..."));
         net::Transfer transfer("cloud");
         if (k == JobKind::Logout) {
             doLogout((bool)transfer);
         } else if (!transfer) {
-            setStatus("Radio busy - try again", true);
+            setStatus(i18n::pick("Radio busy - try again", "Radio bezet - probeer opnieuw"), true);
         } else if (!transfer.ensureConnected(isStrava ? &stravaCancelled :
                                              k == JobKind::Check ? &checkCancelled : nullptr)) {
-            if (k == JobKind::Check && checkCancelled) setStatus("Session check skipped");
-            else if (isStrava && stravaCancelled) setStatus("Strava deferred while recording");
-            else setStatus("Wi-Fi connection failed - check Settings", true);
+            if (k == JobKind::Check && checkCancelled) setStatus(i18n::pick("Session check skipped", "Sessiecontrole overgeslagen"));
+            else if (isStrava && stravaCancelled) setStatus(i18n::pick("Strava deferred while recording", "Strava uitgesteld tot na de opname"));
+            else setStatus(i18n::pick("Wi-Fi connection failed - check Settings", "Wi-Fi-verbinding mislukt - controleer Instellingen"), true);
         } else {
             switch (k) {
                 case JobKind::RequestCode: doRequestCode(jobEmail); break;
@@ -1300,8 +1301,8 @@ void workerTask(void*) {
         else backoff = backoff ? std::min<uint32_t>(backoff * 2, 300000) : 15000;
         nextAttempt = millis() + (backoff ? backoff : queue.count && queue.enabled ? 3000 : 15000);
         if (!success && queue.count && queue.enabled)
-            strlcpy(strava.message, jobPending.conflict ? "Check OpenRowCoach before retrying" :
-                    "Waiting to retry over Wi-Fi", sizeof(strava.message));
+            strlcpy(strava.message, jobPending.conflict ? i18n::pick("Check OpenRowCoach before retrying", "Controleer eerst OpenRowCoach") :
+                    i18n::pick("Waiting to retry over Wi-Fi", "Wachten op nieuwe poging via Wi-Fi"), sizeof(strava.message));
     }
     job = JobKind::None;
     curUpload = -1;
@@ -1321,7 +1322,7 @@ bool startWorker(JobKind kind) {
         jobHistory = nullptr;
     }
     xSemaphoreGive(mtx);
-    if (!ok) setStatus("Not enough RAM for cloud transfer", true);
+    if (!ok) setStatus(i18n::pick("Not enough RAM for cloud transfer", "Te weinig geheugen voor cloudoverdracht"), true);
     return ok;
 }
 
@@ -1370,14 +1371,14 @@ bool stravaAction(const char* name) {
         return false;
     }
     const char* error = nullptr;
-    if (!needsLink && action != "start" && action != "status") error = "Unknown Strava action";
-    else if (!savedToken[0] || !savedEmail[0]) error = "Sign in before connecting Strava";
-    else if (!deviceId[0] && action != "disconnect" && action != "pause") error = "Could not save device ID";
-    else if (strncmp(savedUrl, "https://", 8)) error = "Strava requires an HTTPS server";
-    else if (needsLink && !currentLink[0]) error = "Check the linked athlete first";
-    else if (action == "enable" && !strava.athlete[0]) error = "Check the linked athlete first";
+    if (!needsLink && action != "start" && action != "status") error = i18n::pick("Unknown Strava action", "Onbekende Strava-actie");
+    else if (!savedToken[0] || !savedEmail[0]) error = i18n::pick("Sign in before connecting Strava", "Log in voordat je Strava koppelt");
+    else if (!deviceId[0] && action != "disconnect" && action != "pause") error = i18n::pick("Could not save device ID", "Apparaat-ID opslaan mislukt");
+    else if (strncmp(savedUrl, "https://", 8)) error = i18n::pick("Strava requires an HTTPS server", "Strava vereist een HTTPS-server");
+    else if (needsLink && !currentLink[0]) error = i18n::pick("Check the linked athlete first", "Controleer eerst de gekoppelde sporter");
+    else if (action == "enable" && !strava.athlete[0]) error = i18n::pick("Check the linked athlete first", "Controleer eerst de gekoppelde sporter");
     else if (metrics::view().state == metrics::State::Running || logger::closing())
-        error = "Stop recording before using Strava";
+        error = i18n::pick("Stop recording before using Strava", "Stop de opname om Strava te gebruiken");
     if (error) {
         statusLocked(error, true);
         xSemaphoreGive(mtx);
@@ -1394,7 +1395,7 @@ bool stravaAction(const char* name) {
             return false;
         }
         if (action == "pause" && !deviceId[0]) {
-            statusLocked("Paused locally. Could not save device ID", true);
+            statusLocked(i18n::pick("Paused locally. Could not save device ID", "Lokaal gepauzeerd. Apparaat-ID niet opgeslagen"), true);
             xSemaphoreGive(mtx);
             return false;
         }
@@ -1413,18 +1414,18 @@ static bool startHistory(bool manual, int number, uint32_t started, uint32_t dra
         return false;
     }
     const char* error = nullptr;
-    if (!savedToken[0] || !savedEmail[0]) error = "Sign in under Settings -> ACCOUNT first";
-    else if (strncmp(savedUrl, "https://", 8)) error = "Strava requires an HTTPS server";
-    else if (!deviceId[0]) error = "Could not save device ID";
+    if (!savedToken[0] || !savedEmail[0]) error = i18n::pick("Sign in under Settings -> ACCOUNT first", "Log eerst in onder Instellingen -> ACCOUNT");
+    else if (strncmp(savedUrl, "https://", 8)) error = i18n::pick("Strava requires an HTTPS server", "Strava vereist een HTTPS-server");
+    else if (!deviceId[0]) error = i18n::pick("Could not save device ID", "Apparaat-ID opslaan mislukt");
     else if (metrics::view().state == metrics::State::Running || logger::sessionOpen() || logger::closing())
-        error = "Stop recording before using Strava";
+        error = i18n::pick("Stop recording before using Strava", "Stop de opname om Strava te gebruiken");
     auto* selected = manual && history ? history->find(number, started) : nullptr;
     if (!error && manual && (!selected || !currentLink[0] || !strava.athlete[0]))
-        error = "Check the linked athlete first";
+        error = i18n::pick("Check the linked athlete first", "Controleer eerst de gekoppelde sporter");
     if (!error && (!manual || selected->id[0])) {
         void* memory = heap_caps_malloc(sizeof(History), MALLOC_CAP_SPIRAM);
         if (memory) jobHistory = new (memory) History;
-        else error = "Not enough memory to check Strava";
+        else error = i18n::pick("Not enough memory to check Strava", "Te weinig geheugen om Strava te controleren");
     }
     bool allowed = !manual;
     if (!error) {
@@ -1435,7 +1436,7 @@ static bool startHistory(bool manual, int number, uint32_t started, uint32_t dra
             if (manual && number == info.number && started == info.startUtc)
                 allowed = selected->canSend(info.uploadable());
         }
-        if (!allowed) error = "Check the recording and Strava status again";
+        if (!allowed) error = i18n::pick("Check the recording and Strava status again", "Controleer de opname en de Strava-status opnieuw");
     }
     if (error) {
         free(jobHistory);
@@ -1499,11 +1500,11 @@ session_sync::Intent recordingStarted() {
 void recordingClosed(int number, const session_sync::Intent& intent, bool complete) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     if (intent.generation == consentGeneration && queue.enabled) {
-        if (!complete) statusLocked("Strava needs an SD recording with raw IMU logging", true);
+        if (!complete) statusLocked(i18n::pick("Strava needs an SD recording with raw IMU logging", "Strava vereist een SD-opname met ruwe IMU-gegevens"), true);
         else if (!queue.append(number, intent, consentGeneration))
-            statusLocked("Could not queue Strava recording. Check pending sessions.", true);
+            statusLocked(i18n::pick("Could not queue Strava recording. Check pending sessions.", "Toevoegen mislukt. Controleer de Strava-wachtrij."), true);
         else if (saveQueue()) {
-            strlcpy(strava.message, "Waiting for Wi-Fi", sizeof(strava.message));
+            strlcpy(strava.message, i18n::pick("Waiting for Wi-Fi", "Wachten op Wi-Fi"), sizeof(strava.message));
             nextAttempt = millis() + 5000;
             backoff = 0;
             statusLocked("");
@@ -1520,7 +1521,7 @@ void pollStrava(bool idle) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     if (strava.url[0] && now - qrStarted >= 600000) {
         strava.url[0] = '\0';
-        strlcpy(strava.message, "QR expired. Connect again.", sizeof(strava.message));
+        strlcpy(strava.message, i18n::pick("QR expired. Connect again.", "QR-code verlopen. Maak opnieuw verbinding."), sizeof(strava.message));
         bump();
     }
     int pending = queue.nextReady(nextItem);

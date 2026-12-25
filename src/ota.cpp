@@ -1,4 +1,5 @@
 #include "ota.h"
+#include "i18n.h"
 
 #include <Arduino.h>
 #include <HTTPClient.h>
@@ -82,7 +83,7 @@ bool fetchManifest(bool quiet) {
     http.setTimeout(15000);
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     if (!http.begin(client, MANIFEST_URL)) {
-        if (!quiet) setStatus("Couldn't reach update server", true);
+        if (!quiet) setStatus(i18n::pick("Couldn't reach update server", "Updateserver niet bereikbaar"), true);
         return false;
     }
     int code = http.GET();
@@ -91,7 +92,7 @@ bool fetchManifest(bool quiet) {
     if (code != 200) {
         if (!quiet) {
             char err[64];
-            snprintf(err, sizeof(err), "Update check failed (HTTP %d)", code);
+            snprintf(err, sizeof(err), i18n::pick("Update check failed (HTTP %d)", "Updatecontrole mislukt (HTTP %d)"), code);
             setStatus(err, true);
         }
         return false;
@@ -99,7 +100,7 @@ bool fetchManifest(bool quiet) {
 
     cJSON* root = cJSON_ParseWithOpts(body.c_str(), nullptr, true);
     if (!root) {
-        if (!quiet) setStatus("Invalid update manifest", true);
+        if (!quiet) setStatus(i18n::pick("Invalid update manifest", "Ongeldige updategegevens"), true);
         return false;
     }
     const char* ver = jsonStr(root, "version");
@@ -122,11 +123,11 @@ bool fetchManifest(bool quiet) {
 
     if (newer) {
         char msg[64];
-        snprintf(msg, sizeof(msg), "Update v%s available", ver);
+        snprintf(msg, sizeof(msg), i18n::pick("Update v%s available", "Update v%s beschikbaar"), ver);
         setStatus(msg);
     } else if (!quiet) {
         char msg[64];
-        snprintf(msg, sizeof(msg), "Up to date (v%s)", FW_VERSION);
+        snprintf(msg, sizeof(msg), i18n::pick("Up to date (v%s)", "Bijgewerkt (v%s)"), FW_VERSION);
         setStatus(msg);
     }
     return true;
@@ -137,12 +138,12 @@ bool fetchManifest(bool quiet) {
 // A bad or interrupted download therefore never touches the running firmware's flash.
 void doInstall() {
     if (metrics::view().state == metrics::State::Running) {
-        setStatus("Stop recording before updating", true);
+        setStatus(i18n::pick("Stop recording before updating", "Stop de opname voor de update"), true);
         return;
     }
     int bat = metrics::view().battery;
     if (bat >= 0 && bat < MIN_BATTERY_PCT) {
-        setStatus("Charge battery above 20% to update", true);
+        setStatus(i18n::pick("Charge battery above 20% to update", "Laad de accu op tot boven 20% voor de update"), true);
         return;
     }
 
@@ -170,7 +171,7 @@ void doInstall() {
     }
 
     char msg[64];
-    snprintf(msg, sizeof(msg), "Downloading v%s...", ver);
+    snprintf(msg, sizeof(msg), i18n::pick("Downloading v%s...", "v%s downloaden..."), ver);
     setStatus(msg);
 
     WiFiClientSecure client;
@@ -196,7 +197,7 @@ void doInstall() {
             image = nullptr;
             written = 0;
             vTaskDelay(pdMS_TO_TICKS(1500));
-            setStatus("Download interrupted - retrying...");
+            setStatus(i18n::pick("Download interrupted - retrying...", "Download onderbroken - opnieuw proberen..."));
         }
         if (!http.begin(client, url)) continue;
         Serial.printf("[ota] connect attempt %d, wifi %d, rssi %d dBm, largest block %u\n", attempt,
@@ -211,18 +212,18 @@ void doInstall() {
         total = contentLen > 0 ? (size_t)contentLen : expectSize;
         if (expectSize > 0 && contentLen > 0 && (size_t)contentLen != expectSize) {
             http.end();
-            setStatus("Firmware size mismatch", true);
+            setStatus(i18n::pick("Firmware size mismatch", "Onjuiste firmwaregrootte"), true);
             return;
         }
         if (total == 0) {
             http.end();
-            setStatus("Empty firmware download", true);
+            setStatus(i18n::pick("Empty firmware download", "Lege firmwaredownload"), true);
             return;
         }
         image = (uint8_t*)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!image) {
             http.end();
-            setStatus("Not enough memory for the update", true);
+            setStatus(i18n::pick("Not enough memory for the update", "Onvoldoende geheugen voor de update"), true);
             return;
         }
         Serial.printf("[ota] response %u bytes after %lu ms\n", (unsigned)total, (unsigned long)(millis() - t0));
@@ -257,11 +258,11 @@ void doInstall() {
     }
     if (written != total) {
         heap_caps_free(image);
-        if (code < 0) setStatus("Couldn't connect to the update server. Try again.", true);
+        if (code < 0) setStatus(i18n::pick("Couldn't connect to the update server. Try again.", "Updateserver onbereikbaar. Probeer het opnieuw."), true);
         else if (code != 200) {
-            snprintf(msg, sizeof(msg), "Download failed (HTTP %d)", code);
+            snprintf(msg, sizeof(msg), i18n::pick("Download failed (HTTP %d)", "Download mislukt (HTTP %d)"), code);
             setStatus(msg, true);
-        } else setStatus("Couldn't finish the download. Try again.", true);
+        } else setStatus(i18n::pick("Couldn't finish the download. Try again.", "Download niet voltooid. Probeer het opnieuw."), true);
         return;
     }
 
@@ -277,14 +278,14 @@ void doInstall() {
     for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
     if (strcasecmp(hex, expectSha) != 0) {
         heap_caps_free(image);
-        setStatus("Firmware checksum mismatch", true);
+        setStatus(i18n::pick("Firmware checksum mismatch", "Controlesom van firmware klopt niet"), true);
         return;
     }
 
     // The image is verified. From here on the OTA slot is erased and written.
     // Erasing and writing about 2.6 MB takes longer than the 5 s task watchdog, which reset the
     // OpenRowCoach mid-write and left the previous firmware running. Stretch the watchdog for this stretch only.
-    setStatus("Writing firmware...");
+    setStatus(i18n::pick("Writing firmware...", "Firmware schrijven..."));
     setPct(0);
     writingFlash = true;
     vTaskDelay(pdMS_TO_TICKS(150));  // let the UI draw the static screen and stop redrawing before flash erase
@@ -299,7 +300,7 @@ void doInstall() {
         esp_task_wdt_reconfigure(&wdtNormal);
         writingFlash = false;
         heap_caps_free(image);
-        setStatus("Not enough OTA flash space", true);
+        setStatus(i18n::pick("Not enough OTA flash space", "Te weinig flashruimte voor de update"), true);
         return;
     }
     size_t done = 0;
@@ -312,7 +313,7 @@ void doInstall() {
             heap_caps_free(image);
             esp_task_wdt_reconfigure(&wdtNormal);
             writingFlash = false;
-            setStatus("Flash write failed", true);
+            setStatus(i18n::pick("Flash write failed", "Schrijven naar flash mislukt"), true);
             return;
         }
         done += n;
@@ -328,11 +329,11 @@ void doInstall() {
 
     if (!Update.end(true)) {
         writingFlash = false;
-        setStatus("Failed to finalize firmware update", true);
+        setStatus(i18n::pick("Failed to finalize firmware update", "Firmware-update afronden mislukt"), true);
         return;
     }
 
-    setStatus("Update installed - restarting...");
+    setStatus(i18n::pick("Update installed - restarting...", "Update klaar - opnieuw starten..."));
     logger::flushAll(2000);
     vTaskDelay(pdMS_TO_TICKS(800));
     ESP.restart();
@@ -346,12 +347,12 @@ void workerTask(void*) {
     xSemaphoreGive(mtx);
 
     {
-        setStatus(k == JobKind::Install ? "Preparing Wi-Fi for update..." : "Checking for updates...");
+        setStatus(k == JobKind::Install ? i18n::pick("Preparing Wi-Fi for update...", "Wi-Fi voorbereiden voor update...") : i18n::pick("Checking for updates...", "Updates zoeken..."));
         net::Transfer transfer("ota");
         if (!transfer) {
-            setStatus("Radio busy - try again", true);
+            setStatus(i18n::pick("Radio busy - try again", "Radio bezet - probeer opnieuw"), true);
         } else if (!transfer.ensureConnected()) {
-            setStatus("Couldn't connect to Wi-Fi", true);
+            setStatus(i18n::pick("Couldn't connect to Wi-Fi", "Wi-Fi-verbinding mislukt"), true);
         } else if (k == JobKind::Check) {
             fetchManifest(false);
             oarcache::checkWhileConnected();  // independent of the Tab5 version and manifest

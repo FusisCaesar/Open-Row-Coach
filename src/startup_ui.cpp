@@ -3,6 +3,7 @@
 #include "cloud.h"
 #include "display_fb.h"
 #include "hr.h"
+#include "i18n.h"
 #include "keyboard.h"
 #include "net.h"
 #include "ota.h"
@@ -189,35 +190,43 @@ void submit(bool verify) {
     }
     verifying = verify;
     flow.waiting = verify ? cloud::verifyCode(email, osk::text()) : cloud::requestCode(email);
-    if (!flow.waiting) strcpy(notice, "Couldn't start. Please try again.");
+    if (!flow.waiting) strcpy(notice, i18n::pick("Couldn't start. Please try again.", "Kon niet starten. Probeer opnieuw."));
     else notice[0] = '\0';
 }
 
 void drawKeys() {
-    const char* action = flow.page == Page::Name ? "CONTINUE" : flow.page == Page::Code ? "VERIFY" : "SEND CODE";
+    const char* action = flow.page == Page::Name ? i18n::pick("CONTINUE", "VERDER")
+                       : flow.page == Page::Code ? i18n::pick("VERIFY", "CONTROLEER")
+                                                 : i18n::pick("SEND CODE", "STUUR CODE");
     osk::draw(*cv, KEYS, pal, action);
 }
 
 void drawEditor() {
     if (flow.waiting) {
         logo(185, 2);
-        label(verifying ? "Signing you in..." : "Sending your code...",
+        label(verifying ? i18n::pick("Signing you in...", "Inloggen...")
+                        : i18n::pick("Sending your code...", "Code wordt verstuurd..."),
               MID, 330, pal.fg, 1160, 46);
         return;
     }
     bool code = flow.page == Page::Code;
     bool name = flow.page == Page::Name;
-    label(name ? "What should we call you?" : code ? "Check your email" : "Sign up or sign in",
+    label(name ? i18n::pick("What should we call you?", "Hoe mogen we je noemen?")
+               : code ? i18n::pick("Check your email", "Controleer je e-mail")
+                      : i18n::pick("Sign up or sign in", "Aanmelden of inloggen"),
           MID, 24, pal.fg, 740, 40);
     if (code && canResend()) {
         cv->fillSmoothRoundRect(1010, 0, 230, 64, 16, pal.btn);
-        label("Resend code", 1125, 32, pal.btnText, 204, 26, pal.btn);
+        label(i18n::pick("Resend code", "Code opnieuw"), 1125, 32, pal.btnText, 204, 26, pal.btn);
         press::outline(*cv, 1010, 0, 230, 64, 16);
     }
-    char help[140];
-    if (name) strcpy(help, "OpenRowCoach greeting only. Tap Back to skip.");
-    else if (code) snprintf(help, sizeof(help), "Enter the 6-digit code sent to %s", email);
-    else strcpy(help, "Enter your email. We'll send a 6-digit code. No password needed.");
+    char help[160];
+    if (name) strcpy(help, i18n::pick("OpenRowCoach greeting only. Tap Back to skip.",
+                                      "Alleen voor de begroeting. Tik op Terug om over te slaan."));
+    else if (code) snprintf(help, sizeof(help), i18n::pick("Enter the 6-digit code sent to %s",
+                                                           "Voer de 6-cijferige code in die naar %s is gestuurd"), email);
+    else strcpy(help, i18n::pick("Enter your email. We'll send a 6-digit code. No password needed.",
+                                 "Voer je e-mail in. We sturen een 6-cijferige code. Geen wachtwoord nodig."));
     label(notice[0] ? notice : help, MID, 73, notice[0] ? pal.warn : pal.label, 1180, 26);
     drawKeys();
 }
@@ -228,8 +237,11 @@ void modeButton(int x, bool advanced) {
     uint16_t bg = down ? press::INK : selected ? pal.accent : pal.btn;
     uint16_t fg = down ? TFT_WHITE : selected ? pal.bg : pal.btnText;
     cv->fillSmoothRoundRect(x, MODE_Y, MODE_W, MODE_H, 24, bg);
-    label(advanced ? "Advanced mode" : "Standard mode", x + MODE_W / 2, MODE_Y + 44, fg, MODE_W - 36, 38, bg);
-    label(advanced ? "Oar sensors, coaching and graphs" : "Home, Map and Sessions",
+    label(advanced ? i18n::pick("Advanced mode", "Uitgebreide modus")
+                   : i18n::pick("Standard mode", "Standaardmodus"),
+          x + MODE_W / 2, MODE_Y + 44, fg, MODE_W - 36, 38, bg);
+    label(advanced ? i18n::pick("Oar sensors, coaching and graphs", "Riemsensoren, coaching en grafieken")
+                   : i18n::pick("Home, Map and Sessions", "Home, Kaart en Sessies"),
           x + MODE_W / 2, MODE_Y + 94, fg, MODE_W - 40, 26, bg);
     press::outline(*cv, x, MODE_Y, MODE_W, MODE_H, 24);
 }
@@ -251,12 +263,12 @@ void drawUpdatePill() {
 void drawWelcome() {
     logo(36, 1);
     char greeting[96], status[96];
-    const char* hello = flow.returning ? "Welcome back" : "Welcome";
+    const char* hello = flow.returning ? i18n::pick("Welcome back", "Welkom terug") : i18n::pick("Welcome", "Welkom");
     snprintf(greeting, sizeof(greeting), "%s%s%s!", hello, owner[0] ? ", " : "", owner);
     label(greeting, MID, 107, pal.fg, 1180, 48);
     if (ota::installing()) {
         // The update owns the screen until the device restarts.
-        snprintf(status, sizeof(status), "Installing firmware update... %d%%", ota::progressPct());
+        snprintf(status, sizeof(status), i18n::pick("Installing firmware update... %d%%", "Firmware-update installeren... %d%%"), ota::progressPct());
         label(status, MID, 240, pal.accent, 1160, 40);
         return;
     }
@@ -266,9 +278,12 @@ void drawWelcome() {
     ota::status(otaStatus, sizeof(otaStatus), otaErr);
     const auto& s = settings::get();
     if (flow.autoStart(s.modeChosen, hr::pairing())) {
-        snprintf(status, sizeof(status), "Starting in %s mode in %lu s. Tap either mode to start now.",
-                 s.advanced ? "Advanced" : "Standard", (unsigned long)flow.secondsLeft(millis()));
-    } else strcpy(status, "Choose a mode to start.");
+        snprintf(status, sizeof(status),
+                 i18n::pick("Starting in %s mode in %lu s. Tap either mode to start now.",
+                            "Start in %s modus over %lu s. Tik op een modus om direct te starten."),
+                 s.advanced ? i18n::pick("Advanced", "Uitgebreide") : i18n::pick("Standard", "Standaard"),
+                 (unsigned long)flow.secondsLeft(millis()));
+    } else strcpy(status, i18n::pick("Choose a mode to start.", "Kies een modus om te starten."));
     if (installTapped && otaErr && otaStatus[0]) label(otaStatus, MID, 164, pal.warn, 1160, 27);
     else label(status, MID, 164, pal.label, 1160, 27);
     modeButton(MODE_LEFT, false);
@@ -276,36 +291,47 @@ void drawWelcome() {
 
     auto sensor = hr::get();
     bool paired = hr::hasSaved(), online = sensor.state == hr::State::Connected;
-    const char* name = sensor.name[0] ? sensor.name : "Heart rate sensor";
+    const char* name = sensor.name[0] ? sensor.name : i18n::pick("Heart rate sensor", "Hartslagsensor");
     const char* hint;
     const char* action = nullptr;
     if (hr::pairing()) {
-        strcpy(status, "Looking for a heart rate sensor...");
-        hint = "Keep your strap or watch close to OpenRowCoach.";
+        strcpy(status, i18n::pick("Looking for a heart rate sensor...", "Zoeken naar hartslagsensor..."));
+        hint = i18n::pick("Keep your strap or watch close to OpenRowCoach.", "Houd je borstband of horloge dicht bij OpenRowCoach.");
     } else if (online) {
         if (sensor.bpm) snprintf(status, sizeof(status), "%s   /   %d bpm", name, sensor.bpm);
-        else snprintf(status, sizeof(status), "%s connected", name);
-        hint = sensor.bpm ? "Heart rate connected. You're ready to row." : "Waiting for the first reading.";
+        else snprintf(status, sizeof(status), i18n::pick("%s connected", "%s verbonden"), name);
+        hint = sensor.bpm ? i18n::pick("Heart rate connected. You're ready to row.", "Hartslag verbonden. Klaar om te roeien.")
+                          : i18n::pick("Waiting for the first reading.", "Wachten op de eerste meting.");
     } else if (confirmPair) {
-        snprintf(status, sizeof(status), "Replace %s?", name);
-        hint = "The strongest nearby sensor will replace your saved sensor.";
-        action = "Pair new sensor";
+        snprintf(status, sizeof(status), i18n::pick("Replace %s?", "%s vervangen?"), name);
+        hint = i18n::pick("The strongest nearby sensor will replace your saved sensor.",
+                          "De sterkste sensor in de buurt vervangt je opgeslagen sensor.");
+        action = i18n::pick("Pair new sensor", "Nieuwe koppelen");
     } else if (paired) {
-        snprintf(status, sizeof(status), "%s %s", sensor.state == hr::State::Connecting ? "Connecting to" : "Looking for", name);
-        hint = triedPair && !hr::pairFound() ? "No new sensor found. Your saved sensor is still paired."
-                                             : "You can start rowing while we reconnect.";
-        action = "Pair another";
+        snprintf(status, sizeof(status), "%s %s",
+                 sensor.state == hr::State::Connecting ? i18n::pick("Connecting to", "Verbinden met")
+                                                       : i18n::pick("Looking for", "Zoeken naar"),
+                 name);
+        hint = triedPair && !hr::pairFound()
+                   ? i18n::pick("No new sensor found. Your saved sensor is still paired.",
+                                "Geen nieuwe sensor gevonden. Je opgeslagen sensor blijft gekoppeld.")
+                   : i18n::pick("You can start rowing while we reconnect.",
+                                "Je kunt alvast roeien terwijl we opnieuw verbinden.");
+        action = i18n::pick("Pair another", "Andere koppelen");
     } else {
-        strcpy(status, triedPair ? "No sensor found" : "Add heart rate?");
-        hint = "Put on your chest strap or turn on heart rate broadcasting on your watch.";
-        action = triedPair ? "Try again" : "Pair sensor";
+        strcpy(status, triedPair ? i18n::pick("No sensor found", "Geen sensor gevonden")
+                                 : i18n::pick("Add heart rate?", "Hartslag toevoegen?"));
+        hint = i18n::pick("Put on your chest strap or turn on heart rate broadcasting on your watch.",
+                          "Doe je borstband om of zet hartslag uitzenden aan op je horloge.");
+        action = triedPair ? i18n::pick("Try again", "Opnieuw") : i18n::pick("Pair sensor", "Sensor koppelen");
     }
     label(status, MID, 388, online ? pal.ok : pal.accent, 1150, 34);
     label(hint, MID, 434, pal.label, 1170, 25);
     if (action) {
         button(confirmPair ? LEFT : MID - WIDTH / 2, action, false, SENSOR_Y);
-        if (confirmPair) button(RIGHT, "Keep current", true, SENSOR_Y);
-    } else label("Swipe down from the top for Settings.", MID, 514, pal.label, 1140, 26);
+        if (confirmPair) button(RIGHT, i18n::pick("Keep current", "Huidige houden"), true, SENSOR_Y);
+    } else label(i18n::pick("Swipe down from the top for Settings.", "Veeg van boven omlaag voor Instellingen."),
+                 MID, 514, pal.label, 1140, 26);
 }
 
 void continueWelcome(bool automatic = false) {
@@ -324,7 +350,8 @@ void continueWelcome(bool automatic = false) {
     if (candidates && cloud::isSignedIn() && !net::connected()) {
         if (join) task = Task::Connecting;
         else if (cloud::sessionCheckInterrupted())
-            strcpy(notice, "Wi-Fi was interrupted. You can retry or row offline.");
+            strcpy(notice, i18n::pick("Wi-Fi was interrupted. You can retry or row offline.",
+                                      "Wi-Fi is onderbroken. Probeer opnieuw of roei offline."));
     }
 }
 
@@ -336,7 +363,8 @@ void updateSessions(bool pressed) {
         if (cloud::checkSessions()) task = Task::Checking;
         else {
             task = Task::Idle;
-            strcpy(notice, "Couldn't check your sessions. Try connecting again.");
+            strcpy(notice, i18n::pick("Couldn't check your sessions. Try connecting again.",
+                                      "Kon je sessies niet controleren. Probeer opnieuw."));
         }
         dirty = true;
     } else if (task == Task::Checking || task == Task::Uploading) {
@@ -370,8 +398,12 @@ void updateSessions(bool pressed) {
         conflicts = cloud::uploadConflicts();
         if (failed) {
             checked = false;
-            snprintf(notice, sizeof(notice), "Removed %d. Couldn't fully remove %d. Check the SD card.", cleaned, failed);
-        } else snprintf(notice, sizeof(notice), "Removed %d from the SD card.", cleaned);
+            snprintf(notice, sizeof(notice),
+                     i18n::pick("Removed %d. Couldn't fully remove %d. Check the SD card.",
+                                "%d verwijderd. Kon %d niet volledig verwijderen. Controleer de SD-kaart."),
+                     cleaned, failed);
+        } else snprintf(notice, sizeof(notice),
+                        i18n::pick("Removed %d from the SD card.", "%d verwijderd van de SD-kaart."), cleaned);
         task = Task::Idle;
         dirty = true;
     }
@@ -384,11 +416,12 @@ void drawSessions() {
         char st[96];
         bool err = false;
         ota::status(st, sizeof(st), err);
-        label("Installing firmware update", MID, 114, pal.fg, 1170, 49);
+        label(i18n::pick("Installing firmware update", "Firmware-update installeren"), MID, 114, pal.fg, 1170, 49);
         snprintf(text, sizeof(text), "%d%%", ota::progressPct());
         label(text, MID, 230, pal.accent, 1100, 52);
-        label(st[0] ? st : "Keep OpenRowCoach on. It will restart when done.", MID, 328, err ? pal.warn : pal.label, 1160,
-              28);
+        label(st[0] ? st : i18n::pick("Keep OpenRowCoach on. It will restart when done.",
+                                      "Laat OpenRowCoach aan. Hij start opnieuw op als het klaar is."),
+              MID, 328, err ? pal.warn : pal.label, 1160, 28);
         return;
     }
     auto drawOtaPill = [&]() {
@@ -403,34 +436,52 @@ void drawSessions() {
         cv->drawString(lbl, 970 + 143, 16 + 24);
     };
     if (flow.page == Page::ConfirmCleanup) {
-        snprintf(text, sizeof(text), "Delete %d short session%s?", shortCount, shortCount == 1 ? "" : "s");
+        snprintf(text, sizeof(text),
+                 shortCount == 1 ? i18n::pick("Delete %d short session?", "%d korte sessie verwijderen?")
+                                 : i18n::pick("Delete %d short sessions?", "%d korte sessies verwijderen?"),
+                 shortCount);
         label(text, MID, 96, pal.fg, 1160, 52);
-        label("This permanently removes recordings under 30 seconds from this SD card.",
+        label(i18n::pick("This permanently removes recordings under 30 seconds from this SD card.",
+                         "Dit verwijdert opnames onder 30 seconden definitief van deze SD-kaart."),
               MID, 199, pal.label, 1160, 29);
-        label("This includes sessions you haven't uploaded.", MID, 265, pal.warn, 1160, 32);
-        label("Copies in the analysis app will stay there.", MID, 328, pal.label, 1160, 28);
-        button(LEFT, "Cancel", false);
-        button(RIGHT, "Delete from SD card", true);
+        label(i18n::pick("This includes sessions you haven't uploaded.",
+                         "Dit geldt ook voor sessies die nog niet zijn geupload."),
+              MID, 265, pal.warn, 1160, 32);
+        label(i18n::pick("Copies in the analysis app will stay there.",
+                         "Kopieen in de analyse-app blijven bewaard."),
+              MID, 328, pal.label, 1160, 28);
+        button(LEFT, i18n::pick("Cancel", "Annuleer"), false);
+        button(RIGHT, i18n::pick("Delete from SD card", "Verwijder van SD-kaart"), true);
         return;
     }
     if (task == Task::Cleaning || task == Task::Uploading) {
         bool upload = task == Task::Uploading;
-        label(upload ? "Uploading to the analysis app" : "Cleaning up short sessions", MID, 114, pal.fg, 1170, 49);
+        label(upload ? i18n::pick("Uploading to the analysis app", "Uploaden naar de analyse-app")
+                     : i18n::pick("Cleaning up short sessions", "Korte sessies opruimen"),
+              MID, 114, pal.fg, 1170, 49);
         if (upload) {
             int number = cloud::uploadingNumber();
-            if (number < 0) strcpy(text, "Preparing Wi-Fi...");
+            if (number < 0) strcpy(text, i18n::pick("Preparing Wi-Fi...", "Wi-Fi voorbereiden..."));
             else snprintf(text, sizeof(text), "S%04d   /   %d%%", number, cloud::progressPct());
-        } else snprintf(text, sizeof(text), "%d of %d", cleaned + failed, shortCount);
+        } else snprintf(text, sizeof(text), i18n::pick("%d of %d", "%d van %d"), cleaned + failed, shortCount);
         label(text, MID, 230, pal.accent, 1100, 43);
-        label("Keep OpenRowCoach on and leave the SD card in place.", MID, 323, pal.label, 1160, 28);
-        if (upload) button(center, stopping ? "Stopping..." : "Stop after this session", false);
+        label(i18n::pick("Keep OpenRowCoach on and leave the SD card in place.",
+                         "Laat OpenRowCoach aan en haal de SD-kaart er niet uit."),
+              MID, 323, pal.label, 1160, 28);
+        if (upload) button(center, stopping ? i18n::pick("Stopping...", "Stoppen...")
+                                            : i18n::pick("Stop after this session", "Stop na deze sessie"), false);
         return;
     }
     if (showUploadPicker()) {
         pickerChipCount = 0;
-        label("Your sessions", MID, 20, pal.fg, 1100, 42);
+        label(i18n::pick("Your sessions", "Jouw sessies"), MID, 20, pal.fg, 1100, 42);
         drawOtaPill();
-        snprintf(text, sizeof(text), "%d session%s ready to upload to the analysis app.", pending, pending == 1 ? "" : "s");
+        snprintf(text, sizeof(text),
+                 pending == 1 ? i18n::pick("%d session ready to upload to the analysis app.",
+                                           "%d sessie klaar om te uploaden naar de analyse-app.")
+                              : i18n::pick("%d sessions ready to upload to the analysis app.",
+                                           "%d sessies klaar om te uploaden naar de analyse-app."),
+                 pending);
         label(text, MID, 72, pal.ok, 1160, 26);
 
         cloud::UploadMeta meta = cloud::uploadMeta();
@@ -463,10 +514,10 @@ void drawSessions() {
         cv->setFont(&fonts::FreeSansBold9pt7b);
         cv->setTextDatum(top_left);
         cv->setTextColor(pal.label);
-        cv->drawString("TEAM", 24, py);
+        cv->drawString(i18n::pick("TEAM", "PLOEG"), 24, py);
         py += 20;
         int cx = 24;
-        drawChip(cx, py, PICK_BOTTOM - 120, "Personal", meta.teamId == 0, 0, 0, 0);
+        drawChip(cx, py, PICK_BOTTOM - 120, i18n::pick("Personal", "Persoonlijk"), meta.teamId == 0, 0, 0, 0);
         for (int i = 0; picker && i < picker->count; ++i) {
             const auto& t = picker->options[i];
             bool sel = (meta.teamId == t.id && meta.clubId == t.clubId);
@@ -479,10 +530,10 @@ void drawSessions() {
             cv->setFont(&fonts::FreeSansBold9pt7b);
             cv->setTextDatum(top_left);
             cv->setTextColor(pal.label);
-            cv->drawString("BOAT", 24, py);
+            cv->drawString(i18n::pick("BOAT", "BOOT"), 24, py);
             py += 20;
             cx = 24;
-            drawChip(cx, py, PICK_BOTTOM - 65, "None", meta.boatId == 0, 1, 0, activeTeam.clubId);
+            drawChip(cx, py, PICK_BOTTOM - 65, i18n::pick("None", "Geen"), meta.boatId == 0, 1, 0, activeTeam.clubId);
             for (int i = 0; i < activeTeam.boatCount; ++i) {
                 char bname[60];
                 if (activeTeam.boats[i].extra[0])
@@ -497,7 +548,7 @@ void drawSessions() {
             cv->setFont(&fonts::FreeSansBold9pt7b);
             cv->setTextDatum(top_left);
             cv->setTextColor(pal.label);
-            cv->drawString("ROWERS (TAP TO SELECT)", 24, py);
+            cv->drawString(i18n::pick("ROWERS (TAP TO SELECT)", "ROEIERS (TIK OM TE KIEZEN)"), 24, py);
             py += 20;
             cx = 24;
             for (int i = 0; i < activeTeam.memberCount; ++i) {
@@ -507,56 +558,71 @@ void drawSessions() {
             }
         }
 
-        snprintf(text, sizeof(text), "Upload all (%d)", pending);
+        snprintf(text, sizeof(text), i18n::pick("Upload all (%d)", "Upload alles (%d)"), pending);
         if (shortCount) {
             char cleanLbl[48];
-            snprintf(cleanLbl, sizeof(cleanLbl), "Clean up (%d)", shortCount);
+            snprintf(cleanLbl, sizeof(cleanLbl), i18n::pick("Clean up (%d)", "Opruimen (%d)"), shortCount);
             button(LEFT, cleanLbl, false, 444);
             button(RIGHT, text, true, 444);
-            button(center, "Go to Home", false, 544);
+            button(center, i18n::pick("Go to Home", "Naar Home"), false, 544);
         } else {
-            button(LEFT, "Go to Home", false, 444);
+            button(LEFT, i18n::pick("Go to Home", "Naar Home"), false, 444);
             button(RIGHT, text, true, 444);
         }
         return;
     }
     pickerChipCount = 0;
-    label("Your sessions", MID, 62, pal.fg, 1100, 52);
+    label(i18n::pick("Your sessions", "Jouw sessies"), MID, 62, pal.fg, 1100, 52);
     drawOtaPill();
     const char* action = nullptr;
     char actionText[64];
     if (task == Task::Connecting || task == Task::Checking)
-        strcpy(text, hr::pairing() ? "Finishing sensor pairing..." :
-               net::connected() ? "Checking the analysis app..." : "Connecting to Wi-Fi...");
-    else if (!candidates) strcpy(text, "No sessions available to upload.");
+        strcpy(text, hr::pairing() ? i18n::pick("Finishing sensor pairing...", "Sensorkoppeling afronden...")
+                     : net::connected() ? i18n::pick("Checking the analysis app...", "Analyse-app controleren...")
+                                        : i18n::pick("Connecting to Wi-Fi...", "Verbinden met Wi-Fi..."));
+    else if (!candidates) strcpy(text, i18n::pick("No sessions available to upload.", "Geen sessies om te uploaden."));
     else if (!cloud::isSignedIn()) {
-        strcpy(text, "Sign in to check for uploads.");
-        action = "Sign in";
+        strcpy(text, i18n::pick("Sign in to check for uploads.", "Log in om uploads te controleren."));
+        action = i18n::pick("Sign in", "Inloggen");
     } else if (!checked) {
-        strcpy(text, "Connect to check the analysis app.");
-        action = net::connected() ? "Check again" : "Connect Wi-Fi";
+        strcpy(text, i18n::pick("Connect to check the analysis app.", "Verbind om de analyse-app te controleren."));
+        action = net::connected() ? i18n::pick("Check again", "Opnieuw checken") : i18n::pick("Connect Wi-Fi", "Verbind Wi-Fi");
     } else if (pending) {
-        snprintf(text, sizeof(text), "%d session%s ready to upload to the analysis app.", pending, pending == 1 ? "" : "s");
-        snprintf(actionText, sizeof(actionText), "Upload all (%d)", pending);
+        snprintf(text, sizeof(text),
+                 pending == 1 ? i18n::pick("%d session ready to upload to the analysis app.",
+                                           "%d sessie klaar om te uploaden naar de analyse-app.")
+                              : i18n::pick("%d sessions ready to upload to the analysis app.",
+                                           "%d sessies klaar om te uploaden naar de analyse-app."),
+                 pending);
+        snprintf(actionText, sizeof(actionText), i18n::pick("Upload all (%d)", "Upload alles (%d)"), pending);
         action = actionText;
-    } else strcpy(text, conflicts ? "No other sessions to upload." : "Your sessions are up to date.");
+    } else strcpy(text, conflicts ? i18n::pick("No other sessions to upload.", "Geen andere sessies om te uploaden.")
+                                  : i18n::pick("Your sessions are up to date.", "Je sessies zijn up-to-date."));
     label(text, MID, 148, pal.fg, 1160, 34);
     if (notice[0]) label(notice, MID, 210, pal.label, 1160, 26);
     else if (conflicts) {
-        snprintf(text, sizeof(text), "Skipped %d with matching numbers but unverified start times.", conflicts);
+        snprintf(text, sizeof(text),
+                 i18n::pick("Skipped %d with matching numbers but unverified start times.",
+                            "%d overgeslagen met gelijke nummers maar ongeverifieerde starttijden."),
+                 conflicts);
         label(text, MID, 210, pal.warn, 1160, 26);
     } else if (shortCount) {
-        snprintf(text, sizeof(text), "%d recording%s under 30 seconds on your SD card.", shortCount, shortCount == 1 ? "" : "s");
+        snprintf(text, sizeof(text),
+                 shortCount == 1 ? i18n::pick("%d recording under 30 seconds on your SD card.",
+                                              "%d opname onder 30 seconden op je SD-kaart.")
+                                 : i18n::pick("%d recordings under 30 seconds on your SD card.",
+                                              "%d opnames onder 30 seconden op je SD-kaart."),
+                 shortCount);
         label(text, MID, 210, pal.label, 1160, 27);
     }
     if (task == Task::Idle) {
         if (shortCount) {
-            snprintf(text, sizeof(text), "Clean up (%d)", shortCount);
+            snprintf(text, sizeof(text), i18n::pick("Clean up (%d)", "Opruimen (%d)"), shortCount);
             button(action ? LEFT : center, text, false, ACTION_Y);
         }
         if (action) button(shortCount ? RIGHT : center, action, true, ACTION_Y);
     }
-    button(center, "Go to Home", false);
+    button(center, i18n::pick("Go to Home", "Naar Home"), false);
 }
 
 void tapSessions(int x, int y) {
@@ -601,7 +667,8 @@ void tapSessions(int x, int y) {
             } else if (cloud::uploadPending()) {
                 stopping = false;
                 task = Task::Uploading;
-            } else strcpy(notice, "Couldn't start the upload. Please try again.");
+            } else strcpy(notice, i18n::pick("Couldn't start the upload. Please try again.",
+                                             "Kon de upload niet starten. Probeer opnieuw."));
             return;
         }
         for (int i = 0; i < pickerChipCount; ++i) {
@@ -655,7 +722,8 @@ void tapSessions(int x, int y) {
         } else if (cloud::uploadPending()) {
             stopping = false;
             task = Task::Uploading;
-        } else strcpy(notice, "Couldn't start the upload. Please try again.");
+        } else strcpy(notice, i18n::pick("Couldn't start the upload. Please try again.",
+                                         "Kon de upload niet starten. Probeer opnieuw."));
     }
 }
 
@@ -700,9 +768,9 @@ void drawStrava() {
     bool qr = info.url[0] != '\0';
     if (!qr && stravaTask != StravaTask::Idle) {
         logo(120, 2);
-        label(stravaTask == StravaTask::Starting ? "Starting Strava setup..." : "Checking Strava...",
+        label(stravaTask == StravaTask::Starting ? i18n::pick("Starting Strava setup...", "Strava instellen...") : i18n::pick("Checking Strava...", "Strava controleren..."),
               MID, 290, pal.fg, 1160, 44);
-        label("This only takes a moment.", MID, 355, pal.label, 1160, 28);
+        label(i18n::pick("This only takes a moment.", "Dit duurt maar even."), MID, 355, pal.label, 1160, 28);
         return;
     }
     if (qr) {
@@ -714,33 +782,33 @@ void drawStrava() {
         cv->setTextDatum(top_left);
         cv->setFont(&fonts::FreeSansBold18pt7b);
         cv->setTextColor(pal.fg);
-        cv->drawString("Scan to connect Strava", x, y);
+        cv->drawString(i18n::pick("Scan to connect Strava", "Scan om Strava te koppelen"), x, y);
         cv->setFont(&fonts::FreeSans12pt7b);
         cv->setTextColor(pal.label);
         y += 62;
-        cv->drawString("1. Scan the QR code with your phone", x, y);
+        cv->drawString(i18n::pick("1. Scan the QR code with your phone", "1. Scan de QR-code met je telefoon"), x, y);
         y += 44;
-        cv->drawString("2. Sign in to Strava and approve upload access", x, y);
+        cv->drawString(i18n::pick("2. Sign in to Strava and approve upload access", "2. Log in bij Strava en geef toestemming voor uploads"), x, y);
         y += 44;
-        cv->drawString("3. This screen continues automatically when connected", x, y);
+        cv->drawString(i18n::pick("3. This screen continues automatically when connected", "3. Na het koppelen ga je automatisch verder"), x, y);
         y += 50;
         cv->setTextColor(notice[0] ? pal.warn : pal.label);
-        cv->drawString(notice[0] ? notice : "Waiting for your phone...", x, y);
+        cv->drawString(notice[0] ? notice : i18n::pick("Waiting for your phone...", "Wachten op je telefoon..."), x, y);
 
-        button(center, "Check status", false, STRAVA_SETUP_Y);
-        button(LEFT, "Remind me later", false);
-        button(RIGHT, "Ignore Strava", false);
+        button(center, i18n::pick("Check status", "Status controleren"), false, STRAVA_SETUP_Y);
+        button(LEFT, i18n::pick("Remind me later", "Herinner me later"), false);
+        button(RIGHT, i18n::pick("Ignore Strava", "Strava negeren"), false);
         return;
     }
 
     logo(76, 1);
-    label("Connect Strava", MID, 152, pal.fg, 1160, 48);
-    label(notice[0] ? notice : "Strava is not set up for your account yet.", MID, 220,
+    label(i18n::pick("Connect Strava", "Strava koppelen"), MID, 152, pal.fg, 1160, 48);
+    label(notice[0] ? notice : i18n::pick("Strava is not set up for your account yet.", "Strava is nog niet ingesteld voor je account."), MID, 220,
           notice[0] ? pal.warn : pal.fg, 1160, 30);
-    label("Set up Strava to upload your rowing sessions automatically.", MID, 272, pal.label, 1160, 26);
-    button(center, stravaNeedsWifi() ? "Connect Wi-Fi" : "Set up Strava", true, STRAVA_SETUP_Y);
-    button(LEFT, "Remind me later", false);
-    button(RIGHT, "Ignore Strava", false);
+    label(i18n::pick("Set up Strava to upload your rowing sessions automatically.", "Stel Strava in om je roeisessies automatisch te uploaden."), MID, 272, pal.label, 1160, 26);
+    button(center, stravaNeedsWifi() ? i18n::pick("Connect Wi-Fi", "Verbind Wi-Fi") : i18n::pick("Set up Strava", "Strava instellen"), true, STRAVA_SETUP_Y);
+    button(LEFT, i18n::pick("Remind me later", "Herinner me later"), false);
+    button(RIGHT, i18n::pick("Ignore Strava", "Strava negeren"), false);
 }
 
 void tapStrava(int x, int y) {
@@ -771,11 +839,11 @@ void tapStrava(int x, int y) {
         if (cloud::stravaAction("status")) {
             stravaTask = StravaTask::Checking;
             stravaLastPoll = millis();
-        } else strcpy(notice, "Couldn't check Strava. Please try again.");
+        } else strcpy(notice, i18n::pick("Couldn't check Strava. Please try again.", "Strava controleren mislukt. Probeer het opnieuw."));
     } else if (cloud::stravaAction("start")) {
         stravaTask = StravaTask::Starting;
         stravaLastPoll = millis();
-    } else strcpy(notice, "Couldn't start Strava setup. Please try again.");
+    } else strcpy(notice, i18n::pick("Couldn't start Strava setup. Please try again.", "Strava instellen mislukt. Probeer het opnieuw."));
 }
 
 }  // namespace
@@ -789,7 +857,7 @@ void splash(M5Canvas& canvas, const Palette& colors) {
     logo(212, 3);
     label("OpenRowCoach", MID, 392, pal.fg, 1100, 62);
     char version[48];
-    snprintf(version, sizeof(version), "Version %s", ota::currentVersion());
+    snprintf(version, sizeof(version), i18n::pick("Version %s", "Versie %s"), ota::currentVersion());
     label(version, MID, 470, pal.label, 1000, 30);
     fb::push(*cv, 0, Y);
     flow.since = millis();
@@ -872,11 +940,15 @@ void draw(bool feedbackChanged) {
     cv->fillSprite(pal.bg);
     if (flow.page == Page::Intro) {
         logo(98, 2);
-        label("Welcome to OpenRowCoach", MID, 239, pal.fg, 1180, 54);
-        label("Connect to Wi-Fi to sign up or sign in with your email.", MID, 320, pal.label, 1160, 30);
-        label("New here? Your first sign-in creates your account.", MID, 367, pal.label, 1160, 26);
-        button(LEFT, "Row offline", false);
-        button(RIGHT, "Sign up or sign in", true);
+        label(i18n::pick("Welcome to OpenRowCoach", "Welkom bij OpenRowCoach"), MID, 239, pal.fg, 1180, 54);
+        label(i18n::pick("Connect to Wi-Fi to sign up or sign in with your email.",
+                         "Verbind met Wi-Fi om je aan te melden of in te loggen met je e-mail."),
+              MID, 320, pal.label, 1160, 30);
+        label(i18n::pick("New here? Your first sign-in creates your account.",
+                         "Nieuw hier? Je eerste login maakt je account aan."),
+              MID, 367, pal.label, 1160, 26);
+        button(LEFT, i18n::pick("Row offline", "Offline roeien"), false);
+        button(RIGHT, i18n::pick("Sign up or sign in", "Aanmelden of inloggen"), true);
     } else if (flow.page == Page::Welcome) drawWelcome();
     else if (flow.page == Page::Oars) oarsetup::draw(*cv, pal);
     else if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) drawSessions();
@@ -971,14 +1043,18 @@ void tap(int x, int y) {
     } else if (result == osk::Result::Save) {
         if (flow.page == Page::Email) {
             strlcpy(email, osk::text(), sizeof(email));
-            if (!validEmail(email)) strcpy(notice, "Enter an email like alex@example.com.");
+            if (!validEmail(email)) strcpy(notice, i18n::pick("Enter an email like alex@example.com.",
+                                                              "Voer een e-mail in zoals alex@example.com."));
             else submit(false);
         } else if (flow.page == Page::Code) {
-            if (strlen(osk::text()) != 6) strcpy(notice, "Enter all six digits from your email.");
+            if (strlen(osk::text()) != 6) strcpy(notice, i18n::pick("Enter all six digits from your email.",
+                                                                    "Voer alle zes cijfers uit je e-mail in."));
             else submit(true);
         } else if (flow.page == Page::Name) {
-            if (!osk::text()[0]) strcpy(notice, "Enter your name or tap Back to skip.");
-            else if (!cloud::setOwnerName(osk::text())) strcpy(notice, "Couldn't save your name. Please try again.");
+            if (!osk::text()[0]) strcpy(notice, i18n::pick("Enter your name or tap Back to skip.",
+                                                           "Voer je naam in of tik Terug om over te slaan."));
+            else if (!cloud::setOwnerName(osk::text())) strcpy(notice, i18n::pick("Couldn't save your name. Please try again.",
+                                                                                  "Kon je naam niet opslaan. Probeer opnieuw."));
             else {
                 cloud::ownerName(owner, sizeof(owner));
                 show(Page::Welcome);

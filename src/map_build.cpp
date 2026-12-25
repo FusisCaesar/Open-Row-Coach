@@ -7,6 +7,7 @@
 
 #include <vector>
 
+#include "i18n.h"
 #include "map_data.h"
 
 namespace mapbuild {
@@ -807,7 +808,8 @@ bool build(const char* text, double south, double west, double north, double eas
     if (!parsedOk) out.printf("[build] warning: JSON parse stopped early after %d elements\n", elements);
     if (b.features.empty()) {
         // A remark means the server gave up (timeout, too busy); otherwise the area has no water.
-        snprintf(err, errLen, "%s", remark[0] ? "server too busy, try again" : "no water in this area");
+        snprintf(err, errLen, "%s", remark[0] ? i18n::pick("server too busy, try again", "server bezet, probeer opnieuw")
+                                              : i18n::pick("no water in this area", "geen water in dit gebied"));
         out.printf("[build] ERR %s\n", err);
         return false;
     }
@@ -856,7 +858,7 @@ bool build(const char* text, double south, double west, double north, double eas
 
     File f = SD_MMC.open(outPath, FILE_WRITE, true);
     if (!f) {
-        snprintf(err, errLen, "cannot write to SD card");
+        snprintf(err, errLen, "%s", i18n::pick("cannot write to SD card", "schrijven naar SD-kaart mislukt"));
         out.printf("[build] ERR %s %s\n", err, outPath);
         return false;
     }
@@ -870,7 +872,7 @@ bool build(const char* text, double south, double west, double north, double eas
     f.close();
     uint32_t tWrite = millis();
     if (written != o.size()) {
-        snprintf(err, errLen, "SD card full?");
+        snprintf(err, errLen, "%s", i18n::pick("SD card full?", "SD-kaart vol?"));
         out.printf("[build] ERR write failed (%s)\n", err);
         SD_MMC.remove(outPath);
         return false;

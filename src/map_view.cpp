@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include "config.h"
+#include "i18n.h"
 #include "icons.h"
 #include "map_data.h"
 #include "track.h"
@@ -284,9 +285,9 @@ void begin() {
 
 const char* orientationName(uint8_t o) {
     switch (o) {
-        case BowUp: return "BOW UP";
-        case NorthUp: return "NORTH UP";
-        default: return "HEAD UP";
+        case BowUp: return i18n::pick("BOW UP", "BOEG BOVEN");
+        case NorthUp: return i18n::pick("NORTH UP", "NOORD BOVEN");
+        default: return i18n::pick("HEAD UP", "KIJKRICHTING");
     }
 }
 
@@ -415,7 +416,9 @@ static void renderLocked(M5Canvas& c, const View& v) {
     bool review = v.trackCount > 0;
     bool haveMap = mapdata::loaded();
     if (!haveMap && !review) {
-        drawStatus(c, mapdata::fileCount() == 0 ? "No map yet - tap MAPS to download one" : "Loading map...");
+        drawStatus(c, mapdata::fileCount() == 0
+                          ? i18n::pick("No map yet - tap MAPS to download one", "Nog geen kaart - tik op KAARTEN om er een te downloaden")
+                          : i18n::pick("Loading map...", "Kaart laden..."));
         return;
     }
 
@@ -649,7 +652,7 @@ static void renderLocked(M5Canvas& c, const View& v) {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(top_center);
         c.setTextColor(COL_LOCK);
-        c.drawString("Waiting for GPS", c.width() / 2, 8);
+        c.drawString(i18n::pick("Waiting for GPS", "Wachten op GPS"), c.width() / 2, 8);
     }
     if (v.showControls) drawControls(c, v);
 }

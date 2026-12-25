@@ -18,7 +18,7 @@ enum class Kind : uint8_t { Name, Secret, Plain, Email, Code };
 void start(const char* current, int maxLen, Kind kind = Kind::Name);
 const char* text();  // names have trailing spaces trimmed on SAVE
 
-void draw(M5Canvas& cv, int top, const Palette& c, const char* action = "SAVE");
+void draw(M5Canvas& cv, int top, const Palette& c, const char* action = nullptr);
 Result tap(int x, int y, int width, int top);
 
 }  // namespace osk

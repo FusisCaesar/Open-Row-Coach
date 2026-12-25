@@ -241,58 +241,58 @@ void fillMetric(TileMetric m, const metrics::View& v, char* label, char* unit, c
             fmtSplit(value, vn, v.split);
             break;
         case TileMetric::Rate:
-            strcpy(label, "RATE");
+            strcpy(label, i18n::pick("RATE", "TEMPO"));
             strcpy(unit, "spm");
             color = th->accent;
             if (v.rate > 0) snprintf(value, vn, "%d", (int)lroundf(v.rate));
             else snprintf(value, vn, "--");
             break;
         case TileMetric::Distance:
-            strcpy(label, "DISTANCE");
+            strcpy(label, i18n::pick("DISTANCE", "AFSTAND"));
             strcpy(unit, "m");
             snprintf(value, vn, "%d", (int)v.distance);
             break;
         case TileMetric::Time:
-            strcpy(label, "TIME");
+            strcpy(label, i18n::pick("TIME", "TIJD"));
             fmtTime(value, vn, v.elapsed);
             break;
         case TileMetric::DistStroke:
-            strcpy(label, "DIST/STROKE");
+            strcpy(label, i18n::pick("DIST/STROKE", "M / SLAG"));
             strcpy(unit, v.dpsFused ? "m*" : "m");
             if (v.dps > 0) snprintf(value, vn, "%.1f", v.dps);
             else snprintf(value, vn, "--");
             break;
         case TileMetric::AvgSplit:
-            strcpy(label, "AVG SPLIT");
+            strcpy(label, i18n::pick("AVG SPLIT", "GEM SPLIT"));
             strcpy(unit, "/500m");
             fmtSplit(value, vn, v.avgSplit);
             break;
         case TileMetric::AvgRate:
-            strcpy(label, "AVG RATE");
+            strcpy(label, i18n::pick("AVG RATE", "GEM TEMPO"));
             strcpy(unit, "spm");
             if (v.avgRate > 0) snprintf(value, vn, "%.1f", v.avgRate);
             else snprintf(value, vn, "--");
             break;
         case TileMetric::Strokes:
-            strcpy(label, "STROKES");
+            strcpy(label, i18n::pick("STROKES", "SLAGEN"));
             snprintf(value, vn, "%d", v.strokes);
             break;
         case TileMetric::HeartRate:
-            strcpy(label, "HEART RATE");
+            strcpy(label, i18n::pick("HEART RATE", "HARTSLAG"));
             strcpy(unit, "bpm");
             if (v.hr > 0) snprintf(value, vn, "%d", v.hr);
             else snprintf(value, vn, "--");
             color = v.hr > 0 ? th->fg : th->warn;
             break;
         case TileMetric::AvgHr:
-            strcpy(label, "AVG HR");
+            strcpy(label, i18n::pick("AVG HR", "GEM HS"));
             strcpy(unit, "bpm");
             if (v.avgHr > 0) snprintf(value, vn, "%.0f", v.avgHr);
             else snprintf(value, vn, "--");
             color = v.avgHr > 0 ? th->fg : th->warn;
             break;
         case TileMetric::RecDrive: {
-            strcpy(label, "REC:DRIVE");
+            strcpy(label, i18n::tr(i18n::EffRecDrive));
             efficiency::RatioCheck rc = efficiency::checkRatio(v.ratio, v.rate);
             strlcpy(unit, efficiency::adviceWord(rc.advice), 16);
             if (v.ratio > 0) snprintf(value, vn, "%.1f", v.ratio);
@@ -302,7 +302,7 @@ void fillMetric(TileMetric m, const metrics::View& v, char* label, char* unit, c
             break;
         }
         case TileMetric::Speed:
-            strcpy(label, "SPEED");
+            strcpy(label, i18n::pick("SPEED", "SNELHEID"));
             strcpy(unit, "m/s");
             if (v.speed > 0.05f) snprintf(value, vn, "%.1f", v.speed);
             else snprintf(value, vn, "--");
@@ -453,7 +453,7 @@ void drawTile(M5Canvas& c, int x, int y, const char* label, const char* unit, co
 
 void buttonFace(int x, int w, const char* label, bool enabled, bool lit, bool armed) {
     M5Canvas& c = btnC;
-    if (armed) label = "CONFIRM";
+    if (armed) label = i18n::pick("CONFIRM", "BEVESTIG");
     c.fillRoundRect(x, 8, w, BTN_H - 16, 18, armed ? th->warn : lit ? th->accent : enabled ? th->btn : th->bg);
     c.drawRoundRect(x, 8, w, BTN_H - 16, 18, th->dim);
     c.setFont(&fonts::FreeSansBold18pt7b);
@@ -535,12 +535,12 @@ void drawRow(int idx, int y, const char* left, const char* right, uint16_t color
 void drawTopBar(const metrics::View& v) {
     char left[32], mid[80], right[48];
     switch (v.state) {
-        case metrics::State::Ready: snprintf(left, sizeof(left), "READY"); break;
+        case metrics::State::Ready: snprintf(left, sizeof(left), "%s", i18n::pick("READY", "KLAAR")); break;
         case metrics::State::Running:
             if (v.session >= 0) snprintf(left, sizeof(left), "REC  S%04d", v.session);
-            else snprintf(left, sizeof(left), "RUNNING (no SD)");
+            else snprintf(left, sizeof(left), "%s", i18n::pick("RUNNING (no SD)", "ACTIEF (geen SD)"));
             break;
-        case metrics::State::Stopped: snprintf(left, sizeof(left), "STOPPED"); break;
+        case metrics::State::Stopped: snprintf(left, sizeof(left), "%s", i18n::pick("STOPPED", "GESTOPT")); break;
     }
 
     if (millis() < hintUntil) {
@@ -549,15 +549,16 @@ void drawTopBar(const metrics::View& v) {
         char split[16], t[16];
         fmtSplit(split, sizeof(split), v.lastLap.avgSplit);
         fmtTime(t, sizeof(t), v.lastLap.time);
-        int n = snprintf(mid, sizeof(mid), "LAP %d  %s  %.0f m  %s/500  %.0f spm", v.lastLap.number, t,
-                         v.lastLap.distance, split, v.lastLap.avgRate);
+        int n = snprintf(mid, sizeof(mid), i18n::pick("LAP %d  %s  %.0f m  %s/500  %.0f spm",
+                                                      "RONDE %d  %s  %.0f m  %s/500  %.0f spm"),
+                         v.lastLap.number, t, v.lastLap.distance, split, v.lastLap.avgRate);
         if (v.lastLap.avgHr > 0 && n > 0 && n < (int)sizeof(mid))
             snprintf(mid + n, sizeof(mid) - n, "  %.0f bpm", v.lastLap.avgHr);
     } else if (!v.gpsConnected) {
-        snprintf(mid, sizeof(mid), "GPS not connected");
+        snprintf(mid, sizeof(mid), "%s", i18n::pick("GPS not connected", "GPS niet verbonden"));
     } else if (!v.gpsFix) {
-        if (v.sats > 0) snprintf(mid, sizeof(mid), "GPS searching  %d sats", v.sats);
-        else snprintf(mid, sizeof(mid), "GPS on, searching");
+        if (v.sats > 0) snprintf(mid, sizeof(mid), i18n::pick("GPS searching  %d sats", "GPS zoeken  %d sats"), v.sats);
+        else snprintf(mid, sizeof(mid), "%s", i18n::pick("GPS on, searching", "GPS aan, zoeken"));
     } else {
         snprintf(mid, sizeof(mid), "GPS %.0f Hz  %d sats  HDOP %.1f", v.gpsHz, v.sats, v.hdop);
     }
@@ -571,17 +572,17 @@ void drawTopBar(const metrics::View& v) {
     switch (net::state()) {
         case net::State::Connecting: wifi = "WIFI...  "; break;
         case net::State::Connected: wifi = "WIFI  "; break;
-        case net::State::Failed: wifi = "NO WIFI  "; break;
+        case net::State::Failed: wifi = i18n::pick("NO WIFI  ", "GEEN WIFI  "); break;
         case net::State::Off: break;
     }
     const char* hrText = "";
-    if (hr::pairing()) hrText = "HR...  ";
+    if (hr::pairing()) hrText = i18n::pick("HR...  ", "HS...  ");
     else if (hr::hasSaved()) {
         switch (v.hrState) {
-            case hr::State::Connected: hrText = v.hr > 0 ? "HR  " : "HR...  "; break;
+            case hr::State::Connected: hrText = v.hr > 0 ? i18n::pick("HR  ", "HS  ") : i18n::pick("HR...  ", "HS...  "); break;
             case hr::State::Scanning:
-            case hr::State::Connecting: hrText = "HR...  "; break;
-            default: hrText = "NO HR  "; break;
+            case hr::State::Connecting: hrText = i18n::pick("HR...  ", "HS...  "); break;
+            default: hrText = i18n::pick("NO HR  ", "GEEN HS  "); break;
         }
     }
     char clock[16] = "";
@@ -598,15 +599,15 @@ void drawTopBar(const metrics::View& v) {
     const auto* offer = segments::get(raceStart.offered);
     bool racing = offer || raceTiles();
     if (offer) {
-        strcpy(left, "RACE NEARBY");
-        snprintf(mid, sizeof(mid), "%s   %.0f m to start", offer->name, offerMetres);
+        strcpy(left, i18n::pick("RACE NEARBY", "RACE DICHTBIJ"));
+        snprintf(mid, sizeof(mid), i18n::pick("%s   %.0f m to start", "%s   %.0f m tot start"), offer->name, offerMetres);
     } else if (raceStart.armed >= 0) {
-        strcpy(left, "RACE ARMED");
-        snprintf(mid, sizeof(mid), "%s   Auto-start at line", segments::selectedName());
+        strcpy(left, i18n::pick("RACE ARMED", "RACE KLAAR"));
+        snprintf(mid, sizeof(mid), i18n::pick("%s   Auto-start at line", "%s   Auto-start bij lijn"), segments::selectedName());
     } else if (race.live) {
         if (v.session >= 0) snprintf(left, sizeof(left), "RACE  S%04d", v.session);
-        else strcpy(left, "RACE  NO SD");
-        if (!v.gpsFix) snprintf(mid, sizeof(mid), "NO GPS   %s", race.name);
+        else strcpy(left, i18n::pick("RACE  NO SD", "RACE  GEEN SD"));
+        if (!v.gpsFix) snprintf(mid, sizeof(mid), i18n::pick("NO GPS   %s", "GEEN GPS   %s"), race.name);
         else if (millis() >= hintUntil && !(v.hasLap && millis() - v.lapShownMs < 6000)) {
             char time[16];
             fmtTime(time, sizeof(time), v.elapsed);
@@ -651,17 +652,18 @@ bool separateWifiSetup() {
 
 void drawMapsButtons() {
     mapsui::View mv = mapsui::view();
-    drawButton(0, "LIBRARY", true, mv == mapsui::View::Library);
-    drawButton(1, "DRAW AREA", true, mv == mapsui::View::Draw);
-    drawButton(2, "ON CARD", true, mv == mapsui::View::OnCard);
+    drawButton(0, i18n::pick("LIBRARY", "BIBLIOTHEEK"), true, mv == mapsui::View::Library);
+    drawButton(1, i18n::pick("DRAW AREA", "TEKEN GEBIED"), true, mv == mapsui::View::Draw);
+    drawButton(2, i18n::pick("ON CARD", "OP SD-KAART"), true, mv == mapsui::View::OnCard);
     if (separateWifiSetup()) {
-        const char* label = net::connected() ? "WIFI: ON"
-                            : net::state() == net::State::Connecting ? "WIFI: ..." : "WIFI: OFF";
-        drawSplitButton(label, net::connected(), "SETUP", Action::WifiSetup);
+        const char* label = net::connected() ? i18n::pick("WIFI: ON", "WIFI: AAN")
+                            : net::state() == net::State::Connecting ? "WIFI: ..." : i18n::pick("WIFI: OFF", "WIFI: UIT");
+        drawSplitButton(label, net::connected(), i18n::pick("SETUP", "INSTELLEN"), Action::WifiSetup);
     } else {
-        drawButton(3, net::setupActive() ? "CANCEL SETUP" : "WIFI SETUP", true, net::setupActive());
+        drawButton(3, net::setupActive() ? i18n::pick("CANCEL SETUP", "ANNULEER") : i18n::pick("WIFI SETUP", "WI-FI INSTELLEN"),
+                   true, net::setupActive());
     }
-    drawButton(4, "BACK", true);
+    drawButton(4, i18n::pick("BACK", "TERUG"), true);
 }
 
 void drawButtons(const metrics::View& v) {
@@ -671,7 +673,7 @@ void drawButtons(const metrics::View& v) {
         drawButton(1, "", false);
         drawButton(2, "", false);
         drawButton(3, "", false);
-        drawButton(4, "DONE", true);
+        drawButton(4, i18n::pick("DONE", "KLAAR"), true);
         return;
     }
     if (menuOpen) {
@@ -679,7 +681,7 @@ void drawButtons(const metrics::View& v) {
         drawButton(1, "", false);
         drawButton(2, "", false);
         drawButton(3, "", false);
-        drawButton(4, "CLOSE", true);
+        drawButton(4, i18n::pick("CLOSE", "SLUIT"), true);
         return;
     }
     if (screen == Screen::Maps) {
@@ -688,48 +690,50 @@ void drawButtons(const metrics::View& v) {
     }
     if (oarcontrolui::locked()) {
         for (int i = 0; i < 4; ++i) drawButton(i, "", false);
-        drawButton(4, "BACK", oarcontrolui::canBack());
+        drawButton(4, i18n::pick("BACK", "TERUG"), oarcontrolui::canBack());
         return;
     }
     const Settings& s = settings::get();
     bool running = v.state == State::Running, stopped = v.state == State::Stopped;
     bool armed = raceStart.armed >= 0;
-    drawButton(0, armed ? "CANCEL RACE" : running ? "STOP" : stopped ? "NEW" : "START", true, false,
-               running && pending.armed(Action::Stop, millis(), v.session));
+    drawButton(0, armed ? i18n::pick("CANCEL RACE", "ANNULEER RACE") : running ? "STOP" : stopped ? i18n::pick("NEW", "NIEUW") : "START",
+               true, false, running && pending.armed(Action::Stop, millis(), v.session));
     if (raceStart.offered >= 0) {
-        drawButton(1, "ARM RACE", true, true);
-        drawButton(2, "SKIP", true);
+        drawButton(1, i18n::pick("ARM RACE", "RACE KLAARZETTEN"), true, true);
+        drawButton(2, i18n::pick("SKIP", "SLA OVER"), true);
     } else {
-        drawButton(1, "LAP", running);
-        drawButton(2, "RESET", stopped && !armed, false, stopped && !armed && pending.armed(Action::Reset, millis()));
+        drawButton(1, i18n::pick("LAP", "RONDE"), running);
+        drawButton(2, i18n::pick("RESET", "WISSEN"), stopped && !armed, false, stopped && !armed && pending.armed(Action::Reset, millis()));
     }
 
     // Button 3 depends on the screen: picture-in-picture mode on Main, map orientation on Map.
     if (screen == Screen::Home) {
-        const char* pip = s.pipMode == PipCamera ? "PIP: CAM" : s.pipMode == PipMap ? "PIP: MAP" : "PIP: OFF";
+        const char* pip = s.pipMode == PipCamera ? "PIP: CAM"
+                        : s.pipMode == PipMap ? i18n::pick("PIP: MAP", "PIP: KAART")
+                                              : i18n::pick("PIP: OFF", "PIP: UIT");
         drawButton(3, pip, true, s.pipMode != PipOff);
     } else if (screen == Screen::Map) {
         drawButton(3, mapview::orientationName(s.mapOrientation), true,
                    s.mapOrientation != mapview::NorthUp);
     } else if (screen == Screen::Efficiency) {
         bool enabled = efficiency::strokeCount() > 0;
-        drawButton(3, "CLEAR", enabled, false, enabled && pending.armed(Action::ClearEfficiency, millis()));
+        drawButton(3, i18n::pick("CLEAR", "WIS"), enabled, false, enabled && pending.armed(Action::ClearEfficiency, millis()));
     } else if (screen == Screen::Stroke) {
         char crew[12];
         snprintf(crew, sizeof(crew), i18n::tr(i18n::CrewButton), settings::get().crew);
-        drawSplitButton(crew, false, "CLEAR", Action::ClearStroke);
+        drawSplitButton(crew, false, i18n::pick("CLEAR", "WIS"), Action::ClearStroke);
     } else if (screen == Screen::Crew) {
         drawButton(3, i18n::tr(i18n::CrewSeats), true);
     } else if (screen == Screen::Sessions) {
         bool inner = sessionsui::reviewing() || sessionsui::editing();
-        drawButton(3, inner ? "BACK" : "", inner);
+        drawButton(3, inner ? i18n::pick("BACK", "TERUG") : "", inner);
     } else {
         drawButton(3, "", false);
     }
 
     if (screen == Screen::Settings || screen == Screen::Gps || screen == Screen::Targets || screen == Screen::Segments ||
         screen == Screen::OarSeats) {
-        drawButton(4, "BACK", true);
+        drawButton(4, i18n::pick("BACK", "TERUG"), true);
         return;
     }
     drawNavButton();
@@ -1363,7 +1367,10 @@ void drawPlot(const metrics::View& v) {
         plotC.setTextDatum(top_right);
         int lx = W - 12;
         const std::pair<const char*, uint16_t> legend[] = {
-            {"finish", TFT_CYAN}, {"catch   ", th->ok}, {"threshold   ", th->warn}, {"surge (g)   ", th->accent}};
+            {i18n::pick("finish", "uitpik"), TFT_CYAN},
+            {i18n::pick("catch   ", "inpik   "), th->ok},
+            {i18n::pick("threshold   ", "drempel   "), th->warn},
+            {i18n::pick("surge (g)   ", "versn (g)   "), th->accent}};
         for (const auto& item : legend) {
             plotC.setTextColor(item.second);
             plotC.drawString(item.first, lx, 8);
@@ -1372,13 +1379,13 @@ void drawPlot(const metrics::View& v) {
         char rec[64];
         plotC.setTextDatum(top_left);
         if (v.state == metrics::State::Running && v.session >= 0) {
-            snprintf(rec, sizeof(rec), "REC S%04d%s", v.session, logger::rawActive() ? "   raw IMU 100 Hz" : "");
+            snprintf(rec, sizeof(rec), "REC S%04d%s", v.session, logger::rawActive() ? i18n::pick("   raw IMU 100 Hz", "   ruwe IMU 100 Hz") : "");
             plotC.setTextColor(th->warn);
         } else if (v.state == metrics::State::Running) {
-            snprintf(rec, sizeof(rec), "NOT RECORDING: no SD card");
+            snprintf(rec, sizeof(rec), "%s", i18n::pick("NOT RECORDING: no SD card", "NEEMT NIET OP: geen SD-kaart"));
             plotC.setTextColor(th->warn);
         } else {
-            snprintf(rec, sizeof(rec), "Press START to record");
+            snprintf(rec, sizeof(rec), "%s", i18n::pick("Press START to record", "Druk op START om op te nemen"));
             plotC.setTextColor(th->label);
         }
         plotC.drawString(rec, 12, 8);
@@ -1387,14 +1394,14 @@ void drawPlot(const metrics::View& v) {
 
     imu::Live l = imu::live();
     char a[96], b[96];
-    snprintf(a, sizeof(a), "IMU %.1f Hz  overruns %lu   axis (%+.2f %+.2f %+.2f) sign %+d", l.sampleHz,
+    snprintf(a, sizeof(a), i18n::pick("IMU %.1f Hz  overruns %lu   axis (%+.2f %+.2f %+.2f) sign %+d", "IMU %.1f Hz  gemist %lu   as (%+.2f %+.2f %+.2f) teken %+d"), l.sampleHz,
              (unsigned long)l.overruns, l.axis[0], l.axis[1], l.axis[2], l.sign);
-    snprintf(b, sizeof(b), "rms %.3f g   threshold %.3f g   skew %+.2f", l.rms, l.threshold, l.skew);
+    snprintf(b, sizeof(b), i18n::pick("rms %.3f g   threshold %.3f g   skew %+.2f", "rms %.3f g   drempel %.3f g   scheefheid %+.2f"), l.rms, l.threshold, l.skew);
     drawRow(0, BAR_H + PLOT_H, a, b, th->fg);
-    snprintf(a, sizeof(a), "rate %.1f spm   strokes %lu   check %.0f mg   bounce %.0f mg", l.rate,
+    snprintf(a, sizeof(a), i18n::pick("rate %.1f spm   strokes %lu   check %.0f mg   bounce %.0f mg", "tempo %.1f spm   slagen %lu   check %.0f mg   stuiter %.0f mg"), l.rate,
              (unsigned long)l.strokes, v.checkMg, v.bounceMg);
-    snprintf(b, sizeof(b), "GPS %.2f m/s   fused %s%.2f m/s   log drops %lu", v.speed,
-             l.fusionActive ? "" : "(off) ", l.fusedSpeed, (unsigned long)logger::dropped());
+    snprintf(b, sizeof(b), i18n::pick("GPS %.2f m/s   fused %s%.2f m/s   log drops %lu", "GPS %.2f m/s   fusie %s%.2f m/s   gemist %lu"), v.speed,
+             l.fusionActive ? "" : i18n::pick("(off) ", "(uit) "), l.fusedSpeed, (unsigned long)logger::dropped());
     drawRow(1, BAR_H + PLOT_H + ROW_H, a, b, th->fg);
 }
 
@@ -1448,7 +1455,21 @@ Action powerAction(int row) { return row == S_RESTART ? Action::Restart : Action
 bool powerArmed(int row) { return pending.armed(powerAction(row), millis()); }
 
 const char* oarSideName(oars::Side side) {
-    return side == oars::Side::Port ? "PORT" : side == oars::Side::Starboard ? "STARBOARD" : "SINGLE";
+    return side == oars::Side::Port ? i18n::pick("PORT", "BAKBOORD")
+         : side == oars::Side::Starboard ? i18n::pick("STARBOARD", "STUURBOORD")
+                                         : i18n::pick("SINGLE", "RIEM");
+}
+
+const char* settingsTabName(int i) {
+    switch (i) {
+        case 0: return i18n::pick("STROKE", "SLAG");
+        case 1: return i18n::pick("DISPLAY", "SCHERM");
+        case 2: return i18n::pick("SENSORS", "SENSOREN");
+        case 3: return "WIFI";
+        case 4: return "ACCOUNT";
+        case 5: return i18n::pick("SYSTEM", "SYSTEEM");
+        default: return SET_TABS[i].name;
+    }
 }
 
 // On/off rows whose button shows the state itself (lit when on).
@@ -1467,76 +1488,106 @@ int switchState(int row) {
 void settingText(int row, char* label, size_t ln, char* value, size_t vn) {
     const Settings& s = settings::get();
     switch (row) {
-        case S_AUTO: snprintf(label, ln, "Automatic catch threshold"); snprintf(value, vn, "%s", s.autoThreshold ? "ON" : "OFF"); break;
+        case S_AUTO:
+            snprintf(label, ln, "%s", i18n::pick("Automatic catch threshold", "Automatische inpikdrempel"));
+            snprintf(value, vn, "%s", s.autoThreshold ? i18n::pick("ON", "AAN") : i18n::pick("OFF", "UIT"));
+            break;
         case S_K:
-            snprintf(label, ln, "Catch threshold factor (x RMS)");
+            snprintf(label, ln, "%s", i18n::pick("Catch threshold factor (x RMS)", "Inpikdrempel factor (x RMS)"));
             if (s.autoThreshold) snprintf(value, vn, "AUTO");
             else snprintf(value, vn, "%.1f", s.thresholdK);
             break;
         case S_FLOOR:
-            snprintf(label, ln, "Catch threshold floor");
+            snprintf(label, ln, "%s", i18n::pick("Catch threshold floor", "Minimale inpikdrempel"));
             if (s.autoThreshold) snprintf(value, vn, "AUTO");
             else snprintf(value, vn, "%.2f g", s.thresholdFloorG);
             break;
-        case S_RAW: snprintf(label, ln, "Raw IMU logging (100 Hz)"); snprintf(value, vn, "%s", s.rawLog ? "ON" : "OFF"); break;
-        case S_FUSION: snprintf(label, ln, "GPS+IMU fusion for distance/stroke"); snprintf(value, vn, "%s", s.fusion ? "ON" : "OFF"); break;
-        case S_RATIO: snprintf(label, ln, "Rec:drive target shift (2.5 at 20 spm)"); snprintf(value, vn, "%+.1f", s.ratioShift); break;
-        case S_CAM_MIRROR: snprintf(label, ln, "Camera mirror"); snprintf(value, vn, "%s", s.camMirror ? "ON" : "OFF"); break;
-        case S_THEME: snprintf(label, ln, "Theme"); snprintf(value, vn, "%s", s.dayTheme ? "DAY" : "NIGHT"); break;
-        case S_FLIP: snprintf(label, ln, "Rotate screen 180"); snprintf(value, vn, "%s", s.flip ? "ON" : "OFF"); break;
-        case S_BRIGHT: snprintf(label, ln, "Brightness"); snprintf(value, vn, "%d%%", s.brightness * 100 / 255); break;
-        case S_LANG: snprintf(label, ln, "Language"); snprintf(value, vn, "%s", i18n::tr(i18n::LangName)); break;
-        case S_RESTART: snprintf(label, ln, "Restart"); value[0] = 0; break;
-        case S_POWEROFF: snprintf(label, ln, "Power off"); value[0] = 0; break;
+        case S_RAW:
+            snprintf(label, ln, "%s", i18n::pick("Raw IMU logging (100 Hz)", "Ruwe IMU-logging (100 Hz)"));
+            snprintf(value, vn, "%s", s.rawLog ? i18n::pick("ON", "AAN") : i18n::pick("OFF", "UIT"));
+            break;
+        case S_FUSION:
+            snprintf(label, ln, "%s", i18n::pick("GPS+IMU fusion for distance/stroke", "GPS+IMU fusie voor meters/slag"));
+            snprintf(value, vn, "%s", s.fusion ? i18n::pick("ON", "AAN") : i18n::pick("OFF", "UIT"));
+            break;
+        case S_RATIO:
+            snprintf(label, ln, "%s", i18n::pick("Rec:drive target shift (2.5 at 20 spm)", "Op:haal doelverschuiving (2.5 bij 20 spm)"));
+            snprintf(value, vn, "%+.1f", s.ratioShift);
+            break;
+        case S_CAM_MIRROR:
+            snprintf(label, ln, "%s", i18n::pick("Camera mirror", "Camera spiegelen"));
+            snprintf(value, vn, "%s", s.camMirror ? i18n::pick("ON", "AAN") : i18n::pick("OFF", "UIT"));
+            break;
+        case S_THEME:
+            snprintf(label, ln, "%s", i18n::pick("Theme", "Thema"));
+            snprintf(value, vn, "%s", s.dayTheme ? i18n::pick("DAY", "DAG") : i18n::pick("NIGHT", "NACHT"));
+            break;
+        case S_FLIP:
+            snprintf(label, ln, "%s", i18n::pick("Rotate screen 180", "Scherm 180 draaien"));
+            snprintf(value, vn, "%s", s.flip ? i18n::pick("ON", "AAN") : i18n::pick("OFF", "UIT"));
+            break;
+        case S_BRIGHT:
+            snprintf(label, ln, "%s", i18n::pick("Brightness", "Helderheid"));
+            snprintf(value, vn, "%d%%", s.brightness * 100 / 255);
+            break;
+        case S_LANG:
+            snprintf(label, ln, "%s", i18n::pick("Language", "Taal"));
+            snprintf(value, vn, "%s", i18n::tr(i18n::LangName));
+            break;
+        case S_RESTART: snprintf(label, ln, "%s", i18n::pick("Restart", "Herstart")); value[0] = 0; break;
+        case S_POWEROFF: snprintf(label, ln, "%s", i18n::pick("Power off", "Uitschakelen")); value[0] = 0; break;
         case S_HR:
-            snprintf(label, ln, "Heart rate sensor (Bluetooth)");
+            snprintf(label, ln, "%s", i18n::pick("Heart rate sensor (Bluetooth)", "Hartslagsensor (Bluetooth)"));
             if (hr::pairing()) snprintf(value, vn, "SCAN...");
             else if (hr::hasSaved()) snprintf(value, vn, "%s", hr::get().name);
-            else snprintf(value, vn, "NONE");
+            else snprintf(value, vn, "%s", i18n::pick("NONE", "GEEN"));
             break;
         case S_REMOTE: {
-            snprintf(label, ln, "Shelly BLU button (Bluetooth)");
-            if (remote::pairing()) snprintf(value, vn, "PRESS BUTTON");
+            snprintf(label, ln, "%s", i18n::pick("Shelly BLU button (Bluetooth)", "Shelly BLU-knop (Bluetooth)"));
+            if (remote::pairing()) snprintf(value, vn, "%s", i18n::pick("PRESS BUTTON", "DRUK KNOP"));
             else if (remote::hasSaved()) remote::name(value, vn);
-            else snprintf(value, vn, "NONE");
+            else snprintf(value, vn, "%s", i18n::pick("NONE", "GEEN"));
             break;
         }
         case S_OARS: {
-            snprintf(label, ln, "Oar sensors (StickS3, experimental)");
+            snprintf(label, ln, "%s", i18n::pick("Oar sensors (StickS3, experimental)", "Riemsensoren (StickS3, experimenteel)"));
             oars::View ov = oars::view();
             if (ov.pairingSeat >= 0)
                 snprintf(value, vn, "%d %s...", ov.pairingSeat + 1, oarSideName(ov.pairingSide));
             else if (ov.sensors > 0) snprintf(value, vn, "%d/%d ONLINE", ov.sensorsOnline, ov.sensors);
-            else snprintf(value, vn, "NONE");
+            else snprintf(value, vn, "%s", i18n::pick("NONE", "GEEN"));
             break;
         }
         case S_GPS: {
             gps::Snapshot g = gps::get();
             snprintf(label, ln, "GPS");
-            if (!g.connected && g.scanning) snprintf(value, vn, "SCANNING");
-            else if (!g.connected) snprintf(value, vn, "NO LINK");
+            if (!g.connected && g.scanning) snprintf(value, vn, "%s", i18n::pick("SCANNING", "SCANNEN"));
+            else if (!g.connected) snprintf(value, vn, "%s", i18n::pick("NO LINK", "GEEN LINK"));
             else if (g.fix) snprintf(value, vn, "FIX");
             else if (g.sats > 0) snprintf(value, vn, "%d SATS", g.sats);
-            else snprintf(value, vn, "SEARCHING");
+            else snprintf(value, vn, "%s", i18n::pick("SEARCHING", "ZOEKEN"));
             break;
         }
     }
 }
 
 const char* settingButton(int row) {
-    if (row == S_GPS || row == S_OARS) return "OPEN";
-    if (row == S_LANG) return "CHANGE";
-    if (isPowerRow(row)) return powerArmed(row) ? "CONFIRM" : row == S_RESTART ? "RESTART" : "POWER OFF";
+    if (row == S_GPS || row == S_OARS) return i18n::pick("OPEN", "OPENEN");
+    if (row == S_LANG) return i18n::pick("CHANGE", "WIJZIG");
+    if (isPowerRow(row))
+        return powerArmed(row) ? i18n::pick("CONFIRM", "BEVESTIG")
+             : row == S_RESTART ? i18n::pick("RESTART", "HERSTART")
+                                : i18n::pick("POWER OFF", "UIT");
     if (row == S_HR) {
         if (hr::pairing()) return "...";
-        return hr::hasSaved() ? "FORGET" : "PAIR";
+        return hr::hasSaved() ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL");
     }
     if (row == S_REMOTE) {
         if (remote::pairing()) return "...";
-        return remote::hasSaved() ? "FORGET" : "PAIR";
+        return remote::hasSaved() ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL");
     }
-    if (row == S_THEME) return settings::get().dayTheme ? "DAY" : "NIGHT";
-    return switchState(row) == 1 ? "ON" : "OFF";
+    if (row == S_THEME) return settings::get().dayTheme ? i18n::pick("DAY", "DAG") : i18n::pick("NIGHT", "NACHT");
+    return switchState(row) == 1 ? i18n::pick("ON", "AAN") : i18n::pick("OFF", "UIT");
 }
 
 void drawSettingsTabs() {
@@ -1553,7 +1604,7 @@ void drawSettingsTabs() {
         bool on = i == settingsTab;
         c.fillRoundRect(i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14, on ? th->accent : th->btn);
         c.setTextColor(on ? th->bg : th->btnText);
-        c.drawString(SET_TABS[i].name, i * tw + tw / 2, SET_TAB_H / 2);
+        c.drawString(settingsTabName(i), i * tw + tw / 2, SET_TAB_H / 2);
         press::outline(c, i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14);
     }
     c.drawFastHLine(0, SET_TAB_H - 1, W, th->dim);
@@ -1585,7 +1636,7 @@ void drawSettingCell(M5Canvas& c, int r, int x0, int cw, int top) {
         iconButton(plusX, icons::Icon::Plus);
     } else if (r == S_THEME) {
         bool day = settings::get().dayTheme;
-        c.drawString(day ? "Day" : "Night", plusX - 24, mid);
+        c.drawString(day ? i18n::pick("Day", "Dag") : i18n::pick("Night", "Nacht"), plusX - 24, mid);
         iconButton(plusX, day ? icons::Icon::Sun : icons::Icon::Moon);
     } else if (r == S_HR || r == S_GPS || r == S_REMOTE || r == S_OARS || r == S_LANG || isPowerRow(r)) {
         int bx = right - SET_TEXT_BTN_W;
@@ -1654,7 +1705,7 @@ void drawWifiTabs(M5Canvas& c) {
         bool on = i == settingsTab;
         c.fillRoundRect(i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14, on ? th->accent : th->btn);
         c.setTextColor(on ? th->bg : th->btnText);
-        c.drawString(SET_TABS[i].name, i * tw + tw / 2, SET_TAB_H / 2);
+        c.drawString(settingsTabName(i), i * tw + tw / 2, SET_TAB_H / 2);
         press::outline(c, i * tw + 8, 8, tw - 16, SET_TAB_H - 16, 14);
     }
     c.drawFastHLine(0, SET_TAB_H - 1, W, th->dim);
@@ -1679,10 +1730,10 @@ void drawWifi() {
         c.setTextDatum(middle_left);
         c.setTextColor(th->fg);
         char title[64];
-        snprintf(title, sizeof(title), "Password for %s", wifiJoin);
+        snprintf(title, sizeof(title), i18n::pick("Password for %s", "Wachtwoord voor %s"), wifiJoin);
         c.drawString(title, 24, 28);
         Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
-        osk::draw(c, 48, pal, "JOIN");
+        osk::draw(c, 48, pal, i18n::pick("JOIN", "VERBIND"));
         fb::push(c, 0, BAR_H);
         return;
     }
@@ -1692,12 +1743,13 @@ void drawWifi() {
         c.setTextSize(1);
         c.setTextDatum(middle_left);
         c.setTextColor(th->fg);
-        c.drawString("Choose a 2.4 GHz Wi-Fi network to sign in", 24, SET_TAB_H / 2);
+        c.drawString(i18n::pick("Choose a 2.4 GHz Wi-Fi network to sign in",
+                                "Kies een 2.4 GHz Wi-Fi-netwerk om in te loggen"), 24, SET_TAB_H / 2);
         c.fillSmoothRoundRect(W - 210, 4, 190, SET_TAB_H - 8, 14, th->btn);
         press::outline(c, W - 210, 4, 190, SET_TAB_H - 8, 14);
         c.setTextColor(th->btnText);
         c.setTextDatum(middle_center);
-        c.drawString("Back", W - 115, SET_TAB_H / 2);
+        c.drawString(i18n::pick("Back", "Terug"), W - 115, SET_TAB_H / 2);
     } else drawWifiTabs(c);
     int y = SET_TAB_H;
     c.drawFastHLine(0, y + WIFI_HEAD - 1, W, th->dim);
@@ -1706,11 +1758,12 @@ void drawWifi() {
     c.setTextDatum(middle_left);
     c.setTextColor(th->fg);
     char savedBuf[64];
-    const char* saved = "No network saved";
+    const char* saved = i18n::pick("No network saved", "Geen netwerk opgeslagen");
     if (net::hasStoredNetwork()) {
         int sc = net::storedCount();
         if (sc > 1) {
-            snprintf(savedBuf, sizeof(savedBuf), "%s (+%d saved)", net::ssid()[0] ? net::ssid() : net::storedSsid(), sc - 1);
+            snprintf(savedBuf, sizeof(savedBuf), i18n::pick("%s (+%d saved)", "%s (+%d opgeslagen)"),
+                     net::ssid()[0] ? net::ssid() : net::storedSsid(), sc - 1);
             saved = savedBuf;
         } else {
             saved = net::storedSsid();
@@ -1718,29 +1771,32 @@ void drawWifi() {
     }
     if (startup::wifi()) {
         if (net::state() == net::State::Connecting) saved = net::ssid();
-        else if (net::state() == net::State::Failed) saved = "Can't connect. Check the password and try again.";
-        else if (!net::hasStoredNetwork()) saved = "Tap your network below.";
+        else if (net::state() == net::State::Failed)
+            saved = i18n::pick("Can't connect. Check the password and try again.",
+                               "Kan niet verbinden. Controleer het wachtwoord en probeer opnieuw.");
+        else if (!net::hasStoredNetwork()) saved = i18n::pick("Tap your network below.", "Tik op je netwerk hieronder.");
     }
     c.drawString(saved, 24, y + WIFI_HEAD / 2);
-    const char* status = "OFF";
+    const char* status = i18n::pick("OFF", "UIT");
     uint16_t statusColor = th->label;
     switch (net::state()) {
-        case net::State::Connected: status = "ON"; statusColor = th->ok; break;
-        case net::State::Connecting: status = "JOINING"; statusColor = th->caution; break;
-        case net::State::Failed: status = "FAILED"; statusColor = th->warn; break;
+        case net::State::Connected: status = i18n::pick("ON", "AAN"); statusColor = th->ok; break;
+        case net::State::Connecting: status = i18n::pick("JOINING", "VERBINDEN"); statusColor = th->caution; break;
+        case net::State::Failed: status = i18n::pick("FAILED", "MISLUKT"); statusColor = th->warn; break;
         case net::State::Off: break;
     }
     int bx = W - 20 - SET_TEXT_BTN_W;
     c.setTextDatum(middle_right);
     c.setTextColor(statusColor);
     if (startup::wifi()) {
-        if (net::state() == net::State::Connecting) c.drawString("Connecting...", W - 24, y + WIFI_HEAD / 2);
+        if (net::state() == net::State::Connecting)
+            c.drawString(i18n::pick("Connecting...", "Verbinden..."), W - 24, y + WIFI_HEAD / 2);
     } else if (net::hasStoredNetwork()) {
         c.drawString(status, bx - 24, y + WIFI_HEAD / 2);
         c.fillSmoothRoundRect(bx, y + (WIFI_HEAD - SET_ICON) / 2, SET_TEXT_BTN_W, SET_ICON, 16, th->btn);
         c.setTextDatum(middle_center);
         c.setTextColor(th->btnText);
-        c.drawString("FORGET", bx + SET_TEXT_BTN_W / 2, y + WIFI_HEAD / 2);
+        c.drawString(i18n::pick("FORGET", "VERGEET"), bx + SET_TEXT_BTN_W / 2, y + WIFI_HEAD / 2);
         press::outline(c, bx, y + (WIFI_HEAD - SET_ICON) / 2, SET_TEXT_BTN_W, SET_ICON, 16);
     } else {
         c.drawString(status, W - 24, y + WIFI_HEAD / 2);
@@ -1750,17 +1806,17 @@ void drawWifi() {
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextDatum(middle_left);
     c.setTextColor(th->label);
-    if (net::scanning() && net::apCount() == 0) c.drawString("Scanning", 24, y + WIFI_SUB / 2);
+    if (net::scanning() && net::apCount() == 0) c.drawString(i18n::pick("Scanning", "Scannen"), 24, y + WIFI_SUB / 2);
     else {
         char sub[32];
-        snprintf(sub, sizeof(sub), "%d networks", net::apCount());
+        snprintf(sub, sizeof(sub), i18n::pick("%d networks", "%d netwerken"), net::apCount());
         c.drawString(sub, 24, y + WIFI_SUB / 2);
     }
     int rx = W - 20 - 170;
     c.fillSmoothRoundRect(rx, y + (WIFI_SUB - 44) / 2, 170, 44, 12, th->btn);
     c.setTextDatum(middle_center);
     c.setTextColor(th->btnText);
-    c.drawString(net::scanning() ? "SCAN..." : "RESCAN", rx + 85, y + WIFI_SUB / 2);
+    c.drawString(net::scanning() ? "SCAN..." : i18n::pick("RESCAN", "OPNIEUW"), rx + 85, y + WIFI_SUB / 2);
     press::outline(c, rx, y + (WIFI_SUB - 44) / 2, 170, 44, 12);
 
     int listTop = wifiListTop();
@@ -1769,7 +1825,7 @@ void drawWifi() {
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        c.drawString("No networks found", 24, listTop + 36);
+        c.drawString(i18n::pick("No networks found", "Geen netwerken gevonden"), 24, listTop + 36);
     }
     for (int i = 0; i < n; i++) {
         int ry = listTop + i * WIFI_ROW - wifiScroll;
@@ -1786,7 +1842,8 @@ void drawWifi() {
         c.drawString(a->ssid, 24, ry + WIFI_ROW / 2);
         char side[24];
         bool known = net::isStored(a->ssid);
-        snprintf(side, sizeof(side), "%d   %s", a->rssi, known ? "saved" : (a->open ? "open" : "lock"));
+        snprintf(side, sizeof(side), "%d   %s", a->rssi,
+                 known ? i18n::pick("saved", "opgeslagen") : (a->open ? "open" : i18n::pick("lock", "slot")));
         c.setFont(&fonts::FreeSans12pt7b);
         c.setTextDatum(middle_right);
         c.setTextColor(th->label);
@@ -2011,10 +2068,10 @@ void drawAccount() {
         c.setTextSize(1);
         c.setTextDatum(middle_left);
         c.setTextColor(th->fg);
-        const char* title = acctEdit == AcctEdit::Email ? "Account e-mail"
-                            : acctEdit == AcctEdit::Code ? "6-digit login code"
-                            : acctEdit == AcctEdit::Owner ? "OpenRowCoach welcome name"
-                                                         : "Analysis server URL";
+        const char* title = acctEdit == AcctEdit::Email ? i18n::pick("Account e-mail", "E-mailadres")
+                            : acctEdit == AcctEdit::Code ? i18n::pick("6-digit login code", "6-cijferige inlogcode")
+                            : acctEdit == AcctEdit::Owner ? i18n::pick("OpenRowCoach welcome name", "Welkomstnaam voor OpenRowCoach")
+                                                         : i18n::pick("Analysis server URL", "Analyseserver URL");
         c.drawString(title, 24, 28);
         Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
         osk::draw(c, 48, pal);
@@ -2049,11 +2106,11 @@ void drawAccount() {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        c.drawString("SIGNED IN AS", 24, y + 26);
+        c.drawString(i18n::pick("SIGNED IN AS", "INGELOGD ALS"), 24, y + 26);
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextColor(th->ok);
         c.drawString(em[0] ? em : "(account)", 24, y + 60);
-        drawBtn(y, "SIGN OUT", false);
+        drawBtn(y, i18n::pick("SIGN OUT", "UITLOGGEN"), false);
         y += SET_ROW_H;
 
         c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
@@ -2064,7 +2121,7 @@ void drawAccount() {
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextColor(th->fg);
         c.drawString(url, 24, y + 60);
-        drawBtn(y, "EDIT URL", false);
+        drawBtn(y, i18n::pick("EDIT URL", "WIJZIG URL"), false);
         y += SET_ROW_H;
 
         char owner[cloud::OWNER_MAX + 1];
@@ -2073,12 +2130,12 @@ void drawAccount() {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        c.drawString("OpenRowCoach welcome name", 24, y + 26);
+        c.drawString(i18n::pick("OpenRowCoach welcome name", "WELKOMSTNAAM VOOR OPENROWCOACH"), 24, y + 26);
         c.setFont(&fonts::FreeSansBold18pt7b);
         if (c.textWidth(owner) > bx - 48) c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextColor(th->fg);
-        c.drawString(owner[0] ? owner : "Tap to add your name", 24, y + 60);
-        drawBtn(y, "EDIT NAME", false);
+        c.drawString(owner[0] ? owner : i18n::pick("Tap to add your name", "Tik om je naam toe te voegen"), 24, y + 60);
+        drawBtn(y, i18n::pick("EDIT NAME", "WIJZIG NAAM"), false);
         y += SET_ROW_H;
 
         c.drawFastHLine(0, y + SET_ROW_H - 1, W, th->dim);
@@ -2096,11 +2153,11 @@ void drawAccount() {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        c.drawString("E-MAIL (tap to edit)", 24, y + 26);
+        c.drawString(i18n::pick("E-MAIL (tap to edit)", "E-MAIL (tik om te wijzigen)"), 24, y + 26);
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextColor(acctEmail[0] ? th->fg : th->label);
-        c.drawString(acctEmail[0] ? acctEmail : "tap to enter e-mail", 24, y + 60);
-        drawBtn(y, "SEND CODE", acctEmail[0] != '\0');
+        c.drawString(acctEmail[0] ? acctEmail : i18n::pick("tap to enter e-mail", "tik om e-mail in te voeren"), 24, y + 60);
+        drawBtn(y, i18n::pick("SEND CODE", "STUUR CODE"), acctEmail[0] != '\0');
         y += SET_ROW_H;
 
         // Row 1: 6-digit code + Sign in
@@ -2108,11 +2165,11 @@ void drawAccount() {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        c.drawString("LOGIN CODE (tap to edit)", 24, y + 26);
+        c.drawString(i18n::pick("LOGIN CODE (tap to edit)", "INLOGCODE (tik om te wijzigen)"), 24, y + 26);
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextColor(acctCode[0] ? th->fg : th->label);
-        c.drawString(acctCode[0] ? acctCode : "6-digit code from e-mail", 24, y + 60);
-        drawBtn(y, "SIGN IN", acctEmail[0] != '\0' && acctCode[0] != '\0');
+        c.drawString(acctCode[0] ? acctCode : i18n::pick("6-digit code from e-mail", "6-cijferige code uit e-mail"), 24, y + 60);
+        drawBtn(y, i18n::pick("SIGN IN", "INLOGGEN"), acctEmail[0] != '\0' && acctCode[0] != '\0');
         y += SET_ROW_H;
 
         // Row 2: Server URL
@@ -2124,7 +2181,7 @@ void drawAccount() {
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextColor(th->fg);
         c.drawString(url, 24, y + 60);
-        drawBtn(y, "EDIT URL", false);
+        drawBtn(y, i18n::pick("EDIT URL", "WIJZIG URL"), false);
         y += SET_ROW_H;
     }
 
@@ -2151,7 +2208,7 @@ void onAccountTap(int x, int y) {
             else if (acctEdit == AcctEdit::Code) strlcpy(acctCode, osk::text(), sizeof(acctCode));
             else if (acctEdit == AcctEdit::Url) cloud::setServerUrl(osk::text());
             else if (acctEdit == AcctEdit::Owner && !cloud::setOwnerName(osk::text())) {
-                showHint("Enter a name to save");
+                showHint(i18n::pick("Enter a name to save", "Voer een naam in om op te slaan"));
                 return;
             }
             acctEdit = AcctEdit::None;
@@ -2247,17 +2304,18 @@ void drawSettings() {
     bool otaBusy = ota::busy();
     bool otaAvail = ota::updateAvailable();
     if (ota::installing()) {
-        snprintf(fwLine, sizeof(fwLine), "Installing update... %d%%", ota::progressPct());
+        snprintf(fwLine, sizeof(fwLine), i18n::pick("Installing update... %d%%", "Update installeren... %d%%"), ota::progressPct());
         snprintf(fwBtn, sizeof(fwBtn), "%d%%", ota::progressPct());
         fwCol = th->accent;
     } else if (otaBusy) {
-        snprintf(fwLine, sizeof(fwLine), "Checking for updates...");
-        snprintf(fwBtn, sizeof(fwBtn), "CHECKING");
+        snprintf(fwLine, sizeof(fwLine), "%s", i18n::pick("Checking for updates...", "Updates zoeken..."));
+        snprintf(fwBtn, sizeof(fwBtn), "%s", i18n::pick("CHECKING", "ZOEKEN"));
         fwCol = th->label;
     } else if (otaAvail) {
         char ver[24];
         ota::availableVersion(ver, sizeof(ver));
-        snprintf(fwLine, sizeof(fwLine), "v%s   ->   v%s available", ota::currentVersion(), ver);
+        snprintf(fwLine, sizeof(fwLine), i18n::pick("v%s   ->   v%s available", "v%s   ->   v%s beschikbaar"),
+                 ota::currentVersion(), ver);
         snprintf(fwBtn, sizeof(fwBtn), "UPDATE");
         fwCol = th->accent;
     } else {
@@ -2271,7 +2329,7 @@ void drawSettings() {
             snprintf(fwLine, sizeof(fwLine), "v%s (%s)", ota::currentVersion(), FW_BUILD);
             fwCol = th->fg;
         }
-        snprintf(fwBtn, sizeof(fwBtn), "CHECK");
+        snprintf(fwBtn, sizeof(fwBtn), "%s", i18n::pick("CHECK", "CONTROLEER"));
     }
     char fwKey[160];
     snprintf(fwKey, sizeof(fwKey), "fw|%s|%s|%d|%d", fwLine, fwBtn, (int)otaBusy, (int)otaAvail);
@@ -2307,7 +2365,7 @@ void drawSettings() {
     char cpu[64];
     uint16_t cpuColor = th->fg;
     if (si.cpuPct[0] < 0) {
-        snprintf(cpu, sizeof(cpu), "measuring...");
+        snprintf(cpu, sizeof(cpu), "%s", i18n::pick("measuring...", "meten..."));
     } else {
         snprintf(cpu, sizeof(cpu), "core 0  %.0f%%     core 1  %.0f%%     %d MHz", si.cpuPct[0], si.cpuPct[1],
                  si.cpuMhz);
@@ -2316,16 +2374,18 @@ void drawSettings() {
     drawRow(8, y, "CPU", cpu, cpuColor, true);
 
     char mem[112];
-    snprintf(mem, sizeof(mem), "RAM %lu KB free (min %lu)     PSRAM %.1f / %.1f MB",
+    snprintf(mem, sizeof(mem), i18n::pick("RAM %lu KB free (min %lu)     PSRAM %.1f / %.1f MB",
+                                          "RAM %lu KB vrij (min %lu)     PSRAM %.1f / %.1f MB"),
              (unsigned long)(si.heapFree / 1024), (unsigned long)(si.heapLowest / 1024),
              si.psramFree / 1048576.0f, si.psramTotal / 1048576.0f);
-    drawRow(9, y + ROW_H, "Memory", mem, th->fg, true);
+    drawRow(9, y + ROW_H, i18n::pick("Memory", "Geheugen"), mem, th->fg, true);
 
     bool sd = logger::sdReady();
     char sdLine[48];
-    snprintf(sdLine, sizeof(sdLine), "%s     log drops: %lu", sd ? "OK" : "not found",
+    snprintf(sdLine, sizeof(sdLine), i18n::pick("%s     log drops: %lu", "%s     gemiste metingen: %lu"),
+             sd ? "OK" : i18n::pick("not found", "niet gevonden"),
              (unsigned long)logger::dropped());
-    drawRow(10, y + 2 * ROW_H, "SD card", sdLine, sd ? th->ok : th->warn, true);
+    drawRow(10, y + 2 * ROW_H, i18n::pick("SD card", "SD-kaart"), sdLine, sd ? th->ok : th->warn, true);
 
     char upLine[96], up[24];
     uint32_t h = si.uptimeS / 3600, m = si.uptimeS / 60 % 60;
@@ -2338,7 +2398,7 @@ void drawSettings() {
              "%s     start: %s",
 #endif
              up, sysinfo::resetReason());
-    drawRow(11, y + 3 * ROW_H, "Uptime", upLine, th->fg, true);
+    drawRow(11, y + 3 * ROW_H, i18n::pick("Uptime", "Aan sinds"), upLine, th->fg, true);
 }
 
 // A full-screen note, then the device goes down. A running session is stopped first and its files closed on the
@@ -2353,7 +2413,7 @@ void shutdownDevice(bool powerOff) {
     M5.Display.setTextSize(1);
     M5.Display.setTextDatum(middle_center);
     M5.Display.setTextColor(th->fg, th->bg);
-    M5.Display.drawString(powerOff ? "Powering off..." : "Restarting...", W / 2, H / 2);
+    M5.Display.drawString(powerOff ? i18n::pick("Powering off...", "Uitschakelen...") : i18n::pick("Restarting...", "Opnieuw starten..."), W / 2, H / 2);
     Serial.printf("[system] %s\n", powerOff ? "power off" : "restart");
     Serial.flush();
     delay(600);
@@ -2405,10 +2465,10 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
             if (y < fwY + SET_ROW_H && x >= FW_BTN_X - 16) {
                 if (ota::busy()) return;
                 if (!net::connected() && !net::hasStoredNetwork()) {
-                    showHint("Set up Wi-Fi under Settings -> WI-FI first");
+                    showHint(i18n::pick("Set up Wi-Fi under Settings -> WI-FI first", "Stel eerst Wi-Fi in onder Instellingen -> WI-FI"));
                 } else if (ota::updateAvailable()) {
                     if (metrics::view().state == metrics::State::Running) {
-                        showHint("Stop recording before updating");
+                        showHint(i18n::pick("Stop recording before updating", "Stop de opname voor de update"));
                     } else {
                         ota::install();
                     }
@@ -2532,7 +2592,9 @@ void drawCamera() {
         M5.Display.setTextSize(1);
         M5.Display.setTextDatum(middle_center);
         M5.Display.setTextColor(st == camera::Status::Failed ? TFT_RED : TFT_WHITE, TFT_BLACK);
-        M5.Display.drawString(st == camera::Status::Failed ? "Camera not available" : "Camera starting...",
+        M5.Display.drawString(st == camera::Status::Failed
+                                  ? i18n::pick("Camera not available", "Camera niet beschikbaar")
+                                  : i18n::pick("Camera starting...", "Camera starten..."),
                               x + w / 2, y + h / 2);
     }
     camShown = st;
@@ -2748,7 +2810,7 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
         cv->fillRoundRect(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H, 10, th->btn);
         cv->drawRoundRect(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H, 10, th->dim);
         cv->setTextColor(th->btnText);
-        cv->drawString("MAPS", MAPS_BTN_X + MAPS_BTN_W / 2, MAPS_BTN_Y + MAPS_BTN_H / 2);
+        cv->drawString(i18n::pick("MAPS", "KAARTEN"), MAPS_BTN_X + MAPS_BTN_W / 2, MAPS_BTN_Y + MAPS_BTN_H / 2);
         highlight(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H);
     }
     if (screen == Screen::Map) {
@@ -2758,14 +2820,14 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
         cv->fillRoundRect(x, y, w, h, 10, lit ? th->accent : th->btn);
         cv->drawRoundRect(x, y, w, h, 10, th->dim);
         cv->setTextColor(lit ? th->bg : th->btnText);
-        cv->drawString("TARGETS", x + w / 2, y + h / 2);
+        cv->drawString(i18n::pick("TARGETS", "DOELEN"), x + w / 2, y + h / 2);
         highlight(x, y, w, h);
         segmentsButtonRect(x, y, w, h);
         lit = segments::selected() >= 0 || segPlacing;
         cv->fillRoundRect(x, y, w, h, 10, lit ? th->accent : th->btn);
         cv->drawRoundRect(x, y, w, h, 10, th->dim);
         cv->setTextColor(lit ? th->bg : th->btnText);
-        cv->drawString("SEGMENTS", x + w / 2, y + h / 2);
+        cv->drawString(i18n::pick("SEGMENTS", "TRAJECTEN"), x + w / 2, y + h / 2);
         highlight(x, y, w, h);
         const char* segName = segments::selectedName();
         if (segName[0] && !segPlacing) {
@@ -2773,7 +2835,7 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
             cv->fillRoundRect(x, y, w, h, 10, segMapEdit ? th->accent : th->btn);
             cv->drawRoundRect(x, y, w, h, 10, th->dim);
             cv->setTextColor(segMapEdit ? th->bg : th->btnText);
-            cv->drawString(segMapEdit ? "EDITING" : "EDIT", x + w / 2, y + h / 2);
+            cv->drawString(segMapEdit ? i18n::pick("EDITING", "BEWERKEN") : i18n::pick("EDIT", "BEWERK"), x + w / 2, y + h / 2);
             highlight(x, y, w, h);
             int nx = x + w + 16;
             int nw = cv->width() - nx - 56;
@@ -2801,23 +2863,23 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
             cv->fillRoundRect(ux, uy, uw, uh, 10, th->btn);
             cv->drawRoundRect(ux, uy, uw, uh, 10, th->dim);
             cv->setTextColor(segDraftN > 0 ? th->btnText : th->dim);
-            cv->drawString("UNDO", ux + uw / 2, uy + uh / 2);
+            cv->drawString(i18n::pick("UNDO", "HERSTEL"), ux + uw / 2, uy + uh / 2);
             if (segDraftN > 0) highlight(ux, uy, uw, uh);
             cv->fillRoundRect(vx, vy, vw, vh, 10, ready ? th->accent : th->btn);
             cv->drawRoundRect(vx, vy, vw, vh, 10, th->dim);
             cv->setTextColor(ready ? th->bg : th->dim);
-            cv->drawString("SAVE", vx + vw / 2, vy + vh / 2);
+            cv->drawString(i18n::pick("SAVE", "OPSLAAN"), vx + vw / 2, vy + vh / 2);
             if (ready) highlight(vx, vy, vw, vh);
             cv->setTextDatum(middle_left);
             cv->setTextColor(th->label);
             char cap[40];
             if (segDraftN >= 2) {
                 float len = segments::lengthAlong(segDraft, segDraftN);
-                snprintf(cap, sizeof(cap), "%d m along", len < 0 ? 0 : (int)lroundf(len));
+                snprintf(cap, sizeof(cap), i18n::pick("%d m along", "%d m op route"), len < 0 ? 0 : (int)lroundf(len));
             } else if (segDraftN == 1) {
-                snprintf(cap, sizeof(cap), "Tap the next point");
+                snprintf(cap, sizeof(cap), "%s", i18n::pick("Tap the next point", "Tik op het volgende punt"));
             } else {
-                snprintf(cap, sizeof(cap), "Tap the map to add a point");
+                snprintf(cap, sizeof(cap), "%s", i18n::pick("Tap the map to add a point", "Tik op de kaart voor een nieuw punt"));
             }
             cv->setClipRect(vx + vw + 16, vy, cv->width() - (vx + vw + 28), uh);
             cv->drawString(cap, vx + vw + 16, vy + uh / 2);
@@ -3082,15 +3144,15 @@ void addTargetAt(int cx, int cy) {
     fillLiveMapView(mv, true, mapC.width());
     double lat = 0, lon = 0;
     if (!mapview::latLonAt(mv, mapC.width(), mapC.height(), (float)cx, (float)cy, lat, lon)) {
-        showHint("No map to mark");
+        showHint(i18n::pick("No map to mark", "Geen kaart om op te markeren"));
         return;
     }
     if (!targets::add(lat, lon)) {
-        showHint("Could not save that point");
+        showHint(i18n::pick("Could not save that point", "Punt opslaan mislukt"));
         return;
     }
     char msg[32];
-    snprintf(msg, sizeof(msg), "Target %s", targets::selectedName());
+    snprintf(msg, sizeof(msg), i18n::pick("Target %s", "Doel %s"), targets::selectedName());
     showHint(msg);
     mapRedrawPending = true;
 }
@@ -3215,10 +3277,10 @@ void drawGps() {
     gps::Snapshot g = gps::get();
     char unit[24], value[28];
 
-    const char* state = "NO LINK";
+    const char* state = i18n::pick("NO LINK", "GEEN LINK");
     uint16_t stateColor = th->warn;
     if (!g.connected && g.scanning) {
-        state = "SCANNING";
+        state = i18n::pick("SCANNING", "SCANNEN");
         stateColor = th->caution;
     } else if (g.connected && g.baud == 0) {
         state = "SIM";
@@ -3227,7 +3289,7 @@ void drawGps() {
         state = "FIX";
         stateColor = th->ok;
     } else if (g.connected) {
-        state = "SEARCHING";
+        state = i18n::pick("SEARCHING", "ZOEKEN");
         stateColor = th->warn;
     }
     if (g.rxPin && g.baud) snprintf(unit, sizeof(unit), "G%d   %lu", g.rxPin, (unsigned long)g.baud);
@@ -3237,7 +3299,7 @@ void drawGps() {
 
     snprintf(value, sizeof(value), "%d", g.sats);
     uint16_t sky = g.fix ? th->ok : g.sats > 0 ? th->caution : g.connected ? th->warn : th->fg;
-    drawGpsTile(1, BIG_W, BAR_H, true, "SATELLITES", "used", value, sky, true);
+    drawGpsTile(1, BIG_W, BAR_H, true, i18n::pick("SATELLITES", "SATELLIETEN"), i18n::pick("used", "gebruikt"), value, sky, true);
 
     if (g.hdop < 90) snprintf(value, sizeof(value), "%.1f", g.hdop);
     else snprintf(value, sizeof(value), "--");
@@ -3247,25 +3309,26 @@ void drawGps() {
 
     if (g.fix) snprintf(value, sizeof(value), "%.1f", g.speed);
     else snprintf(value, sizeof(value), "--");
-    drawGpsTile(3, BIG_W, BAR_H + BIG_H, true, "SPEED", "m/s", value, th->fg, true);
+    drawGpsTile(3, BIG_W, BAR_H + BIG_H, true, i18n::pick("SPEED", "SNELHEID"), "m/s", value, th->fg, true);
 
     if (g.fix) snprintf(value, sizeof(value), "%.0f", g.course);
     else snprintf(value, sizeof(value), "--");
-    drawGpsTile(4, 0, SMALL_Y, false, "COURSE", "deg", value, th->fg, true);
+    drawGpsTile(4, 0, SMALL_Y, false, i18n::pick("COURSE", "KOERS"), i18n::pick("deg", "gr"), value, th->fg, true);
 
     if (g.timeValid) snprintf(value, sizeof(value), "%02u:%02u:%02u", g.hour, g.minute, g.second);
     else snprintf(value, sizeof(value), "--");
-    drawGpsTile(5, SMALL_W, SMALL_Y, false, "TIME", "UTC", value, th->fg, true);
+    drawGpsTile(5, SMALL_W, SMALL_Y, false, i18n::pick("TIME", "TIJD"), "UTC", value, th->fg, true);
 
     if (g.updateHz > 0) snprintf(value, sizeof(value), "%.1f", g.updateHz);
     else snprintf(value, sizeof(value), "--");
     int signalUnit = g.failed ? (int)th->caution : -1;
-    drawGpsTile(6, 2 * SMALL_W, SMALL_Y, false, "SIGNAL", g.failed ? "bad" : "Hz", value,
+    drawGpsTile(6, 2 * SMALL_W, SMALL_Y, false, i18n::pick("SIGNAL", "SIGNAAL"),
+                g.failed ? i18n::pick("bad", "slecht") : "Hz", value,
                 g.failed ? th->caution : th->fg, true, signalUnit);
 
     if (g.lat != 0 || g.lon != 0) snprintf(value, sizeof(value), "%.4f, %.4f", g.lat, g.lon);
     else snprintf(value, sizeof(value), "--");
-    drawGpsTile(7, 3 * SMALL_W, SMALL_Y, false, "POSITION", "", value, th->fg, g.lat == 0 && g.lon == 0);
+    drawGpsTile(7, 3 * SMALL_W, SMALL_Y, false, i18n::pick("POSITION", "POSITIE"), "", value, th->fg, g.lat == 0 && g.lon == 0);
 }
 
 // ---- input -----------------------------------------------------------------
@@ -3345,7 +3408,7 @@ int tgtMaxScroll() {
 }
 
 void openTargets() {
-    if (race.live) return showHint("Stop the race to edit targets");
+    if (race.live) return showHint(i18n::pick("Stop the race to edit targets", "Stop de race om doelen te wijzigen"));
     if (screen == Screen::Targets) return;
     tgtBack = screen;
     tgtScroll = 0;
@@ -3379,7 +3442,7 @@ void drawTargets() {
         c.setTextColor(th->fg);
         const targets::Target* t = targets::get(tgtEdit);
         char title[56];
-        snprintf(title, sizeof(title), "Rename %s", t ? t->name : "");
+        snprintf(title, sizeof(title), i18n::pick("Rename %s", "Hernoem %s"), t ? t->name : "");
         c.drawString(title, 24, 28);
         Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
         osk::draw(c, 48, pal);
@@ -3408,11 +3471,11 @@ void drawTargets() {
     c.setTextSize(1);
     c.setTextDatum(middle_left);
     c.setTextColor(th->fg);
-    c.drawString("TARGETS", 24, 36);
+    c.drawString(i18n::pick("TARGETS", "DOELEN"), 24, 36);
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextDatum(middle_right);
     c.setTextColor(th->label);
-    c.drawString("Hold the map to add", W - 24, 36);
+    c.drawString(i18n::pick("Hold the map to add", "Houd de kaart ingedrukt om toe te voegen"), W - 24, 36);
     c.drawFastHLine(0, TGT_HEAD - 1, W, th->dim);
 
     int n = targets::count();
@@ -3420,7 +3483,7 @@ void drawTargets() {
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->label);
-        c.drawString("No targets yet", 24, TGT_HEAD + 48);
+        c.drawString(i18n::pick("No targets yet", "Nog geen doelen"), 24, TGT_HEAD + 48);
     }
     for (int i = 0; i < n; i++) {
         int ry = TGT_HEAD + i * TGT_ROW - tgtScroll;
@@ -3453,8 +3516,8 @@ void drawTargets() {
             c.setTextColor(armed ? TFT_WHITE : th->btnText);
             c.drawString(label, x + TGT_BTN_W / 2, ry + TGT_ROW / 2);
         };
-        textBtn(rx, "RENAME", false);
-        textBtn(dx, "DELETE", i == tgtConfirm);
+        textBtn(rx, i18n::pick("RENAME", "HERNOEM"), false);
+        textBtn(dx, i18n::pick("DELETE", "WIS"), i == tgtConfirm);
     }
     fb::push(c, 0, BAR_H);
 }
@@ -3466,7 +3529,7 @@ void onTargetsTap(int x, int y) {
         osk::Result r = osk::tap(x, cy, W, 48);
         if (r == osk::Result::Save) {
             if (targets::rename(tgtEdit, osk::text())) tgtEdit = -1;
-            else showHint("A target needs a name");
+            else showHint(i18n::pick("A target needs a name", "Een doel heeft een naam nodig"));
         } else if (r == osk::Result::Cancel) {
             tgtEdit = -1;
         }
@@ -3486,7 +3549,7 @@ void onTargetsTap(int x, int y) {
         } else {
             tgtConfirm = i;
             tgtConfirmUntil = millis() + 4000;
-            showHint("Tap DELETE again to remove it");
+            showHint(i18n::pick("Tap DELETE again to remove it", "Tik nogmaals op WIS om te verwijderen"));
         }
         forceRedraw = true;
         return;
@@ -3502,7 +3565,7 @@ void onTargetsTap(int x, int y) {
     targets::select(targets::selected() == i ? -1 : i);
     if (targets::selected() >= 0) {
         char msg[32];
-        snprintf(msg, sizeof(msg), "Target %s", targets::selectedName());
+        snprintf(msg, sizeof(msg), i18n::pick("Target %s", "Doel %s"), targets::selectedName());
         showHint(msg);
     }
     mapRedrawPending = true;
@@ -3537,7 +3600,7 @@ int segMaxScroll() {
 }
 
 void openSegments() {
-    if (race.live) return showHint("Stop the race to change course");
+    if (race.live) return showHint(i18n::pick("Stop the race to change course", "Stop de race om van traject te wisselen"));
     if (screen == Screen::Segments) return;
     raceStart.skipped = -1;  // the list can change segment indexes
     segBack = screen;
@@ -3702,7 +3765,7 @@ void beginPlaceSegment() {
     segDraftN = 0;
     segMadeN = 0;
     setScreen(Screen::Map);
-    showHint("Tap the map to add a point");
+    showHint(i18n::pick("Tap the map to add a point", "Tik op de kaart voor een nieuw punt"));
     mapRedrawPending = true;
 }
 
@@ -3729,11 +3792,11 @@ void undoSegmentPoint() {
 
 void savePlacedSegment() {
     if (segDraftN < 2) {
-        showHint("Add a start and a finish");
+        showHint(i18n::pick("Add a start and a finish", "Voeg een start en finish toe"));
         return;
     }
     if (!segments::add(segDraft, segDraftN)) {
-        showHint("Could not save that segment");
+        showHint(i18n::pick("Could not save that segment", "Traject opslaan mislukt"));
         return;
     }
     segPlacing = false;
@@ -3741,7 +3804,7 @@ void savePlacedSegment() {
     segDraftN = 0;
     segPlacePrev = -1;
     char msg[48];
-    snprintf(msg, sizeof(msg), "Segment %s", segments::selectedName());
+    snprintf(msg, sizeof(msg), i18n::pick("Segment %s", "Traject %s"), segments::selectedName());
     showHint(msg);
     mapRedrawPending = true;
     forceRedraw = true;
@@ -3749,13 +3812,13 @@ void savePlacedSegment() {
 
 void addSegmentPoint(int sx, int sy) {
     if (!growInts(segDraft, segDraftCap, segDraftN + 1)) {
-        showHint("Could not save that point");
+        showHint(i18n::pick("Could not save that point", "Punt opslaan mislukt"));
         return;
     }
     double lat, lon;
     float mpp;
     if (!fingerOnMap(sx, sy, lat, lon, mpp)) {
-        showHint("No map to mark");
+        showHint(i18n::pick("No map to mark", "Geen kaart om op te markeren"));
         return;
     }
     float radius = fmaxf(16.f, 48.f * mpp);
@@ -3772,28 +3835,28 @@ void addSegmentPoint(int sx, int sy) {
     }
     if (hit < 0) {
         if (!targets::add(lat, lon)) {
-            showHint("Could not save that point");
+            showHint(i18n::pick("Could not save that point", "Punt opslaan mislukt"));
             return;
         }
         hit = targets::selected();
         if (hit < 0 || !growInts(segMade, segMadeCap, segMadeN + 1)) {
             if (hit >= 0) targets::remove(hit);
-            showHint("Could not save that point");
+            showHint(i18n::pick("Could not save that point", "Punt opslaan mislukt"));
             return;
         }
         segMade[segMadeN++] = hit;
     } else if (draftOrder(hit) >= 0) {
-        showHint("Already in this segment");
+        showHint(i18n::pick("Already in this segment", "Al in dit traject"));
         return;
     }
     segDraft[segDraftN++] = hit;
     if (segDraftN >= 2) {
         float len = segments::lengthAlong(segDraft, segDraftN);
         char msg[40];
-        snprintf(msg, sizeof(msg), "%d points, %d m", segDraftN, len < 0 ? 0 : (int)lroundf(len));
+        snprintf(msg, sizeof(msg), i18n::pick("%d points, %d m", "%d punten, %d m"), segDraftN, len < 0 ? 0 : (int)lroundf(len));
         showHint(msg);
     } else {
-        showHint("Tap the next point");
+        showHint(i18n::pick("Tap the next point", "Tik op het volgende punt"));
     }
     mapRedrawPending = true;
     forceRedraw = true;
@@ -3816,7 +3879,7 @@ void drawSegments() {
         c.setTextColor(th->fg);
         const segments::Segment* s = segments::get(segRename);
         char title[56];
-        snprintf(title, sizeof(title), "Rename %s", s ? s->name : "");
+        snprintf(title, sizeof(title), i18n::pick("Rename %s", "Hernoem %s"), s ? s->name : "");
         c.setClipRect(24, 0, W - 48, 56);
         c.drawString(title, 24, 28);
         c.clearClipRect();
@@ -3840,14 +3903,16 @@ void drawSegments() {
             c.setTextDatum(middle_left);
             c.setTextColor(th->fg);
             char title[56];
-            snprintf(title, sizeof(title), "Copy %s", s->name);
+            snprintf(title, sizeof(title), i18n::pick("Copy %s", "Kopieer %s"), s->name);
             c.setClipRect(24, 0, W - 48, 64);
             c.drawString(title, 24, 36);
             c.clearClipRect();
             c.setFont(&fonts::FreeSansBold12pt7b);
             c.setTextColor(th->label);
-            c.drawString("Same order keeps this start and finish.", 24, 120);
-            c.drawString("Opposite runs the course back the other way.", 24, 156);
+            c.drawString(i18n::pick("Same order keeps this start and finish.",
+                                    "Zelfde volgorde behoudt deze start en finish."), 24, 120);
+            c.drawString(i18n::pick("Opposite runs the course back the other way.",
+                                    "Omgekeerd roeit het traject de andere kant op."), 24, 156);
             auto choice = [&](int x, const char* label) {
                 c.fillSmoothRoundRect(x, 220, 460, 88, 16, th->btn);
                 press::outline(c, x, 220, 460, 88, 16);
@@ -3857,8 +3922,8 @@ void drawSegments() {
                 c.drawString(label, x + 230, 264);
             };
             int sameX = (W - 460 * 2 - 24) / 2;
-            choice(sameX, "SAME ORDER");
-            choice(sameX + 460 + 24, "OPPOSITE");
+            choice(sameX, i18n::pick("SAME ORDER", "ZELFDE VOLGORDE"));
+            choice(sameX + 460 + 24, i18n::pick("OPPOSITE", "OMGEKEERD"));
             fb::push(c, 0, BAR_H);
             return;
         }
@@ -3897,7 +3962,7 @@ void drawSegments() {
         c.setTextDatum(middle_left);
         c.setTextColor(th->fg);
         const segments::Segment* editing = segEdit >= 0 ? segments::get(segEdit) : nullptr;
-        const char* title = editing ? editing->name : "New segment";
+        const char* title = editing ? editing->name : i18n::pick("New segment", "Nieuw traject");
         c.setClipRect(24, 0, ax - 36, 64);
         c.drawString(title, 24, 32);
         c.clearClipRect();
@@ -3906,27 +3971,28 @@ void drawSegments() {
         c.setTextColor(th->label);
         if (len >= 0) {
             char sub[40];
-            snprintf(sub, sizeof(sub), "%d m along the points", (int)lroundf(len));
+            snprintf(sub, sizeof(sub), i18n::pick("%d m along the points", "%d m langs de punten"), (int)lroundf(len));
             c.drawString(sub, 24, 78);
         } else {
-            c.drawString("Tap in order. First is the start, last is the finish.", 24, 78);
+            c.drawString(i18n::pick("Tap in order. First is the start, last is the finish.",
+                                    "Tik op volgorde. Eerste is start, laatste is finish."), 24, 78);
         }
         bool ready = segDraftN >= 2;
         c.fillSmoothRoundRect(ax, 12, 150, 52, 12, ready ? th->accent : th->btn);
         c.setTextDatum(middle_center);
         c.setTextColor(ready ? th->bg : th->dim);
-        c.drawString("SAVE", ax + 75, 38);
+        c.drawString(i18n::pick("SAVE", "OPSLAAN"), ax + 75, 38);
         if (ready) press::outline(c, ax, 12, 150, 52, 12);
     } else {
         c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextDatum(middle_left);
         c.setTextColor(th->fg);
-        c.drawString("SEGMENTS", 24, 36);
+        c.drawString(i18n::pick("SEGMENTS", "TRAJECTEN"), 24, 36);
         c.fillSmoothRoundRect(ax, 10, 150, 52, 12, th->btn);
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_center);
         c.setTextColor(th->btnText);
-        c.drawString("NEW", ax + 75, 36);
+        c.drawString(i18n::pick("NEW", "NIEUW"), ax + 75, 36);
         press::outline(c, ax, 10, 150, 52, 12);
     }
     c.drawFastHLine(0, segHead() - 1, W, th->dim);
@@ -3945,7 +4011,7 @@ void drawSegments() {
             c.setFont(&fonts::FreeSansBold18pt7b);
             c.setTextDatum(middle_left);
             c.setTextColor(th->label);
-            c.drawString("Drop targets on the map first", 24, SEG_BUILD_HEAD + 48);
+            c.drawString(i18n::pick("Drop targets on the map first", "Plaats eerst doelen op de kaart"), 24, SEG_BUILD_HEAD + 48);
         }
         for (int i = 0; i < nt; i++) {
             int ry = SEG_BUILD_HEAD + i * SEG_ROW - segScroll;
@@ -3984,7 +4050,7 @@ void drawSegments() {
             c.setFont(&fonts::FreeSansBold18pt7b);
             c.setTextDatum(middle_left);
             c.setTextColor(th->label);
-            c.drawString("No segments yet", 24, SEG_HEAD + 48);
+            c.drawString(i18n::pick("No segments yet", "Nog geen trajecten"), 24, SEG_HEAD + 48);
         }
         for (int i = 0; i < ns; i++) {
             int ry = SEG_HEAD + i * SEG_ROW - segScroll;
@@ -3995,7 +4061,7 @@ void drawSegments() {
             bool on = i == segments::selected();
             float len = segments::length(i);
             char dist[24] = "--";
-            if (len >= 0) snprintf(dist, sizeof(dist), "%d m along", (int)lroundf(len));
+            if (len >= 0) snprintf(dist, sizeof(dist), i18n::pick("%d m along", "%d m op route"), (int)lroundf(len));
             int ex = segEditX();
             int cxb = segCopyX();
             c.setFont(&fonts::FreeSansBold18pt7b);
@@ -4028,11 +4094,11 @@ void onSegmentsTap(int x, int y) {
         if (same || opp) {
             int src = segCopy;
             segCopy = -1;
-            if (!segments::duplicate(src, opp)) showHint("Could not save that segment");
+            if (!segments::duplicate(src, opp)) showHint(i18n::pick("Could not save that segment", "Traject opslaan mislukt"));
             else {
                 segScroll = segMaxScroll();
                 char msg[48];
-                snprintf(msg, sizeof(msg), "Segment %s", segments::selectedName());
+                snprintf(msg, sizeof(msg), i18n::pick("Segment %s", "Traject %s"), segments::selectedName());
                 showHint(msg);
                 mapRedrawPending = true;
             }
@@ -4045,7 +4111,7 @@ void onSegmentsTap(int x, int y) {
         osk::Result r = osk::tap(x, cy, W, 48);
         if (r == osk::Result::Save) {
             if (segments::rename(segRename, osk::text())) segRename = -1;
-            else showHint("A segment needs a name");
+            else showHint(i18n::pick("A segment needs a name", "Geef het traject een naam"));
         } else if (r == osk::Result::Cancel) {
             segRename = -1;
         }
@@ -4055,20 +4121,20 @@ void onSegmentsTap(int x, int y) {
     if (segBuilding) {
         if (cy >= 12 && cy < 64 && x >= segActionX()) {
             if (segDraftN < 2) {
-                showHint("Add a start and a finish");
+                showHint(i18n::pick("Add a start and a finish", "Voeg een start en finish toe"));
                 return;
             }
             bool ok = segEdit >= 0 ? segments::update(segEdit, segDraft, segDraftN)
                                    : segments::add(segDraft, segDraftN);
             if (!ok) {
-                showHint(segEdit >= 0 ? "That segment needs two targets" : "Could not save that segment");
+                showHint(segEdit >= 0 ? i18n::pick("That segment needs two targets", "Kies twee doelen voor dit traject") : i18n::pick("Could not save that segment", "Traject opslaan mislukt"));
                 return;
             }
             segBuilding = false;
             segScroll = 0;
             if (segments::selected() >= 0) {
                 char msg[48];
-                snprintf(msg, sizeof(msg), "Segment %s", segments::selectedName());
+                snprintf(msg, sizeof(msg), i18n::pick("Segment %s", "Traject %s"), segments::selectedName());
                 showHint(msg);
             }
             mapRedrawPending = true;
@@ -4104,7 +4170,7 @@ void onSegmentsTap(int x, int y) {
         } else {
             segConfirm = i;
             segConfirmUntil = millis() + 4000;
-            showHint("Tap the red button again to remove it");
+            showHint(i18n::pick("Tap the red button again to remove it", "Tik nogmaals op rood om te verwijderen"));
         }
         forceRedraw = true;
         return;
@@ -4131,7 +4197,7 @@ void onSegmentsTap(int x, int y) {
     segments::select(segments::selected() == i ? -1 : i);
     if (segments::selected() >= 0) {
         char msg[48];
-        snprintf(msg, sizeof(msg), "Segment %s", segments::selectedName());
+        snprintf(msg, sizeof(msg), i18n::pick("Segment %s", "Traject %s"), segments::selectedName());
         showHint(msg);
     }
     mapRedrawPending = true;
@@ -4166,7 +4232,7 @@ void armRace() {
     float d = g.fix ? segments::approachToStart(raceStart.offered, g.lat, g.lon) : -1;
     if (metrics::view().state == metrics::State::Running || !raceStart.confirm(d, millis())) {
         raceStart.offer(-1);
-        showHint("Start no longer in range");
+        showHint(i18n::pick("Start no longer in range", "Start buiten bereik"));
         return;
     }
     segMapEdit = false;
@@ -4220,7 +4286,7 @@ void finishRace() {
     race.avgHr = v.avgHr;
     race.maxHr = v.maxHr;
     if (session >= 0) snprintf(race.saved, sizeof(race.saved), "S%04d", session);
-    else snprintf(race.saved, sizeof(race.saved), "NO CARD");
+    else snprintf(race.saved, sizeof(race.saved), "%s", i18n::pick("NO CARD", "GEEN SD"));
     if (oarcontrolui::visible()) oarcontrolui::close();
     race.open = true;
     menuOpen = false;
@@ -4240,14 +4306,14 @@ void drawRaceModal() {
     c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextColor(th->fg);
     c.setClipRect(28, 34, W - 56, 36);
-    c.drawString(race.name[0] ? race.name : "Segment", 28, 34);
+    c.drawString(race.name[0] ? race.name : i18n::pick("Segment", "Traject"), 28, 34);
     c.clearClipRect();
 
     c.fillRoundRect(24, 78, W - 48, 132, 18, th->btn);
     c.drawRoundRect(24, 78, W - 48, 132, 18, th->dim);
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextColor(th->label);
-    c.drawString("TIME", 48, 94);
+    c.drawString(i18n::pick("TIME", "TIJD"), 48, 94);
     char time[16];
     fmtTime(time, sizeof(time), race.elapsed);
     c.setFont(&fonts::FreeSansBold24pt7b);
@@ -4280,7 +4346,7 @@ void drawRaceModal() {
     char dist[16], split[16], rate[16], strokes[16], hr[16];
     char distUnit[24] = "m", hrUnit[24] = "bpm";
     snprintf(dist, sizeof(dist), "%d", (int)lroundf(race.distance));
-    if (race.course >= 0) snprintf(distUnit, sizeof(distUnit), "course %d m", (int)lroundf(race.course));
+    if (race.course >= 0) snprintf(distUnit, sizeof(distUnit), i18n::pick("course %d m", "traject %d m"), (int)lroundf(race.course));
     fmtSplit(split, sizeof(split), race.avgSplit);
     if (race.avgRate > 0) snprintf(rate, sizeof(rate), "%.1f", race.avgRate);
     else snprintf(rate, sizeof(rate), "--");
@@ -4290,12 +4356,12 @@ void drawRaceModal() {
     if (race.maxHr > 0) snprintf(hrUnit, sizeof(hrUnit), "max %d", race.maxHr);
 
     constexpr int x0 = 24, x1 = 440, x2 = 856, y0 = 226, y1 = 382;
-    card(x0, y0, "DISTANCE", dist, distUnit);
-    card(x1, y0, "AVG SPLIT", split, "/500m");
-    card(x2, y0, "AVG RATE", rate, "spm");
-    card(x0, y1, "STROKES", strokes, "");
-    card(x1, y1, "AVG HR", hr, hrUnit);
-    card(x2, y1, "SAVED", race.saved, "session");
+    card(x0, y0, i18n::pick("DISTANCE", "AFSTAND"), dist, distUnit);
+    card(x1, y0, i18n::pick("AVG SPLIT", "GEM SPLIT"), split, "/500m");
+    card(x2, y0, i18n::pick("AVG RATE", "GEM TEMPO"), rate, "spm");
+    card(x0, y1, i18n::pick("STROKES", "SLAGEN"), strokes, "");
+    card(x1, y1, i18n::pick("AVG HR", "GEM HS"), hr, hrUnit);
+    card(x2, y1, i18n::pick("SAVED", "OPGESLAGEN"), race.saved, i18n::pick("session", "sessie"));
     fb::push(c, 0, BAR_H);
 }
 
@@ -4584,7 +4650,7 @@ void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height) {
     c.setTextColor(th->label);
     if (split) {
         c.setTextDatum(top_left);
-        c.drawString("P", 16, top);
+        c.drawString(i18n::pick("P", "B"), 16, top);
         c.setTextDatum(top_right);
         c.drawString("S", px + radius, top);
     }
@@ -4652,7 +4718,7 @@ void drawOarsTile(M5Canvas& c, bool big, const oars::View& v) {
     }
 
     char t[48];
-    snprintf(t, sizeof(t), "%d/%d sensors", v.sensorsOnline, v.sensors);
+    snprintf(t, sizeof(t), i18n::pick("%d/%d sensors", "%d/%d sensoren"), v.sensorsOnline, v.sensors);
     c.setTextDatum(top_right);
     c.setTextColor(v.sensorsOnline == v.sensors ? th->ok : th->warn);
     c.drawString(t, w - 18, headY);
@@ -4738,7 +4804,7 @@ void drawOarsTile(M5Canvas& c, bool big, const oars::View& v) {
         if (s.sculling) {
             c.setFont(&fonts::FreeSansBold9pt7b);
             c.setTextColor(oarStatusColor(s.port));
-            c.drawString("P", dotX - 24, mid);
+            c.drawString(i18n::pick("P", "B"), dotX - 24, mid);
             c.setTextColor(oarStatusColor(s.starboard));
             c.drawString("S", dotX + 24, mid);
         }
@@ -5051,7 +5117,7 @@ constexpr OarButton PORT_BTN{312, MODE_Y, 440}, STARBOARD_BTN{772, MODE_Y, 484};
 constexpr OarButton DETAILS_BTN{956, 469, 300};
 
 void oarStatus(char* text, size_t n, const oars::SensorView& s, bool signal) {
-    if (!s.paired) snprintf(text, n, "Not paired");
+    if (!s.paired) snprintf(text, n, "%s", i18n::pick("Not paired", "Niet gekoppeld"));
     else if (!s.online) snprintf(text, n, "%s  OFFLINE", s.idText);
     else {
         char battery[12] = "--";
@@ -5068,11 +5134,12 @@ void drawSeatList(M5Canvas& c, const oars::View& v) {
         c.drawFastHLine(0, ry + SEATS_ROW - 1, W, th->dim);
         drawSeatDot(c, 46, mid, 18, i, s.paired, false, -1);
         char name[32];
-        snprintf(name, sizeof(name), "Seat %d%s", i + 1, i == 0 ? " (bow)" : "");
+        snprintf(name, sizeof(name), i18n::pick("Seat %d%s", "Plek %d%s"), i + 1,
+                 i == 0 ? i18n::pick(" (bow)", " (boeg)") : "");
         c.setTextDatum(middle_left);
         c.setTextColor(s.paired ? th->fg : th->label);
         c.drawString(name, 82, mid);
-        c.drawString(s.sculling ? "SCULLING" : "SINGLE / SWEEP", 264, mid);
+        c.drawString(s.sculling ? i18n::pick("SCULLING", "SCULLEN") : i18n::pick("SINGLE / SWEEP", "BOORDROEIEN"), 264, mid);
         for (int k = 0; k < (s.sculling ? 2 : 1); ++k) {
             auto side = oarSide(s, k);
             const auto& sensor = oarSensor(s, side);
@@ -5081,7 +5148,7 @@ void drawSeatList(M5Canvas& c, const oars::View& v) {
             int x = 498 + k * 326;
             if (s.sculling) {
                 c.setTextColor(th->label);
-                c.drawString(k == 0 ? "P" : "S", x, mid);
+                c.drawString(k == 0 ? i18n::pick("P", "B") : "S", x, mid);
                 x += 30;
             }
             c.setTextColor(oarStatusColor(sensor));
@@ -5091,7 +5158,7 @@ void drawSeatList(M5Canvas& c, const oars::View& v) {
         press::outline(c, 1144, ry + 6, 112, SEATS_ROW - 12, 12);
         c.setTextDatum(middle_center);
         c.setTextColor(th->btnText);
-        c.drawString("OPEN", 1200, mid);
+        c.drawString(i18n::pick("OPEN", "OPENEN"), 1200, mid);
     }
 }
 
@@ -5100,24 +5167,28 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
     char info[96];
     bool pairing = v.pairingSeat >= 0;
     if (pairing) {
-        snprintf(info, sizeof(info), "%s: press the button on an unpaired stick. Already paired sticks are ignored.",
+        snprintf(info, sizeof(info),
+                 i18n::pick("%s: press the button on an unpaired stick. Already paired sticks are ignored.",
+                            "%s: druk op de knop van een vrije stick. Gekoppelde sticks worden genegeerd."),
                  oarSideName(v.pairingSide));
         c.setTextColor(th->accent);
         c.setTextDatum(middle_left);
         c.drawString(info, 24, MODE_Y + OAR_BTN_H / 2);
     } else {
-        SWEEP_BTN.draw(c, "SINGLE / SWEEP", !seat.sculling);
+        SWEEP_BTN.draw(c, i18n::pick("SINGLE / SWEEP", "BOORDROEIEN"), !seat.sculling);
         if (!seat.sculling && seat.paired) {
-            snprintf(info, sizeof(info), "SCULLING: %s ON PORT", seat.idText);
+            snprintf(info, sizeof(info), i18n::pick("SCULLING: %s ON PORT", "SCULLEN: %s OP BAKBOORD"), seat.idText);
             PORT_BTN.draw(c, info);
-            snprintf(info, sizeof(info), "SCULLING: %s ON STARBOARD", seat.idText);
+            snprintf(info, sizeof(info), i18n::pick("SCULLING: %s ON STARBOARD", "SCULLEN: %s OP STUURBOORD"), seat.idText);
             STARBOARD_BTN.draw(c, info);
         } else {
-            SCULL_BTN.draw(c, "SCULLING", seat.sculling);
+            SCULL_BTN.draw(c, i18n::pick("SCULLING", "SCULLEN"), seat.sculling);
             if (seat.port.paired && seat.starboard.paired) {
                 c.setTextColor(th->label);
                 c.setTextDatum(middle_left);
-                c.drawString("Forget one side before switching to sweep.", 580, MODE_Y + OAR_BTN_H / 2);
+                c.drawString(i18n::pick("Forget one side before switching to sweep.",
+                                        "Vergeet eerst een zijde voor je naar boord wisselt."),
+                             580, MODE_Y + OAR_BTN_H / 2);
             }
         }
     }
@@ -5140,23 +5211,25 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
         c.setTextDatum(middle_left);
         oarStatus(info, sizeof(info), s, true);
         c.setTextColor(wait ? th->accent : oarStatusColor(s));
-        c.drawString(wait ? "Waiting for button..." : info, 196, s.online ? mid - 17 : mid);
+        c.drawString(wait ? i18n::pick("Waiting for button...", "Wachten op knop...") : info, 196, s.online ? mid - 17 : mid);
         if (s.online) {
             snprintf(info, sizeof(info), "Stick: %s   OpenRowCoach: %s",
-                     s.autoZero ? "auto" : s.zeroed ? "manual" : "not zeroed",
-                     !v.lineUp ? "raw" : s.localZero ? "manual" : s.aligned ? "aligned" : "learning");
+                     s.autoZero ? "auto" : s.zeroed ? i18n::pick("manual", "handm") : i18n::pick("not zeroed", "geen nul"),
+                     !v.lineUp ? i18n::pick("raw", "ruw") : s.localZero ? i18n::pick("manual", "handm")
+                               : s.aligned ? i18n::pick("aligned", "uitgelijnd") : i18n::pick("learning", "leren"));
             c.setFont(&fonts::FreeSans9pt7b);
             c.setTextColor(th->label);
             c.drawString(info, 196, mid + 18);
             if (!pairing) {
                 bool armed = k == armedRow;
-                OarButton{ZERO_X, by, ZERO_W}.draw(c, armed ? "CONFIRM" : "ZERO", v.lineUp && s.localZero, armed);
+                OarButton{ZERO_X, by, ZERO_W}.draw(c, armed ? i18n::pick("CONFIRM", "BEVESTIG") : i18n::pick("ZERO", "NUL"),
+                                                   v.lineUp && s.localZero, armed);
                 OarButton{AUTO_X, by, ZERO_W}.draw(c, "AUTO", v.lineUp && !s.localZero);
             }
         }
-        if (s.paired && !pairing) OarButton{MANAGE_X, by, MANAGE_W}.draw(c, "MANAGEMENT");
-        if (wait) OarButton{CANCEL_X, by, SEATS_BTN_W}.draw(c, "CANCEL", true);
-        else if (!pairing) OarButton{PAIR_X, by, SEATS_BTN_W}.draw(c, s.paired ? "FORGET" : "PAIR");
+        if (s.paired && !pairing) OarButton{MANAGE_X, by, MANAGE_W}.draw(c, i18n::pick("MANAGEMENT", "BEHEER"));
+        if (wait) OarButton{CANCEL_X, by, SEATS_BTN_W}.draw(c, i18n::pick("CANCEL", "ANNULEER"), true);
+        else if (!pairing) OarButton{PAIR_X, by, SEATS_BTN_W}.draw(c, s.paired ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL"));
     }
     c.drawFastHLine(24, SIDE_Y + 2 * SIDE_H, W - 48, th->dim);
     c.setFont(&fonts::FreeSansBold12pt7b);
@@ -5166,7 +5239,8 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
     c.setTextDatum(middle_left);
     c.setTextColor(th->label);
     c.setFont(&fonts::FreeSans9pt7b);
-    c.drawString("Tap PAIR, then press the button on the stick for that oar.", 24, 482);
+    c.drawString(i18n::pick("Tap PAIR, then press the button on the stick for that oar.",
+                            "Tik op KOPPEL en druk op de knop van de stick voor die riem."), 24, 482);
     c.setFont(&fonts::FreeSans9pt7b);
     c.drawString(i18n::tr(i18n::CrewZeroHelp), 24, 526);
 }
@@ -5233,13 +5307,18 @@ void drawSeats() {
     c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextDatum(middle_left);
     c.setTextColor(th->fg);
-    char title[80] = "OAR SENSORS";
-    if (oarDetail >= 0) snprintf(title, sizeof(title), "SEAT %d%s", oarDetail + 1, oarDetail ? "" : " (BOW)");
+    char title[80];
+    if (oarDetail >= 0)
+        snprintf(title, sizeof(title), i18n::pick("SEAT %d%s", "PLEK %d%s"), oarDetail + 1,
+                 oarDetail ? "" : i18n::pick(" (BOW)", " (BOEG)"));
+    else snprintf(title, sizeof(title), "%s", i18n::pick("OAR SENSORS", "RIEMSENSOREN"));
     c.drawString(title, 24, SEATS_HEAD / 2);
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextDatum(middle_right);
     c.setTextColor(th->label);
-    snprintf(title, sizeof(title), "Online: %d/%d seats   %d/%d sensors     Limit: %d sensors",
+    snprintf(title, sizeof(title),
+             i18n::pick("Online: %d/%d seats   %d/%d sensors     Limit: %d sensors",
+                        "Online: %d/%d plekken   %d/%d sensoren     Max: %d sensoren"),
              v.online, v.paired, v.sensorsOnline, v.sensors, oars::MAX_SENSORS);
     c.drawString(title, W - 24, SEATS_HEAD / 2);
     c.drawFastHLine(0, SEATS_HEAD - 1, W, th->dim);
@@ -5282,9 +5361,9 @@ void onSeatsTap(int x, int y, const TapConfirm& previous) {
         else if (!seat.sculling && (seat.paired ? PORT_BTN : SCULL_BTN).hit(x, cy)) mode = oars::Side::Port;
         else if (!seat.sculling && seat.paired && STARBOARD_BTN.hit(x, cy)) mode = oars::Side::Starboard;
         else return;
-        if (seat.port.paired && seat.starboard.paired) showHint("Forget one side before switching to sweep");
-        else if (!oars::setMode(i, mode)) showHint("Could not save seat mode");
-        else showHint(mode == oars::Side::Single ? "Single / sweep" : "Sculling");
+        if (seat.port.paired && seat.starboard.paired) showHint(i18n::pick("Forget one side before switching to sweep", "Vergeet eerst een kant voor boordroeien"));
+        else if (!oars::setMode(i, mode)) showHint(i18n::pick("Could not save seat mode", "Plek opslaan mislukt"));
+        else showHint(mode == oars::Side::Single ? i18n::pick("Single / sweep", "Boordroeien") : i18n::pick("Sculling", "Scullen"));
         return;
     }
     int k = (cy - SIDE_Y) / SIDE_H;
@@ -5295,7 +5374,7 @@ void onSeatsTap(int x, int y, const TapConfirm& previous) {
     if (v.pairingSeat >= 0) {
         if (v.pairingSeat == i && v.pairingSide == side && OarButton{CANCEL_X, by, SEATS_BTN_W}.hit(x, cy)) {
             cancelOarPairing();
-            showHint("Pairing cancelled");
+            showHint(i18n::pick("Pairing cancelled", "Koppelen geannuleerd"));
         }
         return;
     }
@@ -5308,15 +5387,15 @@ void onSeatsTap(int x, int y, const TapConfirm& previous) {
         if (s.paired) {
             oars::forget(i, side);
             bool failed = oarSensor(oars::view().seat[i], side).paired;
-            snprintf(msg, sizeof(msg), "Seat %d %s: %s %s", i + 1, oarSideName(side),
-                     failed ? "could not forget" : "forgot", s.idText);
+            snprintf(msg, sizeof(msg), i18n::pick("Seat %d %s: %s %s", "Plek %d %s: %s %s"), i + 1, oarSideName(side),
+                     failed ? i18n::pick("could not forget", "vergeten mislukt") : i18n::pick("forgot", "vergeten"), s.idText);
             showHint(msg);
         } else if (oars::startPairing(i, side)) {
             oarPairSeat = i;
             oarPairSide = side;
         } else {
-            showHint(v.sensors >= oars::MAX_SENSORS ? "Sensor limit reached. Forget a stick first."
-                                                    : "Cannot pair this oar");
+            showHint(v.sensors >= oars::MAX_SENSORS ? i18n::pick("Sensor limit reached. Forget a stick first.", "Limiet bereikt. Vergeet eerst een stick.")
+                                                    : i18n::pick("Cannot pair this oar", "Riem koppelen mislukt"));
         }
         return;
     }
@@ -5407,14 +5486,14 @@ bool swallowTap = false;  // ... and its release must not count as a tap
 
 const char* menuScreenName(Screen sc) {
     switch (sc) {
-        case Screen::Home: return "HOME";
-        case Screen::Map: return "MAP";
-        case Screen::Efficiency: return "EFFICIENCY";
-        case Screen::Stroke: return "STROKE";
+        case Screen::Home: return i18n::pick("HOME", "HOOFDSCHERM");
+        case Screen::Map: return i18n::pick("MAP", "KAART");
+        case Screen::Efficiency: return i18n::tr(i18n::EffTitle);
+        case Screen::Stroke: return i18n::tr(i18n::StrokeTitle);
         case Screen::Crew: return i18n::tr(i18n::CrewTitle);
-        case Screen::Plot: return "PLOT";
-        case Screen::Settings: return "SETTINGS";
-        case Screen::Sessions: return "SESSIONS";
+        case Screen::Plot: return i18n::pick("PLOT", "GRAFIEK");
+        case Screen::Settings: return i18n::pick("SETTINGS", "INSTELLINGEN");
+        case Screen::Sessions: return i18n::pick("SESSIONS", "SESSIES");
         default: return "";
     }
 }
@@ -5499,7 +5578,8 @@ void drawMenu() {
         press::outline(c, x, y, MENU_Q_W, MENU_Q_H, 18);
     };
 
-    cell(MC_THEME, "THEME", s.dayTheme ? "DAY" : "NIGHT", th->btn, th->btnText);
+    cell(MC_THEME, i18n::pick("THEME", "THEMA"),
+         s.dayTheme ? i18n::pick("DAY", "DAG") : i18n::pick("NIGHT", "NACHT"), th->btn, th->btnText);
 
     {  // brightness: - value +
         int x, y;
@@ -5509,7 +5589,7 @@ void drawMenu() {
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextColor(th->label);
         c.setTextDatum(top_center);
-        c.drawString("BRIGHTNESS", x + MENU_Q_W / 2, y + 12);
+        c.drawString(i18n::pick("BRIGHTNESS", "HELDERHEID"), x + MENU_Q_W / 2, y + 12);
         char pct[8];
         snprintf(pct, sizeof(pct), "%d%%", s.brightness * 100 / 255);
         c.setFont(&fonts::FreeSansBold18pt7b);
@@ -5528,17 +5608,25 @@ void drawMenu() {
     }
 
     char title[48];
-    snprintf(title, sizeof(title), "HEART RATE: %s",
-             hr::pairing() ? "scanning" : hr::hasSaved() ? hrName : "not paired");
-    cell(MC_HR, title, hr::pairing() ? "..." : hr::hasSaved() ? "FORGET" : "PAIR", th->btn, th->btnText);
+    snprintf(title, sizeof(title), i18n::pick("HEART RATE: %s", "HARTSLAG: %s"),
+             hr::pairing() ? i18n::pick("scanning", "scannen")
+                           : hr::hasSaved() ? hrName : i18n::pick("not paired", "niet gekoppeld"));
+    cell(MC_HR, title, hr::pairing() ? "..." : hr::hasSaved() ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL"),
+         th->btn, th->btnText);
 
-    snprintf(title, sizeof(title), "SHELLY BUTTON: %s",
-             remote::pairing() ? "press it" : remote::hasSaved() ? remName : "not paired");
-    cell(MC_REMOTE, title, remote::pairing() ? "..." : remote::hasSaved() ? "FORGET" : "PAIR", th->btn, th->btnText);
+    snprintf(title, sizeof(title), i18n::pick("SHELLY BUTTON: %s", "SHELLY-KNOP: %s"),
+             remote::pairing() ? i18n::pick("press it", "druk knop")
+                               : remote::hasSaved() ? remName : i18n::pick("not paired", "niet gekoppeld"));
+    cell(MC_REMOTE, title, remote::pairing() ? "..." : remote::hasSaved() ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL"),
+         th->btn, th->btnText);
 
     bool ra = powerArmed(S_RESTART), pa = powerArmed(S_POWEROFF);
-    cell(MC_RESTART, "RESTART", ra ? "CONFIRM" : "TAP TWICE", ra ? th->warn : th->btn, ra ? th->bg : th->btnText);
-    cell(MC_POWER, "POWER OFF", pa ? "CONFIRM" : "TAP TWICE", pa ? th->warn : th->btn, pa ? th->bg : th->btnText);
+    cell(MC_RESTART, i18n::pick("RESTART", "HERSTART"),
+         ra ? i18n::pick("CONFIRM", "BEVESTIG") : i18n::pick("TAP TWICE", "TIK 2X"),
+         ra ? th->warn : th->btn, ra ? th->bg : th->btnText);
+    cell(MC_POWER, i18n::pick("POWER OFF", "UITSCHAKELEN"),
+         pa ? i18n::pick("CONFIRM", "BEVESTIG") : i18n::pick("TAP TWICE", "TIK 2X"),
+         pa ? th->warn : th->btn, pa ? th->bg : th->btnText);
 
     fb::push(c, 0, BAR_H);
 }
@@ -5629,25 +5717,25 @@ void handleRemote(remote::Event e) {
             goToScreen(Screen::Home);  // the PIP only shows on Home
             cyclePip();
             {
-                static const char* const names[] = {"Picture-in-picture off", "Camera", "Map"};
+                const char* const names[] = {i18n::pick("Picture-in-picture off", "Beeld-in-beeld uit"), "Camera", i18n::pick("Map", "Kaart")};
                 showHint(names[settings::get().pipMode % 3]);
             }
             break;
         case Event::Long:
             if (metrics::view().state == metrics::State::Running) {
                 metrics::stop();
-                showHint("Session stopped");
+                showHint(i18n::pick("Session stopped", "Sessie gestopt"));
             } else {
                 metrics::start();
-                showHint("Session started");
+                showHint(i18n::pick("Session started", "Sessie gestart"));
             }
             break;
         case Event::Hold:  // physical Shelly gesture, independent of touchscreen confirmation
             if (metrics::view().state == metrics::State::Stopped) {
                 metrics::reset();
-                showHint("Session reset");
+                showHint(i18n::pick("Session reset", "Sessie gewist"));
             } else if (metrics::view().state == metrics::State::Running) {
-                showHint("Stop the session to reset");
+                showHint(i18n::pick("Stop the session to reset", "Stop eerst de sessie om te wissen"));
             }
             break;
         case Event::DoubleLong: goToScreen(Screen::Home); break;
@@ -5658,7 +5746,7 @@ void handleRemote(remote::Event e) {
 
 void onWifiButton() {
     if (net::transferring() || mapjob::busy() || cloud::busy()) {
-        mapsui::message("Wait for the Wi-Fi transfer to finish");
+        mapsui::message(i18n::pick("Wait for the Wi-Fi transfer to finish", "Wacht tot de Wi-Fi-overdracht klaar is"));
         return;
     }
     if (net::setupActive()) {
@@ -5678,7 +5766,7 @@ void showChosenMap() {
     if (!mapdata::centerLatLon(mapCenterLat, mapCenterLon)) return;
     setScreen(Screen::Map);
     char msg[48];
-    snprintf(msg, sizeof(msg), "Map %s", mapdata::current().name);
+    snprintf(msg, sizeof(msg), i18n::pick("Map %s", "Kaart %s"), mapdata::current().name);
     showHint(msg);
     mapRedrawPending = true;
 }
@@ -5695,7 +5783,7 @@ void onMapsTap(int x, int y, const TapConfirm& previous) {
         case 2: mapsui::setView(mapsui::View::OnCard); break;
         case 3:
             if (separateWifiSetup() && x % BTN_W >= BTN_W / 2) {
-                if (mapjob::busy() || cloud::busy()) mapsui::message("Wait for the Wi-Fi transfer to finish");
+                if (mapjob::busy() || cloud::busy()) mapsui::message(i18n::pick("Wait for the Wi-Fi transfer to finish", "Wacht tot de Wi-Fi-overdracht klaar is"));
                 else if (pending.confirm(previous, Action::WifiSetup, millis())) net::startSetup(Serial);
             } else onWifiButton();
             break;
@@ -5807,9 +5895,9 @@ void onTap(int x, int y) {
         return;
     }
     if (editButtonHit(x, y)) {
-        if (race.live) return showHint("Stop the race to edit the course");
+        if (race.live) return showHint(i18n::pick("Stop the race to edit the course", "Stop de race om het traject te wijzigen"));
         segMapEdit = !segMapEdit;
-        showHint(segMapEdit ? "Drag a point to move it" : "Looking at the course");
+        showHint(segMapEdit ? i18n::pick("Drag a point to move it", "Versleep een punt om het te verplaatsen") : i18n::pick("Looking at the course", "Traject bekijken"));
         mapRedrawPending = true;
         forceRedraw = true;
         return;
@@ -5833,7 +5921,7 @@ void onTap(int x, int y) {
         if (raceStart.armed >= 0 && button <= 2) {
             if (button == 0) {
                 raceStart.skip();
-                showHint("Race cancelled");
+                showHint(i18n::pick("Race cancelled", "Race geannuleerd"));
                 forceRedraw = true;
             }
             return;
@@ -6249,10 +6337,10 @@ void loop() {
             M5.Display.setTextSize(1);
             M5.Display.setTextDatum(middle_center);
             M5.Display.setTextColor(th->fg, th->bg);
-            M5.Display.drawString("Writing firmware", W / 2, H / 2 - 28);
+            M5.Display.drawString(i18n::pick("Writing firmware", "Firmware schrijven"), W / 2, H / 2 - 28);
             M5.Display.setFont(&fonts::FreeSansBold18pt7b);
             M5.Display.setTextColor(th->label, th->bg);
-            M5.Display.drawString("Do not power off. OpenRowCoach will restart shortly.", W / 2, H / 2 + 34);
+            M5.Display.drawString(i18n::pick("Do not power off. OpenRowCoach will restart shortly.", "Laat het apparaat aan. OpenRowCoach start zo opnieuw op."), W / 2, H / 2 + 34);
         }
         return;
     }
@@ -6300,9 +6388,9 @@ void loop() {
     bool pairingNow = hr::pairing();
     if (wasPairing && !pairingNow) {
         char text[48];
-        if (hr::pairFound()) snprintf(text, sizeof(text), "Heart rate: %s", hr::get().name);
-        else if (hr::hasSaved()) snprintf(text, sizeof(text), "No new sensor - kept saved sensor");
-        else snprintf(text, sizeof(text), "No heart rate sensor found");
+        if (hr::pairFound()) snprintf(text, sizeof(text), i18n::pick("Heart rate: %s", "Hartslag: %s"), hr::get().name);
+        else if (hr::hasSaved()) snprintf(text, sizeof(text), "%s", i18n::pick("No new sensor - kept saved sensor", "Geen nieuwe sensor - huidige behouden"));
+        else snprintf(text, sizeof(text), "%s", i18n::pick("No heart rate sensor found", "Geen hartslagsensor gevonden"));
         showHint(text);
     }
     wasPairing = pairingNow;
@@ -6311,8 +6399,8 @@ void loop() {
     bool remotePairing = remote::pairing();
     if (wasRemotePairing && !remotePairing) {
         char text[48], n[24];
-        if (remote::hasSaved()) snprintf(text, sizeof(text), "Button paired: %s", remote::name(n, sizeof(n)));
-        else snprintf(text, sizeof(text), "No button press heard");
+        if (remote::hasSaved()) snprintf(text, sizeof(text), i18n::pick("Button paired: %s", "Knop gekoppeld: %s"), remote::name(n, sizeof(n)));
+        else snprintf(text, sizeof(text), "%s", i18n::pick("No button press heard", "Geen knopdruk ontvangen"));
         showHint(text);
     }
     wasRemotePairing = remotePairing;
@@ -6322,8 +6410,8 @@ void loop() {
         oars::View ov = oars::view();
         const auto& sensor = oarSensor(ov.seat[oarPairSeat], oarPairSide);
         char text[48];
-        snprintf(text, sizeof(text), "Seat %d %s: %s", oarPairSeat + 1, oarSideName(oarPairSide),
-                 sensor.paired ? sensor.idText : "no new stick heard");
+        snprintf(text, sizeof(text), i18n::pick("Seat %d %s: %s", "Plek %d %s: %s"), oarPairSeat + 1, oarSideName(oarPairSide),
+                 sensor.paired ? sensor.idText : i18n::pick("no new stick heard", "geen nieuwe stick gevonden"));
         showHint(text);
         oarPairSeat = -1;
     }
@@ -6417,7 +6505,7 @@ void loop() {
                             segments::inStartArea(raceStart.armed, g.lat, g.lon, RaceStart::LEAVE_M);
             if (raceStart.consume(segments::selected(), eligible, crossed, millis())) beginRace();
             else if (raceStart.armed < 0) {
-                showHint("Race disarmed");
+                showHint(i18n::pick("Race disarmed", "Autostart uit"));
                 forceRedraw = true;
             }
         }

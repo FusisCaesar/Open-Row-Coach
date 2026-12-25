@@ -1,4 +1,5 @@
 #include "net.h"
+#include "i18n.h"
 
 #include <DNSServer.h>
 #include <Preferences.h>
@@ -152,18 +153,24 @@ const char* PAGE_HEAD =
 
 void handleRoot() {
     String page = PAGE_HEAD;
-    page += "<h2>OpenRowCoach</h2><p>Choose the Wi-Fi network OpenRowCoach should use to download maps "
-            "(2.4 GHz only).</p><form method=post action=/save><label>Network</label>"
-            "<input name=s list=nets autocomplete=off required><datalist id=nets>";
+    page += "<h2>OpenRowCoach</h2><p>";
+    page += i18n::pick("Choose the Wi-Fi network OpenRowCoach should use to download maps (2.4 GHz only).",
+                       "Kies het Wi-Fi-netwerk waarmee OpenRowCoach kaarten downloadt (alleen 2,4 GHz).");
+    page += "</p><form method=post action=/save><label>";
+    page += i18n::pick("Network", "Netwerk");
+    page += "</label><input name=s list=nets autocomplete=off required><datalist id=nets>";
     int n = WiFi.scanComplete();
     for (int i = 0; i < n; i++) {
         String s = WiFi.SSID(i);
         if (s.length()) page += "<option value=\"" + htmlEscape(s) + "\">";
     }
-    page += "</datalist><label>Password</label><input name=p type=password autocomplete=off>"
-            "<button>Connect</button></form>";
+    page += "</datalist><label>";
+    page += i18n::pick("Password", "Wachtwoord");
+    page += "</label><input name=p type=password autocomplete=off><button>";
+    page += i18n::pick("Connect", "Verbinden");
+    page += "</button></form>";
     if (n > 0) {
-        page += "<p>Networks in range:<br>";
+        page += i18n::pick("<p>Networks in range:<br>", "<p>Netwerken binnen bereik:<br>");
         for (int i = 0; i < n && i < 15; i++) page += htmlEscape(WiFi.SSID(i)) + " (" + WiFi.RSSI(i) + " dBm)<br>";
         page += "</p>";
     }
@@ -180,9 +187,14 @@ void handleSave() {
         return;
     }
     String page = PAGE_HEAD;
-    page += "<h2>Connecting...</h2><p>OpenRowCoach is joining <b>" + htmlEscape(s) +
-            "</b>. Watch its screen: the top bar shows WIFI when it worked. This setup network then "
-            "closes; if the password was wrong, it stays open so you can try again.</p></body></html>";
+    page += i18n::pick("<h2>Connecting...</h2><p>OpenRowCoach is joining <b>",
+                       "<h2>Verbinden...</h2><p>OpenRowCoach maakt verbinding met <b>");
+    page += htmlEscape(s);
+    page += i18n::pick("</b>. Watch its screen: the top bar shows WIFI when it worked. This setup network then "
+                       "closes; if the password was wrong, it stays open so you can try again.",
+                       "</b>. Zodra WIFI boven in beeld staat, sluit dit instelnetwerk. "
+                       "Bij een onjuist wachtwoord blijft het open en kun je het opnieuw proberen.");
+    page += "</p></body></html>";
     server->send(200, "text/html", page);
     connect(s.c_str(), p.c_str(), Serial);
     connectFromPage = true;

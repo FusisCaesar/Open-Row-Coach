@@ -1,10 +1,12 @@
 #include "i18n.h"
+#include <atomic>
 
 namespace i18n {
 
 namespace {
 
-Lang lang = Lang::En;
+// Background transfers also format status messages in the selected language.
+std::atomic<Lang> lang{Lang::En};
 
 // One row per Id, one column per Lang. A blank cell falls back to English.
 const char* const TABLE[][static_cast<int>(Lang::Count)] = {
@@ -58,7 +60,7 @@ const char* const TABLE[][static_cast<int>(Lang::Count)] = {
     {"peak %d%%, sag %.2f g", "piek %d%%, dal %.2f g"},
     {"release dip %.2f g", "uitpikdip %.2f g"},
     {"speed peaks at %.1f s", "snelheid piekt na %.1f s"},
-    {"loses %.2f m/s before the blade is in", "verliest %.2f m/s voor de inpik"},
+    {"loses %.2f m/s before the blade is in", "verliest %.2f m/s voor het blad in het water ligt"},
     {"1 notch in the catch", "1 knik in de inpik"},
     {"%.0f notches in the catch", "%.0f knikken in de inpik"},
     {"best", "beste"},
@@ -95,13 +97,13 @@ const char* const TABLE[][static_cast<int>(Lang::Count)] = {
     {"SEATS", "PLEKKEN"},
     {"Line up arcs", "Uitlijnen"},
     {"OpenRowCoach: ZERO, then CONFIRM with oar at 90 degrees. AUTO relearns.",
-     "OpenRowCoach: ZERO, dan CONFIRM met de riem haaks op de boot. AUTO leert opnieuw."},
+     "OpenRowCoach: NUL, dan BEVESTIG met de riem haaks op de boot. AUTO leert opnieuw."},
     {"OpenRowCoach zero set for this seat", "OpenRowCoach op nul gezet voor deze plek"},
     {"OpenRowCoach: row 3 full strokes to align", "OpenRowCoach: 3 volle slagen om uit te lijnen"},
     {"No fresh oar signal", "Geen actueel signaal van de riem"},
-    {"Waiting for the oar sensors", "Wachten op de roeisensoren"},
+    {"Waiting for the oar sensors", "Wachten op de riemsensoren"},
     {"OARS", "RIEMEN"},
-    {"No oar sensors paired", "Geen roeisensoren gekoppeld"},
+    {"No oar sensors paired", "Geen riemsensoren gekoppeld"},
     {"English", "Nederlands"},
     {"OPEN", "OPENEN"},
     {"Auto-upload new sessions to Strava", "Nieuwe sessies automatisch naar Strava uploaden"},
@@ -153,10 +155,10 @@ void set(Lang next) {
     lang = next;
 }
 
-Lang current() { return lang; }
+Lang current() { return lang.load(); }
 
 const char* code() {
-    switch (lang) {
+    switch (current()) {
         case Lang::Nl: return "NL";
         default: return "EN";
     }
@@ -165,7 +167,7 @@ const char* code() {
 const char* tr(Id id) {
     int row = static_cast<int>(id);
     if (row < 0 || row >= static_cast<int>(Id::Count)) return "";
-    const char* s = TABLE[row][static_cast<int>(lang)];
+    const char* s = TABLE[row][static_cast<int>(current())];
     if (!s || !s[0]) s = TABLE[row][static_cast<int>(Lang::En)];
     return s ? s : "";
 }

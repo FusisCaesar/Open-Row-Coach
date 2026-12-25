@@ -132,17 +132,17 @@ void drawHeader() {
     cv.setTextColor(c.label);
     char title[32];
     if (stravaOpen) snprintf(title, sizeof(title), "Strava");
-    else if (editingName) snprintf(title, sizeof(title), "RENAME RECORDING");
-    else if (bulkOpen) snprintf(title, sizeof(title), "BULK UPLOAD");
-    else if (reviewNumber >= 0) snprintf(title, sizeof(title), "SESSION");
-    else snprintf(title, sizeof(title), "RECORDINGS (%d)", recordings::count());
+    else if (editingName) snprintf(title, sizeof(title), "%s", i18n::pick("RENAME RECORDING", "OPNAME HERNOEMEN"));
+    else if (bulkOpen) snprintf(title, sizeof(title), "%s", i18n::pick("BULK UPLOAD", "ALLES UPLOADEN"));
+    else if (reviewNumber >= 0) snprintf(title, sizeof(title), "%s", i18n::pick("SESSION", "SESSIE"));
+    else snprintf(title, sizeof(title), i18n::pick("RECORDINGS (%d)", "OPNAMES (%d)"), recordings::count());
     cv.drawString(title, 20, HEADER_H / 2);
     if (stravaOpen) return;
 
     int upNum = cloud::uploadingNumber();
     if (upNum >= 0) {
         char upMsg[64];
-        snprintf(upMsg, sizeof(upMsg), "Uploading S%04d... %d%%", upNum, cloud::progressPct());
+        snprintf(upMsg, sizeof(upMsg), i18n::pick("Uploading S%04d... %d%%", "S%04d uploaden... %d%%"), upNum, cloud::progressPct());
         cv.setTextDatum(middle_center);
         cv.setTextColor(c.accent);
         cv.drawString(upMsg, W / 2, HEADER_H / 2);
@@ -170,12 +170,12 @@ void drawHeader() {
             cv.setFont(&fonts::FreeSansBold12pt7b);
             cv.setTextDatum(middle_center);
             cv.setTextColor(c.bg);
-            cv.drawString("UPLOAD ALL", b.x + b.w / 2, b.y + b.h / 2);
+            cv.drawString(i18n::pick("UPLOAD ALL", "UPLOAD ALLES"), b.x + b.w / 2, b.y + b.h / 2);
         } else {
             cv.setFont(&fonts::FreeSans12pt7b);
             cv.setTextDatum(middle_right);
             cv.setTextColor(c.label);
-            cv.drawString("Sign in: Settings -> ACCOUNT", W - 20, HEADER_H / 2);
+            cv.drawString(i18n::pick("Sign in: Settings -> ACCOUNT", "Inloggen: Instellingen -> ACCOUNT"), W - 20, HEADER_H / 2);
         }
     }
 }
@@ -226,8 +226,8 @@ void refreshHistory() {
     checkedAthlete = false;
     confirmGeneration = 0;
     sending = false;
-    if (!cloud::isSignedIn()) message("Sign in under Settings -> ACCOUNT first");
-    else if (!net::connected() && !net::hasStoredNetwork()) message("Set up Wi-Fi under Settings -> WI-FI first");
+    if (!cloud::isSignedIn()) message(i18n::pick("Sign in under Settings -> ACCOUNT first", "Log eerst in onder Instellingen -> ACCOUNT"));
+    else if (!net::connected() && !net::hasStoredNetwork()) message(i18n::pick("Set up Wi-Fi under Settings -> WI-FI first", "Stel eerst Wi-Fi in onder Instellingen -> WI-FI"));
     else checkedAthlete = cloud::refreshStravaHistory();
     dirty = true;
 }
@@ -240,8 +240,9 @@ void drawList() {
         cv.setFont(&fonts::FreeSans12pt7b);
         cv.setTextColor(c.label);
         cv.setTextDatum(middle_left);
-        cv.drawString("No recordings yet. Press START on the main screen to record a session.", 24,
-                      HEADER_H + ROW_H / 2);
+        cv.drawString(i18n::pick("No recordings yet. Press START on the main screen to record a session.",
+                                 "Nog geen opnames. Druk op START op het hoofdscherm om een sessie op te nemen."),
+                      24, HEADER_H + ROW_H / 2);
     }
     for (int r = 0; r < recordings::count(); r++) {
         int y = HEADER_H + r * ROW_H - scroll;
@@ -254,12 +255,13 @@ void drawList() {
         cv.setFont(&fonts::FreeSansBold18pt7b);
         cv.setTextColor(c.fg);
         if (ri.label[0]) snprintf(a, sizeof(a), "%s", ri.label);
-        else snprintf(a, sizeof(a), "Session %d", ri.number);
+        else snprintf(a, sizeof(a), i18n::pick("Session %d", "Sessie %d"), ri.number);
         cv.drawString(a, 24, y + 30);
         cv.setFont(&fonts::FreeSans12pt7b);
         if (confirm) {
             cv.setTextColor(c.warn);
-            snprintf(b, sizeof(b), "Tap the red button again to delete this session");
+            snprintf(b, sizeof(b), "%s", i18n::pick("Tap the red button again to delete this session",
+                                                    "Tik nogmaals op de rode knop om deze sessie te verwijderen"));
         } else {
             char size[16], dur[16] = "";
             fmtBytes(size, sizeof(size), ri.bytes);
@@ -295,9 +297,10 @@ void tapList(int x, int y) {
         Rect b = {W - 210, 6, 194, HEADER_H - 12};
         if (cloud::isSignedIn() && refreshBtn().hit(x, y) && !cloud::busy()) refreshHistory();
         if (cloud::isSignedIn() && b.hit(x, y)) {
-            if (cloud::busy()) message("Wait for the current transfer to finish");
+            if (cloud::busy()) message(i18n::pick("Wait for the current transfer to finish", "Wacht tot de huidige overdracht klaar is"));
             else if (!net::connected() && !net::hasStoredNetwork()) {
-                message("Set up Wi-Fi under Settings -> WI-FI first");
+                message(i18n::pick("Set up Wi-Fi under Settings -> WI-FI first",
+                                   "Stel eerst Wi-Fi in onder Instellingen -> WI-FI"));
             } else {
                 bulkOpen = true;
                 bulkStopping = false;
@@ -314,7 +317,8 @@ void tapList(int x, int y) {
         if (!recordings::get(r, ri)) return;
         if (cloud::busy() && (renameBtn(r).hit(x, y) || deleteBtn(r).hit(x, y) || stravaBtn(r).hit(x, y))) {
             confirmIdx = -1;
-            message("Wait for the current transfer to finish");
+            message(i18n::pick("Wait for the current transfer to finish",
+                               "Wacht tot de huidige overdracht klaar is"));
         } else if (stravaBtn(r).hit(x, y)) {
             confirmIdx = -1;
             if (ri.ambiguous) message(i18n::tr(i18n::StravaConflict));
@@ -326,11 +330,14 @@ void tapList(int x, int y) {
         } else if (uploadBtn(r).hit(x, y)) {
             confirmIdx = -1;
             if (!cloud::isSignedIn()) {
-                message("Sign in under Settings -> ACCOUNT first");
+                message(i18n::pick("Sign in under Settings -> ACCOUNT first",
+                                   "Log eerst in onder Instellingen -> ACCOUNT"));
             } else if (!net::connected() && !net::hasStoredNetwork()) {
-                message("Connect Wi-Fi under Settings -> WIFI first");
+                message(i18n::pick("Connect Wi-Fi under Settings -> WIFI first",
+                                   "Verbind eerst Wi-Fi onder Instellingen -> WI-FI"));
             } else if (!cloud::uploadSession(ri.number)) {
-                message("Another upload is already running");
+                message(i18n::pick("Another upload is already running",
+                                   "Er loopt al een andere upload"));
             }
         } else if (renameBtn(r).hit(x, y)) {
             editingName = true;
@@ -340,7 +347,9 @@ void tapList(int x, int y) {
         } else if (deleteBtn(r).hit(x, y)) {
             if (confirmIdx == r && millis() < confirmUntil) {
                 confirmIdx = -1;
-                if (!recordings::remove(ri.number)) message("could not delete (recording in progress?)");
+                if (!recordings::remove(ri.number))
+                    message(i18n::pick("could not delete (recording in progress?)",
+                                       "kon niet verwijderen (opname bezig?)"));
                 else cloud::forgetSession(ri.number);
                 scroll = std::min(scroll, maxScroll());
             } else {
@@ -443,7 +452,7 @@ void openReview(int number) {
     revError = nullptr;
     reviewNumber = number;
     if (!review::load(number)) {
-        revError = "This recording has no data.";
+        revError = i18n::pick("This recording has no data.", "Deze opname heeft geen gegevens.");
     } else if (review::summary().hasGps) {
         fitReview();
         mapdata::update(revLat, revLon, true);  // the map file covering the track, if any
@@ -516,7 +525,7 @@ void drawGraphs(int x, int y, int w, int h) {
         drawGraph(x, y, w, gh, "SPLIT /500m", 100, 200, true, splitAt, c.accent, "1:40", "3:20");
         y += gh + gap;
     }
-    drawGraph(x, y, w, gh, "RATE spm", 14, 40, false, rateAt, c.ok, "14", "40");
+    drawGraph(x, y, w, gh, i18n::pick("RATE spm", "TEMPO spm"), 14, 40, false, rateAt, c.ok, "14", "40");
     y += gh + gap;
     if (hasHr) {
         float lo = 1000;
@@ -526,7 +535,7 @@ void drawGraphs(int x, int y, int w, int h) {
         char loText[8], hiText[8];
         snprintf(loText, sizeof(loText), "%d", l);
         snprintf(hiText, sizeof(hiText), "%d", hi);
-        drawGraph(x, y, w, gh, "HEART RATE bpm", l, hi, false, hrAt, c.warn, loText, hiText);
+        drawGraph(x, y, w, gh, i18n::pick("HEART RATE bpm", "HARTSLAG bpm"), l, hi, false, hrAt, c.warn, loText, hiText);
     }
 }
 
@@ -547,8 +556,8 @@ void drawLegend() {
     fmtSplit(a, sizeof(a), slow > 0 ? 500 / slow : 0);
     fmtSplit(b, sizeof(b), fast > 0 ? 500 / fast : 0);
     cv.setTextDatum(middle_left);
-    cv.drawString("slow", lx + 10, ly + 17);
-    cv.drawString("fast", lx + 236, ly + 17);
+    cv.drawString(i18n::pick("slow", "traag"), lx + 10, ly + 17);
+    cv.drawString(i18n::pick("fast", "snel"), lx + 236, ly + 17);
     cv.setTextDatum(top_center);
     cv.drawString(a, lx + 70, ly + 27);
     cv.drawString(b, lx + 230, ly + 27);
@@ -587,7 +596,9 @@ void drawReview() {
         cv.setFont(&fonts::FreeSansBold12pt7b);
         cv.setTextColor(c.warn);
         cv.setTextDatum(top_left);
-        cv.drawString("No GPS fix in this session: no track, distance or split.", 16, HEADER_H + 14);
+        cv.drawString(i18n::pick("No GPS fix in this session: no track, distance or split.",
+                                 "Geen GPS-fix in deze sessie: geen spoor, afstand of split."),
+                      16, HEADER_H + 14);
         drawGraphs(16, HEADER_H + 50, REV_MAP_W - 32, bodyH() - 62);
     }
 
@@ -598,7 +609,7 @@ void drawReview() {
     cv.setFont(&fonts::FreeSansBold18pt7b);
     cv.setTextColor(c.fg);
     if (s.label[0]) snprintf(a, sizeof(a), "%s", s.label);
-    else snprintf(a, sizeof(a), "Session %d", s.number);
+    else snprintf(a, sizeof(a), i18n::pick("Session %d", "Sessie %d"), s.number);
     cv.drawString(a, px, HEADER_H + 10);
     cv.setFont(&fonts::FreeSans12pt7b);
     cv.setTextColor(c.label);
@@ -630,23 +641,23 @@ void drawReview() {
         values[n++] = v;
     };
     if (s.hasGps) {
-        add("DISTANCE", dist);
-        add("TIME", dur);
-        add("AVG SPLIT", avg);
-        add("BEST 500 M", best);
-        add("AVG RATE", rate);
-        add("STROKES", strokes);
-        add("DIST/STROKE", dps);
-        add("MAX SPEED", vmax);
-        if (s.avgHr > 0) add("HR AVG / MAX", hrBoth);
+        add(i18n::pick("DISTANCE", "AFSTAND"), dist);
+        add(i18n::pick("TIME", "TIJD"), dur);
+        add(i18n::pick("AVG SPLIT", "GEM SPLIT"), avg);
+        add(i18n::pick("BEST 500 M", "BESTE 500 M"), best);
+        add(i18n::pick("AVG RATE", "GEM TEMPO"), rate);
+        add(i18n::pick("STROKES", "SLAGEN"), strokes);
+        add(i18n::pick("DIST/STROKE", "M / SLAG"), dps);
+        add(i18n::pick("MAX SPEED", "MAX SNELH"), vmax);
+        if (s.avgHr > 0) add(i18n::pick("HR AVG / MAX", "HS GEM / MAX"), hrBoth);
     } else {
-        add("TIME", dur);
-        add("AVG RATE", rate);
-        add("STROKES", strokes);
-        add("LAPS", laps);
+        add(i18n::pick("TIME", "TIJD"), dur);
+        add(i18n::pick("AVG RATE", "GEM TEMPO"), rate);
+        add(i18n::pick("STROKES", "SLAGEN"), strokes);
+        add(i18n::pick("LAPS", "RONDEN"), laps);
         if (s.avgHr > 0) {
-            add("AVG HR", hrAvg);
-            add("MAX HR", hrMax);
+            add(i18n::pick("AVG HR", "GEM HS"), hrAvg);
+            add(i18n::pick("MAX HR", "MAX HS"), hrMax);
         }
     }
     for (int i = 0; i < n; i++) {
@@ -686,7 +697,8 @@ void tapKeyboard(int x, int y) {
     osk::Result r = osk::tap(x, y, W, HEADER_H);
     if (r == osk::Result::Save) {
         bool ok = recordings::rename(editNumber, osk::text());
-        message(ok ? "recording renamed" : "could not rename (recording in progress?)");
+        message(ok ? i18n::pick("recording renamed", "opname hernoemd")
+                   : i18n::pick("could not rename (recording in progress?)", "kon niet hernoemen (opname bezig?)"));
         editingName = false;
     } else if (r == osk::Result::Cancel) {
         editingName = false;
@@ -738,19 +750,28 @@ void drawBulk() {
     cv.setTextDatum(top_left);
     char line[96];
     if (upNum >= 0) {
-        snprintf(line, sizeof(line), "Uploading S%04d... %d%%", upNum, cloud::progressPct());
+        snprintf(line, sizeof(line), i18n::pick("Uploading S%04d... %d%%", "S%04d uploaden... %d%%"), upNum, cloud::progressPct());
         cv.setTextColor(c.accent);
     } else if (busy) {
-        snprintf(line, sizeof(line), "Checking sessions, teams and boats...");
+        snprintf(line, sizeof(line), "%s", i18n::pick("Checking sessions, teams and boats...",
+                                                      "Sessies, ploegen en boten controleren..."));
         cv.setTextColor(c.label);
     } else if (pending > 0) {
-        snprintf(line, sizeof(line), "%d session%s ready to upload", pending, pending == 1 ? "" : "s");
+        snprintf(line, sizeof(line),
+                 pending == 1 ? i18n::pick("%d session ready to upload", "%d sessie klaar om te uploaden")
+                              : i18n::pick("%d sessions ready to upload", "%d sessies klaar om te uploaden"),
+                 pending);
         cv.setTextColor(c.ok);
     } else if (conflicts > 0) {
-        snprintf(line, sizeof(line), "No new sessions ready (%d name conflict%s)", conflicts, conflicts == 1 ? "" : "s");
+        snprintf(line, sizeof(line),
+                 conflicts == 1 ? i18n::pick("No new sessions ready (%d name conflict)",
+                                             "Geen nieuwe sessies klaar (%d naamconflict)")
+                                : i18n::pick("No new sessions ready (%d name conflicts)",
+                                             "Geen nieuwe sessies klaar (%d naamconflicten)"),
+                 conflicts);
         cv.setTextColor(c.warn);
     } else {
-        snprintf(line, sizeof(line), "All sessions are up to date");
+        snprintf(line, sizeof(line), "%s", i18n::pick("All sessions are up to date", "Alle sessies zijn up-to-date"));
         cv.setTextColor(c.label);
     }
     cv.drawString(line, 24, y);
@@ -793,17 +814,20 @@ void drawBulk() {
     cv.setFont(&fonts::FreeSansBold9pt7b);
     cv.setTextDatum(top_left);
     cv.setTextColor(c.label);
-    cv.drawString("TEAM", 24, y);
+    cv.drawString(i18n::pick("TEAM", "PLOEG"), 24, y);
     y += 22;
     int cx = 24;
     if (!picker) {
         cv.setFont(&fonts::FreeSans12pt7b);
         cv.setTextColor(c.label);
-        cv.drawString(cloud::hasContext() ? "No teams on your account (uploads stay personal)" : "Waiting for teams...",
+        cv.drawString(cloud::hasContext()
+                          ? i18n::pick("No teams on your account (uploads stay personal)",
+                                       "Geen ploegen op je account (uploads blijven persoonlijk)")
+                          : i18n::pick("Waiting for teams...", "Wachten op ploegen..."),
                       24, y + 6);
         y += 50;
     } else {
-        drawChip(cx, y, bottomY - 120, "Personal", meta.teamId == 0, 0, 0, 0);
+        drawChip(cx, y, bottomY - 120, i18n::pick("Personal", "Persoonlijk"), meta.teamId == 0, 0, 0, 0);
         for (int i = 0; i < picker->count; ++i) {
             const auto& t = picker->options[i];
             bool sel = (meta.teamId == t.id && meta.clubId == t.clubId);
@@ -818,10 +842,10 @@ void drawBulk() {
         cv.setFont(&fonts::FreeSansBold9pt7b);
         cv.setTextDatum(top_left);
         cv.setTextColor(c.label);
-        cv.drawString("BOAT", 24, y);
+        cv.drawString(i18n::pick("BOAT", "BOOT"), 24, y);
         y += 22;
         cx = 24;
-        drawChip(cx, y, bottomY - 70, "None", meta.boatId == 0, 1, 0, activeTeam.clubId);
+        drawChip(cx, y, bottomY - 70, i18n::pick("None", "Geen"), meta.boatId == 0, 1, 0, activeTeam.clubId);
         for (int i = 0; i < activeTeam.boatCount; ++i) {
             char bname[60];
             if (activeTeam.boats[i].extra[0])
@@ -837,7 +861,7 @@ void drawBulk() {
         cv.setFont(&fonts::FreeSansBold9pt7b);
         cv.setTextDatum(top_left);
         cv.setTextColor(c.label);
-        cv.drawString("ROWERS (TAP TO SELECT)", 24, y);
+        cv.drawString(i18n::pick("ROWERS (TAP TO SELECT)", "ROEIERS (TIK OM TE KIEZEN)"), 24, y);
         y += 22;
         cx = 24;
         for (int i = 0; i < activeTeam.memberCount; ++i) {
@@ -849,15 +873,17 @@ void drawBulk() {
 
     // Bottom action bar
     cv.drawFastHLine(0, bottomY - 10, W, c.dim);
-    drawBulkBtn({24, bottomY, 160, 56}, "BACK", false, true);
-    drawBulkBtn({200, bottomY, 180, 56}, "REFRESH", false, !busy);
+    drawBulkBtn({24, bottomY, 160, 56}, i18n::pick("BACK", "TERUG"), false, true);
+    drawBulkBtn({200, bottomY, 180, 56}, i18n::pick("REFRESH", "VERVERS"), false, !busy);
     if (upNum >= 0) {
-        drawBulkBtn({W - 304, bottomY, 280, 56}, bulkStopping ? "STOPPING..." : "STOP AFTER THIS", false,
-                    !bulkStopping);
+        drawBulkBtn({W - 304, bottomY, 280, 56},
+                    bulkStopping ? i18n::pick("STOPPING...", "STOPPEN...")
+                                 : i18n::pick("STOP AFTER THIS", "STOP NA DEZE"),
+                    false, !bulkStopping);
     } else {
         char upLbl[32];
-        if (pending > 0) snprintf(upLbl, sizeof(upLbl), "UPLOAD ALL (%d)", pending);
-        else snprintf(upLbl, sizeof(upLbl), "UPLOAD ALL");
+        if (pending > 0) snprintf(upLbl, sizeof(upLbl), i18n::pick("UPLOAD ALL (%d)", "UPLOAD ALLES (%d)"), pending);
+        else snprintf(upLbl, sizeof(upLbl), "%s", i18n::pick("UPLOAD ALL", "UPLOAD ALLES"));
         drawBulkBtn({W - 304, bottomY, 280, 56}, upLbl, true, !busy && pending > 0);
     }
 }

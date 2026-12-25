@@ -1,6 +1,7 @@
 #include "startup_oars.h"
 
 #include "hr.h"
+#include "i18n.h"
 #include "net.h"
 #include "oar_control.h"
 #include "oar_control_ui.h"
@@ -72,8 +73,26 @@ void choose(int index, bool flip = false, const oars::BoatPlan* preview = nullpt
     overview();
 }
 
+const char* boatName(const oars::Boat& boat) {
+    if (i18n::current() != Lang::Nl) return boat.name;
+    if (!boat.sculling) {
+        if (boat.seats == 2) return boat.cox ? "Twee met" : "Twee zonder";
+        if (boat.seats == 4) return boat.cox ? "Vier met" : "Vier zonder";
+        if (boat.seats == 8) return "Acht";
+        return "Eigen indeling";
+    }
+    switch (boat.seats) {
+        case 1: return boat.code[0] == 'C' ? "C-een" : "Skiff";
+        case 2: return boat.cox ? "Dubbel twee met" : "Dubbel twee";
+        case 3: return "Dubbel drie";
+        case 4: return boat.cox ? "Dubbel vier met" : "Dubbel vier";
+        case 5: return "Dubbel vijf";
+        default: return boat.name;
+    }
+}
+
 const char* sideName(Side s) {
-    return s == Side::Single ? "One oar" : s == Side::Port ? "Port" : "Starboard";
+    return s == Side::Single ? i18n::pick("One oar", "Een riem") : s == Side::Port ? i18n::pick("Port", "Bakboord") : i18n::pick("Starboard", "Stuurboord");
 }
 
 // Startup and Crew use the same 1280 x 564 content sprite.
@@ -125,9 +144,9 @@ struct Screen {
         button(box, label, true);
     }
     void boats(const oars::View& v) const {
-        text("Choose your boat", 30, 41, p.fg, 3, true);
-        button(SCULL, "Sculling  /  2 oars each", scullTab);
-        button(SWEEP, "Sweep  /  1 oar each", !scullTab);
+        text(i18n::pick("Choose your boat", "Kies je boot"), 30, 41, p.fg, 3, true);
+        button(SCULL, i18n::pick("Sculling  /  2 oars each", "Scullen / 2 riemen per roeier"), scullTab);
+        button(SWEEP, i18n::pick("Sweep  /  1 oar each", "Boordroeien / 1 riem per roeier"), !scullTab);
         int n = 0;
         for (int i = 1; i < oars::BOAT_COUNT; ++i) {
             const auto& boat = oars::BOATS[i];
@@ -136,14 +155,14 @@ struct Screen {
             bool selected = i == v.boat;
             panel(b, selected ? p.accent : p.btn);
             text(boat.code, b.cx(), b.y+33, selected ? p.bg : p.btnText, 2);
-            text(boat.name, b.cx(), b.y+76, selected ? p.bg : p.label);
+            text(boatName(boat), b.cx(), b.y+76, selected ? p.bg : p.label);
         }
-        if (v.hasCustom) button(tile(n), "Custom");
-        if (failed) text("Could not save the boat.", LEFT.cx(), LEFT.cy(), p.warn);
-        else text(v.hasKnownSensors ? "Choose a boat to review its sensors." : "You can add sensors after choosing a boat.",
+        if (v.hasCustom) button(tile(n), i18n::pick("Custom", "Eigen indeling"));
+        if (failed) text(i18n::pick("Could not save the boat.", "Boot opslaan mislukt."), LEFT.cx(), LEFT.cy(), p.warn);
+        else text(v.hasKnownSensors ? i18n::pick("Choose a boat to review its sensors.", "Kies een boot om de sensoren te zien.") : i18n::pick("You can add sensors after choosing a boat.", "Kies een boot en voeg sensoren toe."),
                   LEFT.cx(), LEFT.cy(), p.label);
-        if (v.boat || v.hasCustom) button(RIGHT, "Back");
-        else next(RIGHT, "Skip for now");
+        if (v.boat || v.hasCustom) button(RIGHT, i18n::pick("Back", "Terug"));
+        else next(RIGHT, i18n::pick("Skip for now", "Nu overslaan"));
     }
     void number(int x, int y, int seat, int r = 30) const {
         c.fillCircle(x, y, r, oars::SEAT_COLOR[seat]);
@@ -168,13 +187,13 @@ struct Screen {
                 for (int dx : {-6, 0, 6}) c.fillCircle(x+dx, y, 2, fg);
             } else c.drawWideLine(x-6, y, x+6, y, 3, fg);
         }
-        text(active ? "Active" : waiting ? "Checking..." : "Inactive", x+23, y, fg, 0, true);
+        text(active ? i18n::pick("Active", "Actief") : waiting ? i18n::pick("Checking...", "Controleren...") : i18n::pick("Inactive", "Inactief"), x+23, y, fg, 0, true);
     }
     void sensor(Box b, const oars::SensorView& s, bool full) const {
         bool preview = step == Step::Arrange;
         if (!s.paired) {
             panel(b, p.btn, !full && !preview);
-            text(full ? "Limit reached" : preview ? "Empty" : "+  Add sensor",
+            text(full ? i18n::pick("Limit reached", "Limiet bereikt") : preview ? i18n::pick("Empty", "Leeg") : i18n::pick("+  Add sensor", "+  Sensor toevoegen"),
                  b.cx(), b.cy(), full || preview ? p.label : p.accent, 1);
             return;
         }
@@ -202,23 +221,23 @@ struct Screen {
     }
     void distribution(const oars::Boat& boat) const {
         char buf[48];
-        text("Sensor order", 26, 36, p.fg, 3, true);
-        snprintf(buf, sizeof(buf), "%s   /   %s", boat.code, boat.name);
+        text(i18n::pick("Sensor order", "Sensorvolgorde"), 26, 36, p.fg, 3, true);
+        snprintf(buf, sizeof(buf), "%s   /   %s", boat.code, boatName(boat));
         text(buf, 28, 88, p.fg, 1, true);
         bool bySeat = plan.mode == oars::Distribution::SeatOrder;
-        button(SEAT_ORDER, "Keep seat order", bySeat);
-        button(ACTIVE_FIRST, "Active first", !bySeat);
-        text(failed ? "Could not save the boat." : bySeat ? "Match the lid labels," : "Use awake sensors first.",
+        button(SEAT_ORDER, i18n::pick("Keep seat order", "Plekken behouden"), bySeat);
+        button(ACTIVE_FIRST, i18n::pick("Active first", "Actieve eerst"), !bySeat);
+        text(failed ? i18n::pick("Could not save the boat.", "Boot opslaan mislukt.") : bySeat ? i18n::pick("Match the lid labels,", "Volg de deksellabels,") : i18n::pick("Use awake sensors first.", "Eerst actieve sensoren."),
              28, 304, failed ? p.warn : p.label, 0, true);
-        text(failed ? "Try again." : bySeat ? "even if asleep." : "Check their lid labels.",
+        text(failed ? i18n::pick("Try again.", "Probeer het opnieuw.") : bySeat ? i18n::pick("even if asleep.", "ook in slaapstand.") : i18n::pick("Check their lid labels.", "Controleer de labels."),
              28, 338, p.label, 0, true);
-        button(FLIP, "Back");
-        button(NEXT, "Use boat", true);
+        button(FLIP, i18n::pick("Back", "Terug"));
+        button(NEXT, i18n::pick("Use boat", "Boot kiezen"), true);
     }
     void dashboard(const oars::View& v, const List& list) const {
         if (v.custom) {
             // A manual configuration can mix rigs. Keep every stick accessible.
-            heading("Custom seats", "These assignments use a custom layout. Tap a sensor to manage it.");
+            heading(i18n::pick("Custom seats", "Eigen indeling"), i18n::pick("These assignments use a custom layout. Tap a sensor to manage it.", "Je gebruikt een eigen indeling. Tik op een sensor voor beheer."));
             for (int i = 0; i < list.count; ++i) {
                 const auto& e = list.rows[i];
                 Box b = customCard(i);
@@ -226,8 +245,8 @@ struct Screen {
                 number(b.x+48, b.cy(), e.seat);
                 text(sideName(e.side), b.x+162, b.cy(), p.btnText, 1);
             }
-            button(LEFT, "Change boat");
-            next(RIGHT, openSeat ? "Advanced seats" : "Continue");
+            button(LEFT, i18n::pick("Change boat", "Andere boot"));
+            next(RIGHT, openSeat ? i18n::pick("Advanced seats", "Plekken instellen") : i18n::pick("Continue", "Verder"));
             return;
         }
         const auto& boat = oars::BOATS[v.boat];
@@ -235,7 +254,7 @@ struct Screen {
         if (step == Step::Arrange) distribution(boat);
         else summary(boat, list, full);
         sideHeader(559, Side::Port);
-        text("Bow", HULL, 20, p.label, 1);
+        text(i18n::pick("Bow", "Boeg"), HULL, 20, p.label, 1);
         sideHeader(1085, Side::Starboard);
         const auto hull = setupHull(boat.seats);
         const auto& shell = p.bg == TFT_BLACK ? rowing::SHELL_NIGHT : rowing::SHELL_DAY;
@@ -264,45 +283,45 @@ struct Screen {
         if (boat.cox) {
             c.fillCircle(HULL, COX_Y, 9, shell.rail);
             c.fillCircle(HULL, COX_Y, 6, shell.deck);
-            text("Cox", HULL+60, COX_Y, p.label, 1);
+            text(i18n::pick("Cox", "Stuur"), HULL+60, COX_Y, p.label, 1);
         }
     }
     void summary(const oars::Boat& boat, const List& list, bool full) const {
         char buf[64];
-        text("Oar sensors", 26, 32, p.fg, 3, true);
-        snprintf(buf, sizeof(buf), "%s   /   %s", boat.code, boat.name);
+        text(i18n::pick("Oar sensors", "Riemsensoren"), 26, 32, p.fg, 3, true);
+        snprintf(buf, sizeof(buf), "%s   /   %s", boat.code, boatName(boat));
         text(buf, 28, 90, p.fg, 1, true);
-        snprintf(buf, sizeof(buf), "%s  /  %d %s", boat.sculling ? "Sculling" : "Sweep",
-                 boat.seats, boat.seats == 1 ? "rower" : "rowers");
+        snprintf(buf, sizeof(buf), "%s  /  %d %s", boat.sculling ? i18n::pick("Sculling", "Scullen") : i18n::pick("Sweep", "Boordroeien"),
+                 boat.seats, boat.seats == 1 ? i18n::pick("rower", "roeier") : i18n::pick("rowers", "roeiers"));
         text(buf, 28, 128, p.label, 0, true);
-        button(CHANGE_BOAT, "Change boat");
-        snprintf(buf, sizeof(buf), "%d of %d active", list.active, list.count);
-        text(list.count ? buf : "No sensors yet", 28, 270, p.fg, 2, true);
+        button(CHANGE_BOAT, i18n::pick("Change boat", "Andere boot"));
+        snprintf(buf, sizeof(buf), i18n::pick("%d of %d active", "%d van %d actief"), list.active, list.count);
+        text(list.count ? buf : i18n::pick("No sensors yet", "Geen sensoren"), 28, 270, p.fg, 2, true);
         const bool five = boat.positions() > oars::MAX_SENSORS;
         bool justReused = reused > 0 && millis() - started < 8000;
-        if (justReused) snprintf(buf, sizeof(buf), "Reused %d sensor%s.", reused, reused == 1 ? "" : "s");
-        text(failed ? "Could not switch sides." : justReused ? buf : five ? "Up to 8 sensors per boat." :
-             checking() && list.count ? "Checking for sensors..." :
-             list.active < list.count ? "Wake inactive sensors." : "Seat 1 is at the bow.",
+        if (justReused) snprintf(buf, sizeof(buf), i18n::pick("Reused %d sensor%s.", "%d sensor%s hergebruikt."), reused, reused == 1 ? "" : i18n::pick("s", "en"));
+        text(failed ? i18n::pick("Could not switch sides.", "Wisselen mislukt.") : justReused ? buf : five ? i18n::pick("Up to 8 sensors per boat.", "Max. 8 sensoren per boot.") :
+             checking() && list.count ? i18n::pick("Checking for sensors...", "Sensoren zoeken...") :
+             list.active < list.count ? i18n::pick("Wake inactive sensors.", "Wek inactieve sensoren.") : i18n::pick("Seat 1 is at the bow.", "Plek 1 is de boeg."),
              28, 319, failed ? p.warn : p.label, 0, true);
-        text(justReused ? "Check the lid labels." : openSeat ? "Tap a seat for setup." :
-             list.count < boat.positions() && !full ? "Tap + to add a sensor." : "Tap a sensor to manage it.",
+        text(justReused ? i18n::pick("Check the lid labels.", "Controleer de labels.") : openSeat ? i18n::pick("Tap a seat for setup.", "Tik op een plek.") :
+             list.count < boat.positions() && !full ? i18n::pick("Tap + to add a sensor.", "Tik op + voor een sensor.") : i18n::pick("Tap a sensor to manage it.", "Tik voor sensorbeheer."),
              28, 352, p.label, 0, true);
-        if (!boat.sculling) button(FLIP, "Swap sweep sides");
-        if (openSeat) button(NEXT, "Advanced seats", true);
-        else next(NEXT, "Continue");
+        if (!boat.sculling) button(FLIP, i18n::pick("Swap sweep sides", "Boorden wisselen"));
+        if (openSeat) button(NEXT, i18n::pick("Advanced seats", "Plekken instellen"), true);
+        else next(NEXT, i18n::pick("Continue", "Verder"));
     }
     void review() const {
         char buf[96];
-        heading("Check your sensor", "Compare the four characters with the ID on the stick before saving.");
+        heading(i18n::pick("Check your sensor", "Controleer je sensor"), i18n::pick("Compare the four characters with the ID on the stick before saving.", "Vergelijk de vier tekens met de ID op de stick voordat je opslaat."));
         snprintf(buf, sizeof(buf), "Sensor %04X", id);
         text(buf, 640, 205, p.accent, 3);
         number(461, 297, target.seat);
-        snprintf(buf, sizeof(buf), "Seat %d   /   %s", target.seat+1, sideName(target.blade));
+        snprintf(buf, sizeof(buf), i18n::pick("Seat %d   /   %s", "Plek %d   /   %s"), target.seat+1, sideName(target.blade));
         text(buf, 516, 297, p.fg, 2, true);
-        if (failed) text("Could not save this sensor. Cancel and check the seat.", 640, 412, p.warn);
-        button(LEFT, "Cancel");
-        button(RIGHT, "Save sensor", true);
+        if (failed) text(i18n::pick("Could not save this sensor. Cancel and check the seat.", "Opslaan mislukt. Annuleer en controleer de plek."), 640, 412, p.warn);
+        button(LEFT, i18n::pick("Cancel", "Annuleer"));
+        button(RIGHT, i18n::pick("Save sensor", "Sensor opslaan"), true);
     }
     void details(const Entry& e, const oars::View& v) const {
         const auto& s = *e.sensor;
@@ -312,34 +331,34 @@ struct Screen {
         text(buf, 640, 42, p.fg, 3);
         Side blade = e.side == Side::Single && !v.custom ? oars::BOATS[v.boat].blade(e.seat, v.mirrored) : e.side;
         number(438, 103, e.seat, 26);
-        snprintf(buf, sizeof(buf), "Seat %d   /   %s", e.seat+1, sideName(blade));
+        snprintf(buf, sizeof(buf), i18n::pick("Seat %d   /   %s", "Plek %d   /   %s"), e.seat+1, sideName(blade));
         text(buf, 640, 103, p.label);
-        button(LEFT, step == Step::Remove ? "Keep sensor" : "All sensors");
+        button(LEFT, step == Step::Remove ? i18n::pick("Keep sensor", "Sensor behouden") : i18n::pick("All sensors", "Alle sensoren"));
         if (step == Step::Remove) {
-            text("Remove this sensor from its seat?", 640, 213, p.fg, 2);
-            text("The stick keeps its control link and recordings. You can add it again later.", 640, 281, p.label);
-            if (failed) text("Could not remove this sensor. Try again.", 640, 323, p.warn);
-            button(CONFIRM_REMOVE, "Remove sensor", false, true);
+            text(i18n::pick("Remove this sensor from its seat?", "Sensor van deze plek verwijderen?"), 640, 213, p.fg, 2);
+            text(i18n::pick("The stick keeps its control link and recordings. You can add it again later.", "De stick behoudt zijn beheerkoppeling en opnames. Je kunt hem later weer toevoegen."), 640, 281, p.label);
+            if (failed) text(i18n::pick("Could not remove this sensor. Try again.", "Verwijderen mislukt. Probeer het opnieuw."), 640, 323, p.warn);
+            button(CONFIRM_REMOVE, i18n::pick("Remove sensor", "Sensor verwijderen"), false, true);
             return;
         }
-        button(REMOVE, "Remove");
-        if (openSeat) button(ADVANCED, "Seat setup");
+        button(REMOVE, i18n::pick("Remove", "Verwijderen"));
+        if (openSeat) button(ADVANCED, i18n::pick("Seat setup", "Plek instellen"));
         if (notice) text(notice, 640, 152, p.accent, 1);
         bool battery = s.online && s.battery >= 0;
         activity(battery ? 474 : 579, 212, s.online, checking(), p.fg, p.bg);
         if (battery) {
-            snprintf(buf, sizeof(buf), "Battery %d%%", s.battery);
+            snprintf(buf, sizeof(buf), i18n::pick("Battery %d%%", "Accu %d%%"), s.battery);
             text(buf, 740, 212, s.battery <= 25 ? p.warn : p.fg, 1);
         }
-        text(!s.online ? "Turn the stick on and bring it close. If charging, move it to wake it." :
-             !control.capable ? "Ready to row. Update the stick by USB to enable controls." :
-             control.linked ? "Ready to row. This Tab5 can also control the stick." :
-             "Ready to row. Link controls only if you want to change settings from the Tab5.", 640, 282, p.label);
-        text(!s.online ? "It will reconnect automatically. No need to add it again." :
-             control.capable && !control.linked ? "Compare the codes on both screens before approving." :
-             control.linked ? "Use Refresh in Manage to read the current settings." : "", 640, 335, p.label);
-        if (radioBusy()) text("Waiting for startup checks to finish...", RIGHT.cx(), RIGHT.cy(), p.label);
-        else if (s.online && control.capable) button(RIGHT, control.linked ? "Manage" : "Link controls", true);
+        text(!s.online ? i18n::pick("Turn the stick on and bring it close. If charging, move it to wake it.", "Zet de stick aan en houd hem dichtbij. Beweeg hem tijdens het laden om hem te wekken.") :
+             !control.capable ? i18n::pick("Ready to row. Update the stick by USB to enable controls.", "Klaar om te roeien. Werk de stick bij via USB voor bediening.") :
+             control.linked ? i18n::pick("Ready to row. This Tab5 can also control the stick.", "Klaar om te roeien. Deze Tab5 kan de stick ook bedienen.") :
+             i18n::pick("Ready to row. Link controls only if you want to change settings from the Tab5.", "Klaar om te roeien. Koppel voor beheer als je instellingen via de Tab5 wilt wijzigen."), 640, 282, p.label);
+        text(!s.online ? i18n::pick("It will reconnect automatically. No need to add it again.", "De stick maakt automatisch verbinding. Je hoeft hem niet opnieuw toe te voegen.") :
+             control.capable && !control.linked ? i18n::pick("Compare the codes on both screens before approving.", "Vergelijk de codes op beide schermen voordat je bevestigt.") :
+             control.linked ? i18n::pick("Use Refresh in Manage to read the current settings.", "Tik in Beheer op Ververs om de instellingen op te halen.") : "", 640, 335, p.label);
+        if (radioBusy()) text(i18n::pick("Waiting for startup checks to finish...", "Wachten op de opstartcontrole..."), RIGHT.cx(), RIGHT.cy(), p.label);
+        else if (s.online && control.capable) button(RIGHT, control.linked ? i18n::pick("Manage", "Beheer") : i18n::pick("Link controls", "Koppel voor beheer"), true);
     }
 };
 }  // namespace
@@ -389,7 +408,7 @@ bool update(bool pressed) {
             const auto v = oars::view();
             if (List(v).find(id)) {
                 oars::cancelIdentify();
-                notice = "Already saved on this Tab5";
+                notice = i18n::pick("Already saved on this Tab5", "Al opgeslagen op deze Tab5");
                 show(Step::Details);
             } else show(Step::Review);
         } else if (millis() - listeningSince >= 20000) {
@@ -408,7 +427,7 @@ void draw(M5Canvas& canvas, const Palette& colors) {
     drawn = true;
     if (oarcontrolui::visible()) {
         oarcontrolui::draw(canvas, colors, v, true);
-        if (oarcontrolui::canBack()) ui.button(BACK, "Back");
+        if (oarcontrolui::canBack()) ui.button(BACK, i18n::pick("Back", "Terug"));
         return;
     }
     switch (step) {
@@ -419,17 +438,17 @@ void draw(M5Canvas& canvas, const Palette& colors) {
         case Step::Retry: {
             bool retry = step == Step::Retry;
             bool ready = !radioBusy() && hr::diagnostics().scanning;
-            ui.heading(retry ? "No sensor found" : ready ? "Press the front button" : "Getting Bluetooth ready",
-                       retry ? "Check the stick is charged and switched on, then bring it closer." :
-                       ready ? "Briefly press A on just one stick. Release it without holding." :
-                       "Turn on your stick and hold it near the Tab5. Wait for the button prompt.");
+            ui.heading(retry ? i18n::pick("No sensor found", "Geen sensor gevonden") : ready ? i18n::pick("Press the front button", "Druk op de knop aan de voorkant") : i18n::pick("Getting Bluetooth ready", "Bluetooth voorbereiden"),
+                       retry ? i18n::pick("Check the stick is charged and switched on, then bring it closer.", "Controleer of de stick opgeladen is en aan staat. Houd hem dichterbij.") :
+                       ready ? i18n::pick("Briefly press A on just one stick. Release it without holding.", "Druk kort op A op slechts een stick. Laat meteen los.") :
+                       i18n::pick("Turn on your stick and hold it near the Tab5. Wait for the button prompt.", "Zet de stick aan en houd hem bij de Tab5. Wacht op de melding om te drukken."));
             ui.stick(ready && !retry);
             char buf[96];
-            snprintf(buf, sizeof(buf), "Seat %d  /  %s     -     If asleep, press once to wake it first.",
+            snprintf(buf, sizeof(buf), i18n::pick("Seat %d  /  %s     -     If asleep, press once to wake it first.", "Plek %d  /  %s     -     In slaapstand? Druk eerst eenmaal om de stick te wekken."),
                      target.seat+1, sideName(target.blade));
             ui.text(buf, 640, 403, colors.label);
-            ui.button(LEFT, "Cancel");
-            if (retry) ui.button(RIGHT, "Try again", true);
+            ui.button(LEFT, i18n::pick("Cancel", "Annuleer"));
+            if (retry) ui.button(RIGHT, i18n::pick("Try again", "Opnieuw"), true);
             break;
         }
         case Step::Review: ui.review(); break;
@@ -532,7 +551,7 @@ bool tap(int x, int y) {
             else if (right) {
                 if (!oars::saveIdentified(target.seat, target.side, id)) failed = true;
                 else {
-                    notice = "Sensor saved";
+                    notice = i18n::pick("Sensor saved", "Sensor opgeslagen");
                     started = millis();
                     show(Step::Details);
                 }

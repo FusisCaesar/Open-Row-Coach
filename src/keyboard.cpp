@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "i18n.h"
 #include "press_feedback.h"
 
 #include <ctype.h>
@@ -97,7 +98,7 @@ void draw(M5Canvas& cv, int top, const Palette& c, const char* action) {
     cv.setTextColor(TFT_DARKGREY);
     cv.setTextDatum(middle_right);
     char left[24];
-    if (kind == Kind::Secret) strcpy(left, reveal ? "HIDE" : "SHOW");
+    if (kind == Kind::Secret) strcpy(left, reveal ? i18n::pick("HIDE", "VERBERG") : i18n::pick("SHOW", "TOON"));
     else snprintf(left, sizeof(left), "%d / %d", (int)strlen(editText), editMax);
     cv.drawString(left, fx + fw - 20, fy + FIELD_H / 2);
     if (kind == Kind::Secret) press::outline(cv, width - 170, fy, 130, FIELD_H, 10);
@@ -110,13 +111,13 @@ void draw(M5Canvas& cv, int top, const Palette& c, const char* action) {
         char label[24];
         char code = keys[i].code;
         switch (code) {
-            case K_DEL: strcpy(label, "DELETE"); break;
+            case K_DEL: strcpy(label, i18n::pick("DELETE", "WIS")); break;
             case K_CAPS: strcpy(label, symbols ? "abc" : caps ? "abc" : "ABC"); break;
             case K_SYM: strcpy(label, symbols ? "abc" : "SYM"); break;
-            case K_CLEAR: strcpy(label, "CLR"); break;
-            case K_CANCEL: strcpy(label, "BACK"); break;
-            case K_SAVE: strlcpy(label, action, sizeof(label)); break;
-            case ' ': strcpy(label, "SPACE"); break;
+            case K_CLEAR: strcpy(label, i18n::pick("CLR", "LEEG")); break;
+            case K_CANCEL: strcpy(label, i18n::pick("BACK", "TERUG")); break;
+            case K_SAVE: strlcpy(label, action ? action : i18n::pick("SAVE", "OPSLAAN"), sizeof(label)); break;
+            case ' ': strcpy(label, i18n::pick("SPACE", "SPATIE")); break;
             default:
                 label[0] = caps && isalpha((unsigned char)code) ? toupper((unsigned char)code) : code;
                 label[1] = '\0';

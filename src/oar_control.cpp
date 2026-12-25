@@ -1,4 +1,5 @@
 #include "oar_control.h"
+#include "i18n.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -115,7 +116,7 @@ bool queue(const uint16_t* ids, int n, Action action, uint8_t hz) {
         state.busy = true;
         state.failed = false;
         state.percent = 0;
-        strlcpy(state.message, "Queued", sizeof(state.message));
+        strlcpy(state.message, i18n::pick("Queued", "In wachtrij"), sizeof(state.message));
     }
     cancelled = false;
     phase = Phase::Queued;
@@ -127,7 +128,7 @@ bool queue(const uint16_t* ids, int n, Action action, uint8_t hz) {
 // Stop scanning only for GAP connection initiation. While waiting for
 // approval, transferring or rebooting, keep receiving the other seats.
 const char* connectTo(Sensor& s, uint32_t timeout = 2500) {
-    if (!job.startScan()) return "Cannot start Bluetooth scan";
+    if (!job.startScan()) return i18n::pick("Cannot start Bluetooth scan", "Bluetooth-scan starten mislukt");
     Address target;
     uint32_t start = millis();
     while (!cancelled) {
@@ -139,15 +140,15 @@ const char* connectTo(Sensor& s, uint32_t timeout = 2500) {
                 break;
             }
         }
-        if (millis() - start >= timeout) return "Stick offline - wake it and retry";
+        if (millis() - start >= timeout) return i18n::pick("Stick offline - wake it and retry", "Stick offline - wek hem en probeer opnieuw");
         delay(25);
     }
-    if (cancelled) return "Cancelled";
-    if (!job.stopScan()) return "Cannot pause Bluetooth scan";
+    if (cancelled) return i18n::pick("Cancelled", "Geannuleerd");
+    if (!job.stopScan()) return i18n::pick("Cannot pause Bluetooth scan", "Bluetooth-scan pauzeren mislukt");
     bool ok = oarclient::connect(target.bytes, target.type);
     job.startScan();
     if (ok) return nullptr;
-    return *oarclient::error() ? oarclient::error() : "Connection failed";
+    return *oarclient::error() ? oarclient::error() : i18n::pick("Connection failed", "Verbinding mislukt");
 }
 
 void publish(Sensor& s, const Reply& r) {
@@ -165,16 +166,16 @@ void publish(Sensor& s, const Reply& r) {
 // Authenticate before issuing a request. The first connection after
 // enrollment may only query identity, never change settings or firmware.
 const char* exchange(Sensor& s, Credential& cred, Action action, Reply& reply) {
-    if (!cred.hardware && action != Action::Status) return "Refresh stick identity first";
+    if (!cred.hardware && action != Action::Status) return i18n::pick("Refresh stick identity first", "Ververs eerst de stickgegevens");
     if (!oarclient::secure(cred.key)) return oarclient::error();
     Request req{action, s.id, job.hz, esp_random()};
     auto& stream = oarclient::channel();
     if (cancelled || !stream.send(&req, sizeof(req)) || !stream.receive(&reply, sizeof(reply)))
-        return "No acknowledgement - refresh status";
-    if (!matches(req, reply, cred.hardware)) return "Wrong sensor or unexpected reply";
+        return i18n::pick("No acknowledgement - refresh status", "Geen bevestiging - ververs de status");
+    if (!matches(req, reply, cred.hardware)) return i18n::pick("Wrong sensor or unexpected reply", "Verkeerde sensor of onverwacht antwoord");
     if (!cred.hardware) {
         cred.hardware = reply.hardware;
-        if (!credential(s.id, Storage::Write, cred)) return "Cannot save stick identity";
+        if (!credential(s.id, Storage::Write, cred)) return i18n::pick("Cannot save stick identity", "Stickgegevens opslaan mislukt");
     }
     publish(s, reply);
     return reply.error[0] ? reply.error : nullptr;
@@ -182,16 +183,16 @@ const char* exchange(Sensor& s, Credential& cred, Action action, Reply& reply) {
 
 const char* enroll(Sensor& s, Credential& cred) {
     if (auto err = connectTo(s)) return err;
-    report(s, "Compare the numbers on both screens");
+    report(s, i18n::pick("Compare the numbers on both screens", "Vergelijk de codes op beide schermen"));
     esp_fill_random(cred.key, sizeof(cred.key));
     if (!oarclient::enroll(cred.key)) return oarclient::error();
-    if (!credential(s.id, Storage::Write, cred)) return "Cannot save key - unlink on stick";
+    if (!credential(s.id, Storage::Write, cred)) return i18n::pick("Cannot save key - unlink on stick", "Sleutel niet opgeslagen - ontkoppel op de stick");
     {
         Guard lock;
         s.state.linked = true;
     }
     oarclient::disconnect();
-    report(s, "Checking identity");
+    report(s, i18n::pick("Checking identity", "Identiteit controleren"));
     return nullptr;
 }
 
@@ -208,27 +209,27 @@ struct Session {
     }
 
     const char* acknowledge(uint32_t expected) {
-        if (!oarclient::channel().receive(&ack, sizeof(ack))) return "Transfer interrupted - refresh before retry";
+        if (!oarclient::channel().receive(&ack, sizeof(ack))) return i18n::pick("Transfer interrupted - refresh before retry", "Overdracht onderbroken - ververs eerst");
         if (accepted(ack, expected)) return nullptr;
         ack.error[sizeof(ack.error) - 1] = 0;
-        return ack.error[0] ? ack.error : "Unexpected transfer offset";
+        return ack.error[0] ? ack.error : i18n::pick("Unexpected transfer offset", "Onverwachte positie in overdracht");
     }
 
     const char* install(Sensor& s) {
-        report(s, "Verifying SD package");
+        report(s, i18n::pick("Verifying SD package", "SD-pakket controleren"));
         oarpkg::Header header{};
         fileOpen = oarcache::open(header);
-        if (!fileOpen || strcmp(header.version, job.version)) return "Package missing or changed - download again";
+        if (!fileOpen || strcmp(header.version, job.version)) return i18n::pick("Package missing or changed - download again", "Pakket ontbreekt of is gewijzigd - download opnieuw");
         if (auto err = connectTo(s)) return err;
         if (auto err = exchange(s, cred, Action::Update, reply)) return err;
         const auto tab = metrics::view();
         if (!canInstall(!reply.calibration, reply.ota, tab.battery, reply.battery,
                         tab.state == metrics::State::Running || logger::sessionOpen()))
-            return "Check firmware type, recording and both batteries (25% min)";
-        if (!oarpkg::newer(header.version, reply.version)) return "No newer compatible version";
-        report(s, "Installing");
+            return i18n::pick("Check firmware type, recording and both batteries (25% min)", "Controleer firmware, opname en beide accu's (min. 25%)");
+        if (!oarpkg::newer(header.version, reply.version)) return i18n::pick("No newer compatible version", "Geen nieuwere geschikte versie");
+        report(s, i18n::pick("Installing", "Installeren"));
         auto& stream = oarclient::channel();
-        if (cancelled || !stream.send(&header, sizeof(header))) return "Cannot send update header";
+        if (cancelled || !stream.send(&header, sizeof(header))) return i18n::pick("Cannot send update header", "Updategegevens versturen mislukt");
         if (auto err = acknowledge(0)) return err;
         uint8_t data[CHUNK];
         for (uint32_t offset = 0; offset < header.size;) {
@@ -236,25 +237,25 @@ struct Session {
                 auto live = metrics::view();
                 if (!canInstall(!reply.calibration, reply.ota, live.battery, reply.battery,
                                 live.state == metrics::State::Running || logger::sessionOpen()))
-                    return "Transfer stopped - check Tab5 battery and recording";
+                    return i18n::pick("Transfer stopped - check Tab5 battery and recording", "Overdracht gestopt - controleer Tab5-accu en opname");
             }
             size_t n = min((size_t)(header.size - offset), CHUNK);
-            if (cancelled || !oarcache::read(data, n)) return "Cannot read SD package";
-            if (!stream.send(&offset, sizeof(offset)) || !stream.send(data, n)) return "Transfer interrupted";
+            if (cancelled || !oarcache::read(data, n)) return i18n::pick("Cannot read SD package", "SD-pakket lezen mislukt");
+            if (!stream.send(&offset, sizeof(offset)) || !stream.send(data, n)) return i18n::pick("Transfer interrupted", "Overdracht onderbroken");
             offset += n;
             if (auto err = acknowledge(offset)) return err;
             Guard lock;
             s.state.percent = (int)(99ULL * offset / header.size);
         }
         oarclient::disconnect();
-        report(s, "Waiting for restart");
+        report(s, i18n::pick("Waiting for restart", "Wachten op herstart"));
         {
             Guard lock;
             s.addr.seen = 0;
         }
-        if (connectTo(s, 20000)) return "Restart not confirmed - refresh status";
+        if (connectTo(s, 20000)) return i18n::pick("Restart not confirmed - refresh status", "Herstart niet bevestigd - ververs de status");
         if (auto err = exchange(s, cred, Action::Status, reply)) return err;
-        if (strcmp(reply.version, header.version)) return "Version mismatch - possible rollback";
+        if (strcmp(reply.version, header.version)) return i18n::pick("Version mismatch - possible rollback", "Versie wijkt af - mogelijk teruggezet");
         Guard lock;
         s.state.percent = 100;
         return nullptr;
@@ -263,7 +264,7 @@ struct Session {
     const char* execute(Sensor& s) {
         if (job.action == Action::Link) {
             if (auto err = enroll(s, cred)) return err;
-        } else if (!credential(s.id, Storage::Read, cred)) return "Link this stick first";
+        } else if (!credential(s.id, Storage::Read, cred)) return i18n::pick("Link this stick first", "Koppel eerst deze stick");
         if (job.action == Action::Update) return install(s);
         if (auto err = connectTo(s)) return err;
         return exchange(s, cred, job.action == Action::Link ? Action::Status : job.action, reply);
@@ -274,17 +275,17 @@ void worker(void*) {
     for (int i = 0; i < job.count; ++i) {
         auto& s = *job.targets[i];
         if (cancelled) {
-            report(s, "Cancelled", true, true);
+            report(s, i18n::pick("Cancelled", "Geannuleerd"), true, true);
             continue;
         }
         current = s.id;
-        report(s, "Connecting");
+        report(s, i18n::pick("Connecting", "Verbinden"));
         Session session;
         auto err = session.execute(s);
-        const char* success = job.action == Action::Shutdown ? "Shutdown acknowledged" :
-                              job.action == Action::Update ? "Updated and verified" :
-                              job.action == Action::Link ? "Linked" : "Confirmed";
-        if (err && cancelled) err = "Cancelled - refresh status";
+        const char* success = job.action == Action::Shutdown ? i18n::pick("Shutdown acknowledged", "Uitschakelen bevestigd") :
+                              job.action == Action::Update ? i18n::pick("Updated and verified", "Bijgewerkt en gecontroleerd") :
+                              job.action == Action::Link ? i18n::pick("Linked", "Gekoppeld") : i18n::pick("Confirmed", "Bevestigd");
+        if (err && cancelled) err = i18n::pick("Cancelled - refresh status", "Geannuleerd - ververs de status");
         report(s, err ? err : success, err != nullptr, true);
         current = 0;
     }
@@ -353,19 +354,19 @@ void service(bool radioReady, bool (*scanStart)(), bool (*scanStop)()) {
     if (job.action == Action::Unlink) {
         auto& s = *job.targets[0];
         Credential cred;
-        if (!credential(s.id, Storage::Remove, cred)) report(s, "Cannot remove link", true, true);
+        if (!credential(s.id, Storage::Remove, cred)) report(s, i18n::pick("Cannot remove link", "Ontkoppelen mislukt"), true, true);
         else {
             Guard lock;
             bool capable = s.state.capable;
             s.state = {};
             s.state.capable = capable;
-            strlcpy(s.state.message, "Unlinked here - also unlink on stick", sizeof(s.state.message));
+            strlcpy(s.state.message, i18n::pick("Unlinked here - also unlink on stick", "Hier ontkoppeld - ontkoppel ook op de stick"), sizeof(s.state.message));
         }
     } else if (radioReady && xTaskCreate(worker, "oar-link", 12288, nullptr, 1, nullptr) == pdPASS) {
         while (phase != Phase::Done) delay(20);
     } else {
         for (int i = 0; i < job.count; ++i)
-            report(*job.targets[i], radioReady ? "Not enough memory" : "Bluetooth unavailable", true, true);
+            report(*job.targets[i], radioReady ? i18n::pick("Not enough memory", "Onvoldoende geheugen") : i18n::pick("Bluetooth unavailable", "Bluetooth niet beschikbaar"), true, true);
     }
     phase = Phase::Idle;
 #endif

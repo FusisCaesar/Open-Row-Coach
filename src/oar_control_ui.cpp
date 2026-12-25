@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "i18n.h"
 #include "logger.h"
 #include "metrics.h"
 #include "net.h"
@@ -55,7 +56,9 @@ void show(Page next) {
 }
 
 const char* name(Side s) {
-    return s == Side::Port ? "PORT" : s == Side::Starboard ? "STARBOARD" : "SINGLE";
+    return s == Side::Port ? i18n::pick("PORT", "BAKBOORD")
+         : s == Side::Starboard ? i18n::pick("STARBOARD", "STUURBOORD")
+                                : i18n::pick("SINGLE", "RIEM");
 }
 
 struct Sensor {
@@ -71,15 +74,15 @@ struct Sensor {
     bool canPower() const { return ready() && status.known && !recording(); }
     const char* blocked(const oarcache::View& cache) const {
         if (!online) return "Offline";
-        if (!status.capable) return "Telemetry only - upgrade via USB";
-        if (!status.linked) return "Link in Management";
-        if (!status.known) return "Refresh in Management";
-        if (status.calibration) return "Calibration build - USB only";
-        if (!status.ota) return "Incompatible firmware";
-        if (!cache.ready) return "No verified update on SD";
-        if (!oarpkg::newer(cache.cached, status.version)) return "No newer version on SD";
-        if (battery < 0 || battery > 100) return "Battery unknown";
-        if (battery < 25) return "Charge stick to at least 25%";
+        if (!status.capable) return i18n::pick("Telemetry only - upgrade via USB", "Alleen telemetrie - update via USB");
+        if (!status.linked) return i18n::pick("Link in Management", "Koppel in Beheer");
+        if (!status.known) return i18n::pick("Refresh in Management", "Ververs in Beheer");
+        if (status.calibration) return i18n::pick("Calibration build - USB only", "Kalibratie-versie - alleen USB");
+        if (!status.ota) return i18n::pick("Incompatible firmware", "Niet-compatibele firmware");
+        if (!cache.ready) return i18n::pick("No verified update on SD", "Geen geverifieerde update op SD");
+        if (!oarpkg::newer(cache.cached, status.version)) return i18n::pick("No newer version on SD", "Geen nieuwere versie op SD");
+        if (battery < 0 || battery > 100) return i18n::pick("Battery unknown", "Accu onbekend");
+        if (battery < 25) return i18n::pick("Charge stick to at least 25%", "Laad stick op tot minstens 25%");
         return nullptr;
     }
 };
@@ -112,14 +115,15 @@ struct Snapshot {
         rows[count++] = {i, which, sensor.id, sensor.online, battery, v};
     }
     const char* blocked() const {
-        if (recording) return "Stop the Tab5 session first";
-        if (!logger::sdReady()) return "No SD card";
-        if (cache.busy) return "Downloading to SD...";
-        if (!idle) return "Bluetooth busy";
-        if (net::transferring() || net::scanning() || net::setupActive()) return "Wait for Wi-Fi activity to finish";
-        if (!cache.ready) return "Download on Wi-Fi to install offline";
-        if (tab.battery == -1) return "Checking Tab5 battery";
-        if (tab.battery != -2 && tab.battery < 25) return "Charge Tab5 to at least 25%";
+        if (recording) return i18n::pick("Stop the Tab5 session first", "Stop eerst de Tab5-sessie");
+        if (!logger::sdReady()) return i18n::pick("No SD card", "Geen SD-kaart");
+        if (cache.busy) return i18n::pick("Downloading to SD...", "Downloaden naar SD...");
+        if (!idle) return i18n::pick("Bluetooth busy", "Bluetooth bezig");
+        if (net::transferring() || net::scanning() || net::setupActive())
+            return i18n::pick("Wait for Wi-Fi activity to finish", "Wacht tot Wi-Fi klaar is");
+        if (!cache.ready) return i18n::pick("Download on Wi-Fi to install offline", "Download via Wi-Fi om offline te installeren");
+        if (tab.battery == -1) return i18n::pick("Checking Tab5 battery", "Tab5-accu controleren");
+        if (tab.battery != -2 && tab.battery < 25) return i18n::pick("Charge Tab5 to at least 25%", "Laad Tab5 op tot minstens 25%");
         return nullptr;
     }
     bool canDownload() const {
@@ -151,44 +155,56 @@ void drawControls(M5Canvas& c, const Palette& p, const Snapshot& f, const Sensor
     const auto& v = s.status;
     char buf[100];
     text(c, 24, 112, 190, s.online ? p.ok : p.warn, s.online ? "ONLINE" : "OFFLINE", true);
-    snprintf(buf, sizeof(buf), "Battery   %d%%", s.battery);
-    text(c, 236, 112, 240, p.fg, s.battery >= 0 ? buf : "Battery   --", true);
+    snprintf(buf, sizeof(buf), i18n::pick("Battery   %d%%", "Accu   %d%%"), s.battery);
+    text(c, 236, 112, 240, p.fg, s.battery >= 0 ? buf : i18n::pick("Battery   --", "Accu   --"), true);
     snprintf(buf, sizeof(buf), "Firmware   %s", v.known ? v.version : "--");
     text(c, 490, 112, 488, p.fg, buf, true);
-    text(c, 996, 112, 260, v.linked ? p.ok : p.label, v.linked ? "LINKED" : "NOT LINKED", true);
+    text(c, 996, 112, 260, v.linked ? p.ok : p.label,
+         v.linked ? i18n::pick("LINKED", "GEKOPPELD") : i18n::pick("NOT LINKED", "NIET GEKOPPELD"), true);
     for (int y = 139; y <= 499; y += 90) c.drawFastHLine(24, y, 1232, p.dim);
     const bool ready = f.idle && s.ready();
     const bool control = ready && v.known;
     const bool link = f.idle && !f.recording && (v.linked || (s.online && v.capable));
-    text(c, 24, 166, 680, p.fg, "Control link", true);
-    text(c, 24, 201, 680, p.label, !s.online ? "Wake the stick and bring it near the Tab5." :
-         !v.capable ? "Telemetry only. Install control firmware once via USB." :
-         v.linked ? "Refresh to read current settings from the stick." :
-                    "Link once. Compare the code on both screens.");
-    REFRESH.draw(c, p, "REFRESH", ready);
-    LINK.draw(c, p, v.linked ? "UNLINK LOCALLY" : "LINK", link, !v.linked);
-    snprintf(buf, sizeof(buf), "Broadcast rate   %u Hz", unsigned(v.hz));
-    text(c, 24, 256, 492, p.fg, v.known && v.hz ? buf : "Broadcast rate   --", true);
-    text(c, 24, 291, 492, p.label, "Saved on the stick. IMU stays at 100 Hz.");
+    text(c, 24, 166, 680, p.fg, i18n::pick("Control link", "Beheerkoppeling"), true);
+    text(c, 24, 201, 680, p.label,
+         !s.online ? i18n::pick("Wake the stick and bring it near the Tab5.", "Wek de stick en houd hem bij de Tab5.")
+         : !v.capable ? i18n::pick("Telemetry only. Install control firmware once via USB.",
+                                   "Alleen telemetrie. Installeer eenmalig beheerfirmware via USB.")
+         : v.linked ? i18n::pick("Refresh to read current settings from the stick.",
+                                 "Ververs om de huidige instellingen van de stick te lezen.")
+                    : i18n::pick("Link once. Compare the code on both screens.",
+                                 "Koppel eenmalig. Vergelijk de code op beide schermen."));
+    REFRESH.draw(c, p, i18n::pick("REFRESH", "VERVERS"), ready);
+    LINK.draw(c, p, v.linked ? i18n::pick("UNLINK LOCALLY", "ONTKOPPEL LOKAAL") : i18n::pick("LINK", "KOPPEL"), link, !v.linked);
+    snprintf(buf, sizeof(buf), i18n::pick("Broadcast rate   %u Hz", "Zendsnelheid   %u Hz"), unsigned(v.hz));
+    text(c, 24, 256, 492, p.fg, v.known && v.hz ? buf : i18n::pick("Broadcast rate   --", "Zendsnelheid   --"), true);
+    text(c, 24, 291, 492, p.label, i18n::pick("Saved on the stick. IMU stays at 100 Hz.",
+                                              "Opgeslagen op de stick. IMU blijft op 100 Hz."));
     for (int i = 0; i < 3; ++i) {
         int hz = 20 + i*10;
         snprintf(buf, sizeof(buf), "%d Hz", hz);
         RATE[i].draw(c, p, buf, control, hz == v.hz);
     }
     if (v.known && v.calibration) {
-        snprintf(buf, sizeof(buf), "Calibration recorder   %s", v.recorder);
+        snprintf(buf, sizeof(buf), i18n::pick("Calibration recorder   %s", "Kalibratie-opname   %s"), v.recorder);
         text(c, 24, 346, 680, p.fg, buf, true);
-        text(c, 24, 381, 680, p.label, "Retrieve recordings and update this build via USB.");
+        text(c, 24, 381, 680, p.label, i18n::pick("Retrieve recordings and update this build via USB.",
+                                                  "Haal opnames op en update deze versie via USB."));
         START.draw(c, p, "START", control && !strcmp(v.recorder, "READY"));
-        STOP.draw(c, p, "STOP & SAVE", control && s.recording());
+        STOP.draw(c, p, i18n::pick("STOP & SAVE", "STOP & OPSLAAN"), control && s.recording());
     } else {
-        text(c, 24, 364, 940, p.label, "Start and Stop & save require the sticks3_cal firmware.");
+        text(c, 24, 364, 940, p.label, i18n::pick("Start and Stop & save require the sticks3_cal firmware.",
+                                                  "Start en Stop & opslaan vereisen de sticks3_cal-firmware."));
     }
-    text(c, 24, 454, 930, p.label, f.recording || s.recording() ? "Stop recording before powering off." :
-         "Power off this stick only. Use its power button to turn it back on.");
-    POWER.draw(c, p, "POWER OFF", f.idle && !f.recording && s.canPower());
+    text(c, 24, 454, 930, p.label,
+         f.recording || s.recording()
+             ? i18n::pick("Stop recording before powering off.", "Stop eerst de opname voor het uitschakelen.")
+             : i18n::pick("Power off this stick only. Use its power button to turn it back on.",
+                          "Schakel alleen deze stick uit. Gebruik de aan/uit-knop om hem weer aan te zetten."));
+    POWER.draw(c, p, i18n::pick("POWER OFF", "UITSCHAKELEN"), f.idle && !f.recording && s.canPower());
     text(c, 24, 531, 1232, notice || v.failed ? p.warn : v.busy ? p.accent : p.fg,
-         notice ? notice : v.message[0] ? v.message : "Select Firmware for offline updates.");
+         notice ? notice : v.message[0] ? v.message : i18n::pick("Select Firmware for offline updates.",
+                                                                  "Kies Firmware voor offline updates."));
 }
 
 void drawPrompt(M5Canvas& c, const Palette& p, const Snapshot& f, const Sensor& s) {
@@ -196,8 +212,11 @@ void drawPrompt(M5Canvas& c, const Palette& p, const Snapshot& f, const Sensor& 
     c.setTextDatum(middle_center);
     c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextColor(p.fg);
-    c.drawString(link ? "Check the code on the stick" : power ? "Power off this stick?" :
-                 "Remove this control link from the Tab5?", 640, 152);
+    c.drawString(link ? i18n::pick("Check the code on the stick", "Controleer de code op de stick")
+                 : power ? i18n::pick("Power off this stick?", "Deze stick uitschakelen?")
+                         : i18n::pick("Remove this control link from the Tab5?",
+                                      "Beheerkoppeling van de Tab5 verwijderen?"),
+                 640, 152);
     shownCode = link && !approved ? oarctl::code(id) : -1;
     char buf[32];
     if (shownCode >= 0) snprintf(buf, sizeof(buf), "%06d", shownCode);
@@ -207,15 +226,25 @@ void drawPrompt(M5Canvas& c, const Palette& p, const Snapshot& f, const Sensor& 
     c.drawString(buf, 640, 232);
     c.setFont(&fonts::FreeSans12pt7b);
     c.setTextColor(p.label);
-    c.drawString(link ? (approved ? "Press A on the stick to finish linking." :
-                 shownCode < 0 ? "Waiting for a code from the stick..." :
-                 "If all six digits match, tap Codes match and press A on the stick. Otherwise abort.") :
-                 power ? "Broadcasting will stop until the stick is turned back on." :
-                 "The seat stays paired for telemetry. You will need to link again for control.", 640, 308);
-    ABORT.draw(c, p, link ? "ABORT" : "CANCEL", true);
+    c.drawString(link ? (approved ? i18n::pick("Press A on the stick to finish linking.",
+                                               "Druk op A op de stick om het koppelen af te ronden.")
+                         : shownCode < 0 ? i18n::pick("Waiting for a code from the stick...",
+                                                      "Wachten op code van de stick...")
+                                         : i18n::pick("If all six digits match, tap Codes match and press A on the stick. Otherwise abort.",
+                                                      "Alle zes cijfers gelijk? Tik op Codes gelijk en druk op A op de stick. Breek anders af."))
+                 : power ? i18n::pick("Broadcasting will stop until the stick is turned back on.",
+                                      "Het zenden stopt tot de stick weer wordt aangezet.")
+                         : i18n::pick("The seat stays paired for telemetry. You will need to link again for control.",
+                                      "De plek blijft gekoppeld voor telemetrie. Voor beheer moet je opnieuw koppelen."),
+                 640, 308);
+    ABORT.draw(c, p, link ? i18n::pick("ABORT", "AFBREKEN") : i18n::pick("CANCEL", "ANNULEER"), true);
     confirmable = link ? shownCode >= 0 :
                   f.idle && !f.recording && (power ? s.canPower() : s.status.linked);
-    APPROVE.draw(c, p, link ? "CODES MATCH" : power ? "CONFIRM POWER OFF" : "CONFIRM UNLINK", confirmable, true);
+    APPROVE.draw(c, p,
+                 link ? i18n::pick("CODES MATCH", "CODES GELIJK")
+                 : power ? i18n::pick("CONFIRM POWER OFF", "BEVESTIG UIT")
+                         : i18n::pick("CONFIRM UNLINK", "BEVESTIG ONTKOPPEL"),
+                 confirmable, true);
     if (link) text(c, 24, 513, 1232, p.label, s.status.message);
 }
 
@@ -236,16 +265,17 @@ void drawRow(M5Canvas& c, const Palette& p, const Snapshot& f, int i) {
     text(c, b.x+56, b.y+20, 266, p.btnText, buf, true);
     snprintf(buf, sizeof(buf), "%s    %s", v.known ? v.version : "--", battery);
     text(c, b.x+330, b.y+20, 265, p.label, buf);
-    const char* detail = reason ? reason : "Ready";
+    const char* detail = reason ? reason : i18n::pick("Ready", "Klaar");
     uint16_t color = reason ? p.label : p.ok;
     if (queued && (f.installing || v.failed || v.message[0])) {
         snprintf(buf, sizeof(buf), "%s%d%%  %s%s", !f.installing && !s.online ? "Offline   " : "",
-                 v.percent, v.failed ? "Failed: " : "",
-                 v.message[0] ? v.message : v.busy ? "Installing" : "Queued");
+                 v.percent, v.failed ? i18n::pick("Failed: ", "Mislukt: ") : "",
+                 v.message[0] ? v.message : v.busy ? i18n::pick("Installing", "Installeren")
+                                                   : i18n::pick("Queued", "In wachtrij"));
         detail = buf;
         color = v.failed ? p.warn : f.installing ? p.accent : p.fg;
     } else if (v.failed && !reason) {
-        detail = "Ready to retry";
+        detail = i18n::pick("Ready to retry", "Klaar voor herkansing");
         color = p.warn;
     }
     text(c, b.x+56, b.y+52, 540, color, detail);
@@ -255,11 +285,15 @@ void drawRow(M5Canvas& c, const Palette& p, const Snapshot& f, int i) {
 void drawUpdates(M5Canvas& c, const Palette& p, const Snapshot& f) {
     const auto& cache = f.cache;
     char buf[128];
-    snprintf(buf, sizeof(buf), "SD: %s     %s: %s", cache.ready ? cache.cached : "No verified package",
-             cache.available ? "Available" : "Latest", cache.version[0] ? cache.version : "--");
+    snprintf(buf, sizeof(buf), "SD: %s     %s: %s",
+             cache.ready ? cache.cached : i18n::pick("No verified package", "Geen geverifieerd pakket"),
+             cache.available ? i18n::pick("Available", "Beschikbaar") : i18n::pick("Latest", "Nieuwste"),
+             cache.version[0] ? cache.version : "--");
     text(c, 24, 97, 950, p.fg, buf, true);
-    text(c, 24, 131, 950, p.label, cache.message[0] ? cache.message :
-         "Download on Wi-Fi once. Install on standard sticks offline.");
+    text(c, 24, 131, 950, p.label,
+         cache.message[0] ? cache.message
+                          : i18n::pick("Download on Wi-Fi once. Install on standard sticks offline.",
+                                       "Download eenmalig via Wi-Fi. Installeer offline op standaard sticks."));
     snprintf(buf, sizeof(buf), "%d%%", cache.percent);
     DOWNLOAD.draw(c, p, cache.busy ? buf : "DOWNLOAD", page == Page::Updates && f.canDownload());
     for (int i = 0; i < f.count; ++i) drawRow(c, p, f, i);
@@ -267,23 +301,35 @@ void drawUpdates(M5Canvas& c, const Palette& p, const Snapshot& f) {
     int n = f.queue(ids);
     const char* reason = f.blocked();
     if (f.installing) {
-        text(c, 24, 514, 900, p.accent, "Installing one at a time. Keep the Tab5 and sticks powered on.", true);
-        REVIEW.draw(c, p, "CANCEL QUEUE", true);
+        text(c, 24, 514, 900, p.accent,
+             i18n::pick("Installing one at a time. Keep the Tab5 and sticks powered on.",
+                        "Installeert een voor een. Laat de Tab5 en sticks aan staan."), true);
+        REVIEW.draw(c, p, i18n::pick("CANCEL QUEUE", "STOP WACHTRIJ"), true);
     } else if (page == Page::Review) {
         confirmable = !reason && n > 0 && !strcmp(reviewedVersion, cache.cached);
-        snprintf(buf, sizeof(buf), "Install %s on %d checked stick%s?", reviewedVersion, n, n == 1 ? "" : "s");
+        snprintf(buf, sizeof(buf),
+                 n == 1 ? i18n::pick("Install %s on %d checked stick?", "%s installeren op %d gekozen stick?")
+                        : i18n::pick("Install %s on %d checked sticks?", "%s installeren op %d gekozen sticks?"),
+                 reviewedVersion, n);
         text(c, 360, 514, 564, confirmable ? p.fg : p.warn,
-             confirmable ? buf : reason ? reason : "Selection changed. Cancel and review again.", true);
-        INSTALL.draw(c, p, "CONFIRM INSTALL", confirmable, true);
-        REVIEW.draw(c, p, "CANCEL", true);
+             confirmable ? buf : reason ? reason : i18n::pick("Selection changed. Cancel and review again.",
+                                                              "Selectie gewijzigd. Annuleer en controleer opnieuw."), true);
+        INSTALL.draw(c, p, i18n::pick("CONFIRM INSTALL", "BEVESTIG INSTALLATIE"), confirmable, true);
+        REVIEW.draw(c, p, i18n::pick("CANCEL", "ANNULEER"), true);
     } else {
         bool retry = false;
         for (int i = 0; i < f.count; ++i) if (selected[i] && f.rows[i].status.failed) retry = true;
-        snprintf(buf, sizeof(buf), retry ? "REVIEW RETRY (%d)" : "REVIEW (%d)", n > 0 ? n : 0);
+        snprintf(buf, sizeof(buf),
+                 retry ? i18n::pick("REVIEW RETRY (%d)", "OPNIEUW (%d)")
+                       : i18n::pick("REVIEW (%d)", "CONTROLEER (%d)"),
+                 n > 0 ? n : 0);
         REVIEW.draw(c, p, buf, !reason && n > 0, true);
         text(c, 24, 514, 900, notice || n < 0 ? p.warn : p.label,
-             notice ? notice : reason ? reason : n < 0 ? "Uncheck unavailable sticks to continue." :
-             "Select linked sticks to install or retry. Updates run one at a time.");
+             notice ? notice : reason ? reason
+             : n < 0 ? i18n::pick("Uncheck unavailable sticks to continue.",
+                                  "Vink niet-beschikbare sticks uit om door te gaan.")
+                     : i18n::pick("Select linked sticks to install or retry. Updates run one at a time.",
+                                  "Kies gekoppelde sticks om te installeren. Updates lopen een voor een."));
     }
 }
 
@@ -318,13 +364,16 @@ void tapUpdates(int x, int y, const Snapshot& f) {
         if (oarctl::update(ids, n)) {
             memcpy(batch, selected, sizeof(batch));
             memset(selected, 0, sizeof(selected));
-        } else notice = "Cannot start update. Check battery, connection and SD card.";
+        } else notice = i18n::pick("Cannot start update. Check battery, connection and SD card.",
+                                   "Kan update niet starten. Controleer accu, verbinding en SD-kaart.");
     }
 }
 
 void send(Action action, uint8_t hz = 0) {
     show(Page::Controls);
-    if (!oarctl::request(id, action, hz)) notice = "Request refused. Check the stick and try again.";
+    if (!oarctl::request(id, action, hz))
+        notice = i18n::pick("Request refused. Check the stick and try again.",
+                            "Verzoek geweigerd. Controleer de stick en probeer opnieuw.");
     else {
         // Subsequent requests reuse this stick's message and progress fields.
         for (auto& target : batch) if (target == id) target = 0;
@@ -407,24 +456,26 @@ void draw(M5Canvas& c, const Palette& p, const oars::View& sensors, bool compact
     c.setTextSize(1);
     if (f.current < 0) {
         drawn = confirmable = false;
-        text(c, 24, 110, 1232, p.warn, "Seat assignment changed. Go back and select the stick again.");
+        text(c, 24, 110, 1232, p.warn,
+             i18n::pick("Seat assignment changed. Go back and select the stick again.",
+                        "Plekindeling gewijzigd. Ga terug en kies de stick opnieuw."));
         if (page == Page::Link) back();
         return;
     }
     if (page == Page::Link && !oarctl::busy() && oarctl::code(id) < 0) show(Page::Controls);
     bool updates = page == Page::Updates || page == Page::Review;
     char title[72];
-    if (compactTitle) snprintf(title, sizeof(title), "%s  /  Seat %d  /  %04X",
-                               updates ? "Firmware" : "Controls", seat+1, id);
-    else snprintf(title, sizeof(title), "%s   /   SEAT %d  %s   /   %04X",
-                  updates ? "FIRMWARE" : "MANAGEMENT", seat+1, name(side), id);
+    if (compactTitle) snprintf(title, sizeof(title), i18n::pick("%s  /  Seat %d  /  %04X", "%s  /  Plek %d  /  %04X"),
+                               updates ? "Firmware" : i18n::pick("Controls", "Bediening"), seat+1, id);
+    else snprintf(title, sizeof(title), i18n::pick("%s   /   SEAT %d  %s   /   %04X", "%s   /   PLEK %d  %s   /   %04X"),
+             updates ? "FIRMWARE" : i18n::pick("MANAGEMENT", "BEHEER"), seat+1, name(side), id);
     c.setTextDatum(middle_left);
     c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextColor(p.fg);
     c.drawString(title, 24, 40);
     c.drawFastHLine(0, 79, 1280, p.dim);
     if (page == Page::Controls || page == Page::Updates)
-        SWITCH.draw(c, p, updates ? "CONTROLS" : "FIRMWARE", f.idle);
+        SWITCH.draw(c, p, updates ? i18n::pick("CONTROLS", "BEDIENING") : "FIRMWARE", f.idle);
     if (updates) drawUpdates(c, p, f);
     else if (page == Page::Controls) drawControls(c, p, f, f.rows[f.current]);
     else drawPrompt(c, p, f, f.rows[f.current]);
