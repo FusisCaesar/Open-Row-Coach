@@ -43,6 +43,7 @@ void begin() {
     }
     s.ratioShift = prefs.getFloat("ratioShift", 0.0f);
     s.crew = prefs.getUChar("crew", 1);
+    s.crewBowUp = prefs.getBool("crewBowUp", false);
     if (s.crew != 1 && s.crew != 2 && s.crew != 4 && s.crew != 8) s.crew = 1;
     s.lang = prefs.getUChar("lang", (uint8_t)Lang::En);
     if (s.lang >= (uint8_t)Lang::Count) s.lang = (uint8_t)Lang::En;
@@ -80,6 +81,7 @@ void save() {
     prefs.putUChar("mapOrient", s.mapOrientation);
     prefs.putFloat("ratioShift", s.ratioShift);
     prefs.putUChar("crew", s.crew);
+    prefs.putBool("crewBowUp", s.crewBowUp);
     prefs.putUChar("lang", s.lang);
     prefs.putBytes("tiles", s.tiles, TILE_SLOTS);
     prefs.end();

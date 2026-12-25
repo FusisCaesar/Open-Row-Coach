@@ -207,9 +207,9 @@ void drawPrompt(M5Canvas& c, const Palette& p, const Snapshot& f, const Sensor& 
     c.drawString(buf, 640, 232);
     c.setFont(&fonts::FreeSans12pt7b);
     c.setTextColor(p.label);
-    c.drawString(link ? (approved ? "Approval sent. Finish linking on the stick." :
+    c.drawString(link ? (approved ? "Press A on the stick to finish linking." :
                  shownCode < 0 ? "Waiting for a code from the stick..." :
-                 "Approve on both devices only if all six digits match. Otherwise abort.") :
+                 "If all six digits match, tap Codes match and press A on the stick. Otherwise abort.") :
                  power ? "Broadcasting will stop until the stick is turned back on." :
                  "The seat stays paired for telemetry. You will need to link again for control.", 640, 308);
     ABORT.draw(c, p, link ? "ABORT" : "CANCEL", true);
@@ -339,12 +339,13 @@ bool locked() {
                          oarctl::busy() || oarctl::installing() || oarcache::view().busy);
 }
 bool canBack() { return !locked() || page != Page::Updates; }
-void open(int index, Side which, uint16_t sensor) {
+void open(int index, Side which, uint16_t sensor, bool linkNow) {
     seat = index;
     side = which;
     id = sensor;
     memset(selected, 0, sizeof(selected));
     show(Page::Controls);
+    if (linkNow) send(Action::Link);
 }
 void close() {
     if (page == Page::Link) oarctl::cancel();
@@ -400,7 +401,7 @@ void tap(int x, int y, const oars::View& sensors) {
     if (STOP.hit(x,y) && s.recording()) send(Action::Stop);
 }
 
-void draw(M5Canvas& c, const Palette& p, const oars::View& sensors) {
+void draw(M5Canvas& c, const Palette& p, const oars::View& sensors, bool compactTitle) {
     Snapshot f(sensors);
     c.fillSprite(p.bg);
     c.setTextSize(1);
@@ -413,8 +414,10 @@ void draw(M5Canvas& c, const Palette& p, const oars::View& sensors) {
     if (page == Page::Link && !oarctl::busy() && oarctl::code(id) < 0) show(Page::Controls);
     bool updates = page == Page::Updates || page == Page::Review;
     char title[72];
-    snprintf(title, sizeof(title), "%s   /   SEAT %d  %s   /   %04X",
-             updates ? "FIRMWARE" : "MANAGEMENT", seat+1, name(side), id);
+    if (compactTitle) snprintf(title, sizeof(title), "%s  /  Seat %d  /  %04X",
+                               updates ? "Firmware" : "Controls", seat+1, id);
+    else snprintf(title, sizeof(title), "%s   /   SEAT %d  %s   /   %04X",
+                  updates ? "FIRMWARE" : "MANAGEMENT", seat+1, name(side), id);
     c.setTextDatum(middle_left);
     c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextColor(p.fg);

@@ -27,6 +27,8 @@
 #include "net.h"
 #include "oars.h"
 #include "oar_control_ui.h"
+#include "crew_live.h"
+#include "oar_setup.h"
 #include "oar_test_ui.h"
 #include "ota.h"
 #include "press_feedback.h"
@@ -37,6 +39,7 @@
 #include "segments.h"
 #include "sessions_ui.h"
 #include "settings.h"
+#include "startup_oars.h"
 #include "startup_ui.h"
 #include "stroke_anatomy.h"
 #include "sysinfo.h"
@@ -96,12 +99,13 @@ M5Canvas mapC(&M5.Display);     // full-size map area (Map screen or full-on-Mai
 M5Canvas mapPipC(&M5.Display);  // picture-in-picture map
 M5Canvas effC(&M5.Display);     // efficiency chart
 M5Canvas effP(&M5.Display);     // efficiency score and technique panel
-M5Canvas crewC(&M5.Display);    // crew screen: oar fan and seat table, above the hint row
 
 bool crewAvailable();
 void cancelOarPairing();
+void enterSeatSetup();
 
 Screen screen = Screen::Home;
+Screen oarBack = Screen::Settings;
 Screen gpsBack = Screen::Home;
 Screen tgtBack = Screen::Home;
 Screen segBack = Screen::Home;
@@ -3278,6 +3282,7 @@ void setScreen(Screen next) {
     if (next == screen) return;
     pending = {};
     if (screen == Screen::OarSeats) {
+        if (oarBack == Screen::Crew && !oarsetup::leave()) return;
         cancelOarPairing();
         if (oartestui::visible()) oartestui::close();
         if (oarcontrolui::visible()) oarcontrolui::close();
@@ -3296,6 +3301,7 @@ void setScreen(Screen next) {
         if (next != Screen::Maps && !mapjob::busy() && !cloud::busy() && !net::setupActive()) net::disconnect();
     }
     screen = next;
+    if (screen == Screen::OarSeats && oarBack == Screen::Crew) enterSeatSetup();
     if (screen == Screen::Settings && settingsTab == TAB_WIFI) enterWifiTab();
     if (screen == Screen::Sessions) sessionsui::enter();
     if (screen == Screen::Maps) {
@@ -4295,10 +4301,6 @@ void drawRaceModal() {
 
 // ---- crew screen and oar seats (experimental oar sensors) -------------------
 
-constexpr int CREW_HEAD = 48, CREW_COLS = 26, CREW_ROW = 52;
-constexpr int LINE_UP_X = 190, LINE_UP_W = 310;
-constexpr int CREW_TABLE_X = 328;
-constexpr int CREW_BAR_W = 240, CREW_BAR_H = 14;
 constexpr float CREW_BAR_MS = 80.0f;  // a full half bar
 constexpr int SEATS_HEAD = 80, SEATS_ROW = 60, SEATS_BTN_W = 170;
 constexpr int MANAGE_X = 508, MANAGE_W = 206;
@@ -4307,11 +4309,26 @@ constexpr int MODE_Y = 96, SIDE_Y = 192, SIDE_H = 128, OAR_BTN_H = 68;
 constexpr int PAIR_X = W - 24 - SEATS_BTN_W;
 // Keep CANCEL clear of FORGET if a stick pairs while a finger is on the screen.
 constexpr int CANCEL_X = 530;
-const uint16_t SEAT_COLOR[oars::MAX_SEATS] = {0xF9A6, 0xFD20, 0xCE60, 0x2E66, 0x0555, 0x3B7F, 0x9B1F, 0xE81C};
-Screen oarBack = Screen::Settings;
-int oarDetail = -1;  // -1 shows the list; otherwise the seat being configured
+using oars::SEAT_COLOR;
+int oarDetail = -1;
+bool allSeats = false;
 int oarPairSeat = -1;
 oars::Side oarPairSide = oars::Side::Single;
+
+bool boatSetupShown() {
+    return screen == Screen::OarSeats && oarBack == Screen::Crew && !allSeats && oarDetail < 0 &&
+           !oartestui::visible() && !oarcontrolui::visible();
+}
+
+void enterSeatSetup() {
+    allSeats = false;
+    oarDetail = -1;
+    oarsetup::begin(false, [](int seat) {
+        allSeats = seat < 0;
+        oarDetail = seat;
+        press::touch.cancel();
+    });
+}
 
 void cancelOarPairing() {
     oars::cancelPairing();
@@ -4329,6 +4346,7 @@ bool crewAvailable() {
 void openOarSeats() {
     if (screen == Screen::OarSeats) return;
     oarDetail = -1;
+    allSeats = false;
     oarBack = screen;
     setScreen(Screen::OarSeats);
 }
@@ -4349,6 +4367,12 @@ void closeOarSeats() {
         cancelOarPairing();
         oarDetail = -1;
         pending = {};
+        forceRedraw = true;
+        return;
+    }
+    if (oarBack == Screen::Crew && (allSeats || oarsetup::back())) {
+        allSeats = false;
+        press::touch.cancel();
         forceRedraw = true;
         return;
     }
@@ -4379,18 +4403,6 @@ uint16_t oarStatusColor(const oars::SensorView& s) {
 
 uint16_t spreadColor(float ms) { return ms <= 25 ? th->ok : ms <= 50 ? th->caution : th->warn; }
 uint16_t offsetColor(float ms) { return spreadColor(fabsf(ms)); }
-
-// A bar from the centre: right = later than the stroke seat, left = earlier.
-void drawOffsetBar(M5Canvas& c, int x, int y, bool have, float ms) {
-    int cx = x + CREW_BAR_W / 2;
-    c.fillRect(x, y, CREW_BAR_W, CREW_BAR_H, th->btn);
-    if (have) {
-        float clamped = fmaxf(-CREW_BAR_MS, fminf(CREW_BAR_MS, ms));
-        int len = (int)(fabsf(clamped) / CREW_BAR_MS * (CREW_BAR_W / 2 - 2));
-        if (len > 0) c.fillRect(clamped >= 0 ? cx : cx - len, y, len, CREW_BAR_H, offsetColor(ms));
-    }
-    c.drawFastVLine(cx, y - 3, CREW_BAR_H + 6, th->label);
-}
 
 // ---- Main-screen tiles that draw a picture: stroke analysis and oars --------
 //
@@ -4557,42 +4569,29 @@ void drawSeatDot(M5Canvas& c, int x, int y, int r, int seat, bool online, bool r
 
 // Look down the boat from above: bow up, positive angle towards the stern on BOTH
 // sides. Only reflect the horizontal component of a port oar, never its angle.
-void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height, bool compact) {
-    bool split = false, sweep = false;
+void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height) {
+    bool split = false;
     for (const auto& seat : v.seat) {
-        if (!seat.paired) continue;
-        if (seat.sculling) split = true;
-        else sweep = true;
+        if (seat.paired && seat.sculling) split = true;
     }
-    const int px = compact ? (split ? 62 : 18) : (split ? 162 : 50);
+    const int px = split ? 62 : 18;
     const int py = top + height / 2;
-    const int radius = compact ? (split ? 46 : height / 2 - 2) : (split ? 146 : 270);
+    const int radius = split ? 46 : height / 2 - 2;
     const float rad = 3.14159265f / 180.0f;
     const int axis = min(radius, height / 2);
     c.drawFastVLine(px, py - axis, 2 * axis, th->dim);
     c.setFont(&fonts::FreeSans9pt7b);
     c.setTextColor(th->label);
-    if (!compact) {
-        c.setTextDatum(top_left);
-        c.drawString(i18n::tr(i18n::CrewBow), px + 8, top);
-        c.setTextDatum(bottom_left);
-        c.drawString(i18n::tr(i18n::CrewStern), px + 8, top + height);
-    }
     if (split) {
         c.setTextDatum(top_left);
-        c.drawString(compact ? "P" : "PORT", 16, top + (compact ? 0 : 24));
+        c.drawString("P", 16, top);
         c.setTextDatum(top_right);
-        c.drawString(compact ? "S" : sweep ? "S + SWEEP" : "STARBOARD", px + radius, top + (compact ? 0 : 24));
-        if (!compact) {
-            c.setTextDatum(bottom_left);
-            c.drawString("1 oar = last stroke from one side", 20, top + height - 24);
-        }
+        c.drawString("S", px + radius, top);
     }
     for (int dir = split ? -1 : 1; dir <= 1; dir += 2) {
         int lastX = 0, lastY = 0;
         for (int a = -70; a <= 70; a += 5) {
             int ex = px + dir * (int)(radius * cosf(a * rad)), ey = py + (int)(radius * sinf(a * rad));
-            if (!compact && a % 30 == 0) c.drawLine(px, py, ex, ey, th->dim);
             if (a > -70) c.drawLine(lastX, lastY, ex, ey, th->dim);
             lastX = ex;
             lastY = ey;
@@ -4605,8 +4604,8 @@ void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height, bool comp
     for (int i = oars::MAX_SEATS - 1; i >= 0; --i) {
         const auto& seat = v.seat[i];
         if (!seat.paired) continue;
-        int len = compact ? radius * (50 + i * 6) / 100 : 90 + i * 24;
-        if (split) len = radius - 4 - row * (compact ? 20 : 92) / max(1, v.paired - 1);
+        int len = radius * (50 + i * 6) / 100;
+        if (split) len = radius - 4 - row * 20 / max(1, v.paired - 1);
         ++row;
         for (int k = 0; k < (seat.sculling ? 2 : 1); ++k) {
             auto side = oarSide(seat, k);
@@ -4615,12 +4614,12 @@ void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height, bool comp
             float r = fmaxf(-70.0f, fminf(70.0f, s.fanDeg)) * rad;
             int ex = px + (side == oars::Side::Port ? -1 : 1) * (int)(len * cosf(r));
             int ey = py + (int)(len * sinf(r));
-            c.drawWideLine(px, py, ex, ey, (compact ? 2 : 3) + (i == v.ref ? 2 : 0), SEAT_COLOR[i]);
-            if (compact && split && v.paired > 2) {
+            c.drawWideLine(px, py, ex, ey, i == v.ref ? 4 : 2, SEAT_COLOR[i]);
+            if (split && v.paired > 2) {
                 c.fillCircle(ex, ey, 4, SEAT_COLOR[i]);
                 continue;
             }
-            c.fillCircle(ex, ey, compact ? 8 : 12, SEAT_COLOR[i]);
+            c.fillCircle(ex, ey, 8, SEAT_COLOR[i]);
             char n[4];
             snprintf(n, sizeof(n), "%d", i + 1);
             c.setFont(&fonts::FreeSansBold9pt7b);
@@ -4629,7 +4628,7 @@ void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height, bool comp
             c.drawString(n, ex, ey);
         }
     }
-    c.fillCircle(px, py, compact ? 5 : 7, th->fg);
+    c.fillCircle(px, py, 5, th->fg);
 }
 
 // Oars: on the left the oars as seen from above (live angle), on the right a row per seat with how late its
@@ -4722,7 +4721,7 @@ void drawOarsTile(M5Canvas& c, bool big, const oars::View& v) {
     const int rowsTop = 64, rowsBottom = h - 10;
     const int avail = rowsBottom - rowsTop;
 
-    drawOarFan(c, v, rowsTop, avail, true);
+    drawOarFan(c, v, rowsTop, avail);
 
     // One row per paired seat, the stroke seat (highest number) on top.
     int rowH = min(40, avail / max(1, v.paired));
@@ -4805,7 +4804,11 @@ uint32_t oarDisplayKey(const oars::View& v, bool fan) {
                 mix(sensor.id);
                 mix(sensor.paired * 2 + sensor.online);
                 mix(sensor.battery);
-                if (sensor.online) mix((int32_t)lroundf(sensor.fanDeg));
+                if (sensor.online) {
+                    mix((int32_t)lroundf(sensor.fanDeg));
+                    // A blade can feather at a stationary release.
+                    if (screen == Screen::Crew) mix(crewlive::rollKey(sensor.featherDeg));
+                }
             }
         }
         mix(s.avgN);
@@ -4835,187 +4838,191 @@ void drawGraphSlot(int slot, int x, int y, bool big, TileMetric m, const metrics
     fb::push(c, x, y);
 }
 
-void drawCrew() {
-    oars::View v = oars::view();
-    uint32_t h = oarDisplayKey(v, true);
-    static uint32_t shown = 0;
-    static bool shownOnce = false;
-    bool redraw = forceRedraw || !shownOnce || h != shown;
-    shown = h;
-    shownOnce = true;
+void drawCrewControls(M5Canvas& c, const crewlive::Layout& rig, bool align, uint16_t ink) {
+    using namespace crewlive;
+    constexpr int y = BUTTON_Y + BUTTON_H / 2;
+    c.setFont(&fonts::FreeSansBold12pt7b);
+    for (auto side : {oars::Side::Port, oars::Side::Starboard}) {
+        int x = CX + rig.direction(side) * (rig.timing ? 317 : 430);
+        c.fillSmoothRoundRect(x-80, 18, 160, 40, 12, oarsetup::sideColor(side, ink));
+        c.setTextColor(TFT_WHITE);
+        c.drawString(i18n::tr(side == oars::Side::Port ? i18n::CrewPort : i18n::CrewStarboard), x, 38);
+    }
+    for (int x : {FLIP_X, ALIGN_X}) {
+        c.fillSmoothRoundRect(x, BUTTON_Y, BUTTON_W, BUTTON_H, 14, th->btn);
+        press::outline(c, x, BUTTON_Y, BUTTON_W, BUTTON_H, 14);
+    }
+    c.setTextColor(th->fg);
+    c.drawString(i18n::tr(rig.stern > 0 ? i18n::CrewBowUp : i18n::CrewSternUp), FLIP_X+126, y);
+    for (int sign : {-1, 1}) {
+        int x = FLIP_X + 29 + sign * 8;
+        c.drawWideLine(x, y-11, x, y+11, 2, ink);
+        c.fillTriangle(x-8, y+sign*6, x+8, y+sign*6, x, y+sign*16, ink);
+    }
+    c.drawString(i18n::tr(i18n::CrewAlign), ALIGN_X+83, y);
+    c.fillSmoothRoundRect(ALIGN_X+160, y-14, 46, 28, 14, align ? ink : th->label);
+    c.fillCircle(ALIGN_X+(align ? 192 : 174), y, 10, th->bg);
+}
 
-    // The hint row: the seat that is furthest off at the catch, else at the finish, else "together".
-    char left[96] = "", right[40] = "";
-    uint16_t hintColor = th->fg;
-    snprintf(right, sizeof(right), "%d/%d seats   %d/%d sensors", v.online, v.paired, v.sensorsOnline, v.sensors);
-    if (v.online == 0) {
-        snprintf(left, sizeof(left), "%s", i18n::tr(i18n::CrewHintWaiting));
-        hintColor = th->label;
-    } else if (!v.hasSpread) {
-        snprintf(left, sizeof(left), "%s", i18n::tr(i18n::CrewHintStrokes));
-        hintColor = th->label;
-    } else {
-        int worstC = -1, worstF = -1;
-        for (int i = 0; i < oars::MAX_SEATS; i++) {
-            const oars::SeatView& s = v.seat[i];
-            if (!s.online || !s.avgHasOffset) continue;
-            if (worstC < 0 || fabsf(s.avgCatchOffsetMs) > fabsf(v.seat[worstC].avgCatchOffsetMs)) worstC = i;
-            if (worstF < 0 || fabsf(s.avgFinishOffsetMs) > fabsf(v.seat[worstF].avgFinishOffsetMs)) worstF = i;
-        }
-        if (worstC >= 0 && fabsf(v.seat[worstC].avgCatchOffsetMs) > 25) {
-            float ms = v.seat[worstC].avgCatchOffsetMs;
-            snprintf(left, sizeof(left), i18n::tr(ms > 0 ? i18n::CrewHintCatchLate : i18n::CrewHintCatchEarly),
-                     worstC + 1, (int)lroundf(fabsf(ms)));
-            hintColor = offsetColor(ms);
-        } else if (worstF >= 0 && fabsf(v.seat[worstF].avgFinishOffsetMs) > 40) {
-            float ms = v.seat[worstF].avgFinishOffsetMs;
-            snprintf(left, sizeof(left), i18n::tr(ms > 0 ? i18n::CrewHintFinishLate : i18n::CrewHintFinishEarly),
-                     worstF + 1, (int)lroundf(fabsf(ms)));
-            hintColor = offsetColor(ms);
-        } else {
-            snprintf(left, sizeof(left), i18n::tr(i18n::CrewHintTogether), v.catchSpreadMs);
-            hintColor = th->ok;
+void drawCrewTiming(M5Canvas& c, const crewlive::Layout& rig, const oars::View& v, bool finish) {
+    const int x = finish ? W-116 : 116;
+    c.setFont(&fonts::FreeSansBold18pt7b);
+    c.setTextColor(th->fg);
+    c.drawString(i18n::tr(finish ? i18n::PhaseFinish : i18n::PhaseCatch), x, 25);
+    c.setFont(&fonts::FreeSans12pt7b);
+    c.setTextColor(th->label);
+    c.drawString(i18n::tr(i18n::CrewEarly), x-66, 62);
+    c.drawString(i18n::tr(i18n::CrewLate), x+66, 62);
+    c.drawFastVLine(finish ? W-232 : 231, 10, CONTENT_H-20, th->dim);
+    for (int i = 0; i < rig.count; ++i) {
+        const auto& seat = v.seat[i];
+        if (!seat.paired) continue;
+        int y = rig.y(i);
+        c.drawWideLine(x-88, y, x+88, y, 3, th->dim);
+        c.fillRect(x-2, y-18, 4, 36, th->label);
+        if (!seat.online || v.ref < 0 || !seat.avgN) continue;
+        if (i == v.ref) {
+            c.fillCircle(x, y, 15, th->fg);
+            c.fillCircle(x, y, 9, th->bg);
+        } else if (seat.avgHasOffset) {
+            float ms = finish ? seat.avgFinishOffsetMs : seat.avgCatchOffsetMs;
+            int dx = lroundf(88 * fmaxf(-1, fminf(1, ms / CREW_BAR_MS)));
+            c.fillCircle(x+dx, y, 16, offsetColor(ms));
         }
     }
-    if (!redraw) return;
+}
 
-    M5Canvas& c = crewC;
+void drawCrewOar(M5Canvas& c, const crewlive::Layout& rig, bool sculling, int roll, int x, int y, float ux, float uy,
+                 uint16_t shaft, uint16_t color) {
+    using namespace crewlive;
+    // All distances along the rotating shaft are fixed, including the grip
+    // beyond the centreline. The seat label is underneath the oar.
+    const int flip = ux < 0 ? -rig.stern : rig.stern;
+    struct Point { int x, y; };
+    auto point = [&](float along, float across) -> Point {
+        return {x+(int)lroundf(ux*along - uy*flip*across),
+                y+(int)lroundf(uy*along + ux*flip*across)};
+    };
+    const int scale = rig.bladeScale();
+    Point handle = point(-rig.inboard(), 0), grip = point(-rig.inboard() * (sculling ? 0.78f : 0.65f), 0);
+    Point neck = point(rig.length() - BLADE[1].back*scale, 0);
+    // M5GFX takes a radius, not a pixel diameter.
+    const float radius = rig.compact() ? 2.0f : 2.5f;
+    c.drawWideLine(handle.x, handle.y, neck.x, neck.y, radius, shaft);
+    c.drawWideLine(handle.x, handle.y, grip.x, grip.y, radius+1.5f, shaft);
+
+    const bool known = roll != UNKNOWN_ROLL;
+    const float face = bladeFace(roll);
+    Point a{}, b{};
+    bool first = true;
+    for (const auto& section : BLADE) {
+        float along = rig.length() - section.back*scale;
+        const auto edges = projectBlade(section, scale, face);
+        Point p = point(along, edges.bow), q = point(along, edges.stern);
+        if (!known) {
+            // No roll measurement yet: outline the blade without implying
+            // that it is already feathered or square.
+            if (first) c.drawWideLine(p.x, p.y, q.x, q.y, 1.2f, color);
+            else {
+                c.drawWideLine(a.x, a.y, p.x, p.y, 1.2f, color);
+                c.drawWideLine(b.x, b.y, q.x, q.y, 1.2f, color);
+            }
+        } else if (!first) {
+            c.fillTriangle(a.x, a.y, b.x, b.y, p.x, p.y, color);
+            c.fillTriangle(b.x, b.y, q.x, q.y, p.x, p.y, color);
+        }
+        first = false;
+        a = p;
+        b = q;
+    }
+}
+
+void drawLiveOar(M5Canvas& c, const crewlive::Layout& rig, int i, oars::Side side,
+                 const oars::SensorView& sensor, const rowing::ShellColors& shell) {
+    using namespace crewlive;
+    const auto blade = rig.blade(i, side);
+    const int dir = rig.direction(blade), x = CX + dir*rig.lock(), y = rig.y(i);
+    const uint16_t color = oarsetup::sideColor(blade, shell.shaft);
+    rig.hull().rigger(c, x, y, rig.pitch()/4, sensor.online ? shell.rail : th->dim);
+    if (!sensor.online) {
+        c.fillCircle(x, y, 6, th->dim);
+        c.fillCircle(x, y, 3, th->bg);
+        if (sensor.paired) {
+            c.setFont(&fonts::FreeSansBold12pt7b);
+            c.setTextColor(th->label);
+            c.drawString(i18n::tr(i18n::CrewOffline), CX+dir*322, y);
+        }
+        return;
+    }
+
+    const auto axis = rig.axis(blade, sensor.fanDeg);
+    drawCrewOar(c, rig, side != oars::Side::Single, rollKey(sensor.featherDeg),
+                x, y, axis.x, axis.y, shell.shaft, color);
+    c.fillCircle(x, y, 5, shell.shaft);
+    if (lowOarBattery(sensor)) {
+        int bx = CX+dir*362;
+        c.drawRoundRect(bx-12, y-7, 24, 14, 3, th->fg);
+        c.fillRect(bx+12, y-3, 3, 6, th->fg);
+        c.fillRect(bx-10, y-5, 6, 10, oarStatusColor(sensor));
+    }
+}
+
+void drawCrewShell(M5Canvas& c, const crewlive::Layout& rig, const oars::View& v, const rowing::ShellColors& shell) {
+    using namespace crewlive;
+    const auto hull = rig.hull();
+    hull.draw(c, shell);
+    c.setFont(rig.compact() ? &fonts::FreeSansBold12pt7b : &fonts::FreeSansBold18pt7b);
+    c.setTextDatum(middle_center);
+    for (int i = 0; i < rig.count; ++i) {
+        int y = rig.y(i);
+        if (i) hull.divider(c, (rig.y(i-1)+y)/2, shell.rail);
+        const char number[] = {char('1'+i), '\0'};
+        c.setTextColor(v.seat[i].online ? shell.number : shell.inactive);
+        c.drawString(number, CX, rig.numberY(i));
+        if (v.seat[i].paired) {
+            int half = min(35, rig.pitch()/2-1);
+            press::outline(c, CX-48, y-half, 96, 2*half, 12);
+        }
+    }
+}
+
+void drawCrew() {
+    using namespace crewlive;
+    const auto v = oars::view();
+    bool bowUp = settings::get().crewBowUp;
+    uint32_t h = oarDisplayKey(v, true) * 16777619u ^ (v.boat*8 + v.custom*4 + v.mirrored*2 + bowUp);
+    static uint32_t shown = 0;
+    if (!forceRedraw && shown == h) return;
+    shown = h;
+
+    const Layout rig(v, bowUp);
+    const uint16_t ink = th->bg == TFT_BLACK ? press::AQUA : press::INK;
+    M5Canvas& c = wifiC;
     c.fillSprite(th->bg);
     c.setTextSize(1);
-
-    // Header: title on the left, how far apart the crew is on the right.
-    c.setFont(&fonts::FreeSansBold18pt7b);
-    c.setTextDatum(middle_left);
-    c.setTextColor(th->fg);
-    c.drawString(i18n::tr(i18n::CrewTitle), 24, CREW_HEAD / 2);
-    c.fillSmoothRoundRect(LINE_UP_X, 3, LINE_UP_W, CREW_HEAD - 6, 10, v.lineUp ? th->accent : th->btn);
-    press::outline(c, LINE_UP_X, 3, LINE_UP_W, CREW_HEAD - 6, 10);
-    c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextDatum(middle_center);
-    c.setTextColor(v.lineUp ? th->bg : th->btnText);
-    c.drawString(i18n::tr(v.lineUp ? i18n::CrewLineUpOn : i18n::CrewLineUpOff),
-                 LINE_UP_X + LINE_UP_W / 2, CREW_HEAD / 2);
-    if (v.hasSpread) {
-        char a[40], b[40];
-        snprintf(a, sizeof(a), i18n::tr(i18n::CrewSpreadCatch), v.catchSpreadMs);
-        snprintf(b, sizeof(b), i18n::tr(i18n::CrewSpreadFinish), v.finishSpreadMs);
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextDatum(middle_right);
-        c.setTextColor(spreadColor(v.finishSpreadMs));
-        c.drawString(b, W - 24, CREW_HEAD / 2);
-        int bw = c.textWidth(b);
-        c.setTextColor(spreadColor(v.catchSpreadMs));
-        c.drawString(a, W - 24 - bw - 40, CREW_HEAD / 2);
-    }
-    c.drawFastHLine(0, CREW_HEAD - 1, W, th->dim);
-
-    // Column titles.
-    const int catchX = 500, finishX = 760, arcR = 1110, drR = W - 24;
-    c.setFont(&fonts::FreeSansBold12pt7b);
-    c.setTextColor(th->label);
-    c.setTextDatum(middle_left);
-    c.drawString("Seat  >", CREW_TABLE_X, CREW_HEAD + CREW_COLS / 2);
-    c.setTextDatum(middle_center);
-    c.drawString(i18n::tr(i18n::PhaseCatch), catchX + CREW_BAR_W / 2, CREW_HEAD + CREW_COLS / 2);
-    c.drawString(i18n::tr(i18n::PhaseFinish), finishX + CREW_BAR_W / 2, CREW_HEAD + CREW_COLS / 2);
-    c.setTextDatum(middle_right);
-    c.drawString(i18n::tr(i18n::CrewColArc), arcR, CREW_HEAD + CREW_COLS / 2);
-    c.drawString(i18n::tr(i18n::CrewColDriveRec), drR, CREW_HEAD + CREW_COLS / 2);
-    c.setFont(&fonts::FreeSans9pt7b);
-    for (int x : {catchX, finishX}) {
-        c.setTextDatum(middle_left);
-        c.drawString(i18n::tr(i18n::CrewEarly), x, CREW_HEAD + CREW_COLS / 2);
-        c.setTextDatum(middle_right);
-        c.drawString(i18n::tr(i18n::CrewLate), x + CREW_BAR_W, CREW_HEAD + CREW_COLS / 2);
-    }
-
-    const int rowsTop = CREW_HEAD + CREW_COLS;
-
-    drawOarFan(c, v, rowsTop, c.height() - rowsTop, false);
-
-    // Table: the highest seat (stroke) on top.
-    int row = 0;
-    for (int i = oars::MAX_SEATS - 1; i >= 0; i--) {
-        const oars::SeatView& s = v.seat[i];
-        if (!s.paired) continue;
-        int ry = rowsTop + row * CREW_ROW;
-        row++;
-        if (ry + CREW_ROW > c.height()) break;
-        int mid = ry + CREW_ROW / 2;
-        bool on = s.online;
-        uint16_t fg = on ? th->fg : th->dim;
-        c.drawFastHLine(CREW_TABLE_X, ry + CREW_ROW - 1, W - CREW_TABLE_X, th->dim);
-
-        drawSeatDot(c, CREW_TABLE_X + 22, mid, 17, i, on, i == v.ref, -1);
-        c.setFont(&fonts::FreeSans9pt7b);
-        c.setTextDatum(middle_left);
+    if (!v.paired) {
+        c.setFont(&fonts::FreeSansBold18pt7b);
         c.setTextColor(th->label);
-        if (s.sculling) {
-            if (i == v.ref) c.drawString(i18n::tr(i18n::CrewRef), 448, mid - 10);
-            if (s.fallback) {
-                c.setTextColor(th->caution);
-                c.drawString("1 oar", 448, mid + 11);
-            }
-            for (int k = 0; k < 2; ++k) {
-                const auto& sensor = k == 0 ? s.port : s.starboard;
-                char status[16];
-                if (lowOarBattery(sensor)) snprintf(status, sizeof(status), "%c %d%%", k ? 'S' : 'P', sensor.battery);
-                else snprintf(status, sizeof(status), "%c %s", k ? 'S' : 'P',
-                              !sensor.paired ? "--" : sensor.online ? "OK" : "OFF");
-                c.setTextColor(oarStatusColor(sensor));
-                c.drawString(status, CREW_TABLE_X + 52, mid + (k ? 11 : -10));
-            }
-        } else {
-            bool lowBat = lowOarBattery(s);
-            c.drawString(i == v.ref ? i18n::tr(i18n::CrewRef) : s.idText, CREW_TABLE_X + 52, lowBat ? mid - 9 : mid);
-            if (lowBat) {
-                char bat[8];
-                snprintf(bat, sizeof(bat), "%d%%", s.battery);
-                c.setTextColor(oarStatusColor(s));
-                c.drawString(bat, CREW_TABLE_X + 52, mid + 11);
-            }
-        }
-
-        if (!on) {
-            c.setFont(&fonts::FreeSansBold12pt7b);
-            c.setTextColor(th->dim);
-            c.setTextDatum(middle_left);
-            c.drawString(i18n::tr(i18n::CrewOffline), catchX, mid);
-            continue;
-        }
-        bool ref = i == v.ref;
-        bool have = s.avgN > 0 && (s.avgHasOffset || ref);
-        float cOff = ref ? 0.0f : s.avgCatchOffsetMs, fOff = ref ? 0.0f : s.avgFinishOffsetMs;
-        drawOffsetBar(c, catchX, ry + 8, have, cOff);
-        drawOffsetBar(c, finishX, ry + 8, have, fOff);
-        c.setFont(&fonts::FreeSans9pt7b);
-        c.setTextDatum(middle_center);
-        char t[24];
-        if (have && !ref) {
-            snprintf(t, sizeof(t), "%+.0f ms", cOff);
-            c.setTextColor(offsetColor(cOff));
-            c.drawString(t, catchX + CREW_BAR_W / 2, ry + 36);
-            snprintf(t, sizeof(t), "%+.0f ms", fOff);
-            c.setTextColor(offsetColor(fOff));
-            c.drawString(t, finishX + CREW_BAR_W / 2, ry + 36);
-        }
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextColor(fg);
-        c.setTextDatum(middle_right);
-        if (s.avgN > 0) {
-            snprintf(t, sizeof(t), "%.0f", s.avgArcDeg);
-            c.drawString(t, arcR, mid);
-            if (s.avgRecoveryS > 0) snprintf(t, sizeof(t), "%.1f / %.1f", s.avgDriveS, s.avgRecoveryS);
-            else snprintf(t, sizeof(t), "%.1f / --", s.avgDriveS);
-            c.drawString(t, drR, mid);
-        } else {
-            c.drawString("--", arcR, mid);
-            c.drawString("--", drR, mid);
+        c.drawString(i18n::tr(i18n::OarsNone), CX, CONTENT_H/2);
+        fb::push(c, 0, BAR_H);
+        return;
+    }
+    drawCrewControls(c, rig, v.lineUp, ink);
+    if (rig.timing) {
+        drawCrewTiming(c, rig, v, false);
+        drawCrewTiming(c, rig, v, true);
+    }
+    const auto& shell = th->bg == TFT_BLACK ? rowing::SHELL_NIGHT : rowing::SHELL_DAY;
+    drawCrewShell(c, rig, v, shell);
+    for (int i = 0; i < rig.count; ++i) {
+        const auto& seat = v.seat[i];
+        for (int k = 0; k < (seat.sculling ? 2 : 1); ++k) {
+            auto side = oarSide(seat, k);
+            drawLiveOar(c, rig, i, side, oarSensor(seat, side), shell);
         }
     }
     fb::push(c, 0, BAR_H);
-    // The hint row has its own cache; a redraw of the area above must not leave it stale.
-    drawRow(0, BTN_Y - ROW_H, left, right, hintColor, true);
 }
 
 uint32_t zeroTarget(int seat, oars::Side side, uint16_t stick) {
@@ -5123,8 +5130,14 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
         c.drawFastHLine(24, top, W - 48, th->dim);
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_left);
-        c.setTextColor(th->fg);
-        c.drawString(oarSideName(side), 24, mid);
+        auto blade = side;
+        if (side == oars::Side::Single && v.boat && !v.custom)
+            blade = oars::BOATS[v.boat].blade(oarDetail, v.mirrored);
+        c.fillSmoothRoundRect(20, mid-24, 166, 48, 10, oarsetup::sideColor(blade, press::INK));
+        c.setTextDatum(middle_center);
+        c.setTextColor(TFT_WHITE);
+        c.drawString(oarSideName(blade), 103, mid);
+        c.setTextDatum(middle_left);
         oarStatus(info, sizeof(info), s, true);
         c.setTextColor(wait ? th->accent : oarStatusColor(s));
         c.drawString(wait ? "Waiting for button..." : info, 196, s.online ? mid - 17 : mid);
@@ -5159,6 +5172,16 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
 }
 
 void drawSeats() {
+    if (boatSetupShown()) {
+        static uint32_t last = 0;
+        if (!forceRedraw && millis() - last < 250) return;
+        last = millis();
+        wifiC.fillSprite(th->bg);
+        oarsetup::draw(wifiC, {th->bg, th->fg, th->label, th->bg == TFT_BLACK ? press::AQUA : press::INK,
+                              th->dim, th->btn, th->btnText, th->warn, th->ok});
+        fb::push(wifiC, 0, BAR_H);
+        return;
+    }
     if (oartestui::visible()) {
         oartestui::draw(wifiC,{th->bg,th->fg,th->label,th->accent,th->dim,th->btn,th->btnText,th->warn,th->ok});
         fb::push(wifiC,0,BAR_H);
@@ -5227,6 +5250,10 @@ void drawSeats() {
 
 void onSeatsTap(int x, int y, const TapConfirm& previous) {
     int cy = y - BAR_H;
+    if (boatSetupShown()) {
+        if (oarsetup::tap(x, cy)) closeOarSeats();
+        return;
+    }
     if (oarcontrolui::visible()) {
         oarcontrolui::tap(x, cy, oars::view());
         return;
@@ -5739,21 +5766,24 @@ void onTap(int x, int y) {
         forceRedraw = true;
         return;
     }
-    if (screen == Screen::Crew && y >= BAR_H && y < BAR_H + CREW_HEAD &&
-        x >= LINE_UP_X && x < LINE_UP_X + LINE_UP_W) {
-        oars::toggleLineUp();
-        return;
-    }
-    if (screen == Screen::Crew && x >= CREW_TABLE_X &&
-        y >= BAR_H + CREW_HEAD + CREW_COLS && y < BAR_H + EFF_H) {
-        int row = (y - BAR_H - CREW_HEAD - CREW_COLS) / CREW_ROW;
-        auto seats = oars::view();
-        for (int i=oars::MAX_SEATS-1; i>=0; --i) {
-            if (!seats.seat[i].paired || row-- != 0) continue;
-            openOarSeats();
-            oartestui::open(i,seats.seat[i].sculling);
-            break;
+    if (screen == Screen::Crew && y >= BAR_H && y < BTN_Y) {
+        using namespace crewlive;
+        int py = y - BAR_H;
+        auto& bowUp = settings::get().crewBowUp;
+        if (hitButton(FLIP_X, x, py)) {
+            bowUp = !bowUp;
+            settings::save();
+        } else if (hitButton(ALIGN_X, x, py)) {
+            oars::toggleLineUp();
+        } else {
+            auto seats = oars::view();
+            int i = Layout(seats, bowUp).seatAt(seats, x, py);
+            if (i >= 0) {
+                openOarSeats();
+                oartestui::open(i, seats.seat[i].sculling);
+            }
         }
+        forceRedraw = true;
         return;
     }
     if (screen == Screen::OarSeats && y < BTN_Y) {
@@ -6111,7 +6141,7 @@ void begin() {
     Serial.printf("[ui] display %d x %d\n", M5.Display.width(), M5.Display.height());
     M5.Touch.setHoldThresh(cfg::TOUCH_HOLD_MS);
 
-    for (M5Canvas* c : {&bigC, &smallC, &barC, &rowC, &plotC, &btnC, &setC, &setTabC, &mapC, &mapPipC, &effC, &effP, &crewC}) {
+    for (M5Canvas* c : {&bigC, &smallC, &barC, &rowC, &plotC, &btnC, &setC, &setTabC, &mapC, &mapPipC, &effC, &effP}) {
         c->setColorDepth(16);
         c->setPsram(true);
     }
@@ -6130,7 +6160,6 @@ void begin() {
     mapPipC.createSprite(PIP_W, PIP_H);
     effC.createSprite(EFF_CHART_W, EFF_H);
     effP.createSprite(EFF_PANEL_W, EFF_H);
-    crewC.createSprite(W, EFF_H);
 
     camera::begin();
     mapview::begin();
@@ -6402,6 +6431,7 @@ void loop() {
         }
     }
 
+    if (boatSetupShown() && !modalOpen()) oarsetup::update(t.isPressed());
     if (oartestui::visible()) oartestui::update();
     if (millis() - lastFrame < cfg::UI_FRAME_MS && !forceRedraw) return;
     lastFrame = millis();

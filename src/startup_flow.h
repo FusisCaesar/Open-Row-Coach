@@ -5,7 +5,7 @@
 
 namespace startup {
 
-enum class Page { Splash, Intro, Wifi, Email, Code, Name, Welcome, Sessions, ConfirmCleanup, Strava, Done };
+enum class Page { Splash, Intro, Wifi, Email, Code, Name, Welcome, Oars, Sessions, ConfirmCleanup, Strava, Done };
 
 // All transitions are driven by taps or completed operations, never by a
 // particular status string or by a delay in the main loop.
@@ -30,10 +30,12 @@ struct Flow {
 
     constexpr void connected() { page = resume; }
 
-    // Only entry from Welcome can trigger a saved-network join. Returning
+    constexpr bool offerOars(bool advanced) const { return page == Page::Welcome && advanced; }
+
+    // Only the initial path from mode selection can trigger a saved-network join. Returning
     // from the Wi-Fi picker or Cancel must not start another automatic retry.
     constexpr bool autoCheck(bool savedNetwork, bool interrupted) const {
-        return page == Page::Welcome && savedNetwork && !interrupted;
+        return (page == Page::Welcome || page == Page::Oars) && savedNetwork && !interrupted;
     }
 
     constexpr void completed(bool success, bool signedIn, bool named) {

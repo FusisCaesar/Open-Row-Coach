@@ -501,18 +501,26 @@ button. This is a first version: expect to tune it on the water.
 **What you see on the Crew screen** (between Stroke and Plot, only with at least
 one stick paired):
 
-- *Oar fan* on the left: one line per online oar, coloured by seat. The boat
-  runs top (bow) to bottom (stern). Port is on the left, starboard on the
-  right. Single / sweep sticks retain the original right-hand display.
-- *Table*, stroke seat on top: catch and finish **offset in ms against the stroke
-  seat** (bar to the right = later than the stroke seat, left = earlier; green
-  within 25 ms, orange within 50 ms, red beyond), arc in degrees, and drive and
-  recovery time in seconds. All numbers are the average of the last five strokes.
-  P and S show the two sensors' status and warn of a low battery or lost signal.
-- *Header*: how far apart the crew is, latest minus earliest seat, for the catch
-  and the finish.
-- *Hint row*: the seat that is furthest off, or that the crew is together.
-- **SEATS** opens the seat list.
+- **Stern up** is the rower's view, with green starboard on the left and red
+  port on the right. Tap it for **Bow up** when steering. The Tab5 remembers
+  your view without changing the rig, sensor assignments or map orientation.
+- The hull shows seat numbers, starting at the bow. A dim number means no
+  sensor is active at that seat. **No signal** means a paired stick is
+  offline. A battery icon warns of low charge.
+- Each oar pivots through its measured sweep angle. The view scales the rig
+  to fit the boat, not the angles to fit individual rows. Oars stay the same
+  length and may cross. Tap a seat number to select it when oars overlap.
+- Watch each blade turn independently: a thin edge means **square**, a broad
+  face means **feathered**. An outline means the stick hasn't reported a blade
+  angle yet. It needs to see both positions during a stroke to learn square.
+  Blade width changes evenly with the reported turn so you can see when
+  squaring starts.
+- With multiple paired seats, look across each seat's row for **CATCH** and
+  **FINISH**. Aim for a vertical line of dots at the centre marks. Left means
+  early, right means late. Rings mark the reference seat on both tracks.
+  Dots show the average over the last five strokes: green within 25 ms,
+  orange within 50 ms, red beyond. A blank track means no comparison yet.
+- Tap a paired seat or its oar for diagnostics. **SEATS** opens boat and sensor setup.
 
 **LINE UP ARCS** is on by default. After three full strokes OpenRowCoach aligns the
 live arcs on Crew and the large OARS tile, using each stick's last five good
