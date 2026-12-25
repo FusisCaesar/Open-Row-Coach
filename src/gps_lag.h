@@ -11,8 +11,8 @@
 // and the difference is anything from 0.1 to 0.6 s depending on the outing. The forward surge,
 // integrated, rises and falls with the speed of the boat once per stroke, so the two curves match
 // when the surge is held back by exactly that delay. The match is tried at 19 delays and kept as a
-// running average; the delay that matches best is the lag. tools/gps_lag.py does the same over a
-// whole recording, and tools/replay.py has a port of this class.
+// running average; the delay that matches best is the lag. In Open-Row-Coach-Analysis,
+// tools/gps_lag.py measures a whole recording and tools/replay.py has a port of this class.
 //
 // Both curves have the same filters applied, so their phases are alike: the surge has the slow
 // gravity estimate taken off (GRAVITY_TAU_S), the GPS speed gets the very same filter, the

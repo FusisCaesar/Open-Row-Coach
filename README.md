@@ -2,7 +2,11 @@
   <img src="branding/logo.svg" alt="OpenRowCoach" height="72">
 </p>
 
-# OpenRowCoach
+# OpenRowCoach Devices
+
+This repository contains Tab5 and StickS3 firmware, the USB installer,
+hardware designs, maps and device tools. For the website, server, session
+replay and offline analysis, use [OpenRowCoach Analysis](https://github.com/FusisCaesar/Open-Row-Coach-Analysis).
 
 An open-source, SpeedCoach-style rowing monitor with stroke analysis. It is not
 tied to one device: today it runs on an M5Stack C145 (ESP32-P4), and other
@@ -11,7 +15,7 @@ BMI270 accelerometer; split, distance and distance per stroke come from a GPS
 unit on the Grove port; heart rate from any Bluetooth chest strap or a Garmin
 watch broadcasting HR. The built-in camera looks toward the bow, offline
 waterway maps sit on the microSD card, and every session is logged there for
-on-device review or GPX/TCX export. Runs standalone.
+on-device review. Runs standalone.
 
 ![Home screen](shots/main.png)
 
@@ -793,7 +797,7 @@ Six tabs. Values are kept in flash.
   speed + low-passed GPS). When on, the dist/stroke tile shows `m*` instead of
   `m`.
 - Raw IMU logging at 100 Hz, on by default. About 13 MB per hour; needed for
-  `analyse.py` / `replay.py`.
+  session analysis and detector replay.
 - GPS: **OPEN** shows the same tiles as the GPS page. The row shows
   `SEARCHING`, `FIX`, `SCANNING` or `NO LINK`.
 - Oar sensors (StickS3, experimental): **OPEN** shows the seat list, see
@@ -848,7 +852,7 @@ off.
 
 - The pencil gives a session a name such as `Bosbaan intervals` (on-screen
   keyboard). Its files become `S0022_Bosbaan_intervals_imu.csv` and so on, and
-  `fetch.py` and `analyse.py` understand both forms.
+  `fetch.py` and the analysis app understand both forms.
 - Tap a session's name to review it: the GPS track on the offline map, coloured
   from red (slow) to green (fast) with a start dot and a finish square, plus
   distance, time, average split, fastest 500 m, average rate, strokes, distance
@@ -918,21 +922,10 @@ settings determine who can see the activity. Raw IMU data stays off Strava.
 
 ### File export
 
-Fetch the session (or copy it with a card reader), then write GPX and TCX files
-next to it:
-
-```powershell
-python tools\fetch.py COM10 latest
-python tools\export.py 21                    # recordings\S0021.gpx and S0021.tcx
-python tools\export.py all --format gpx --out exports
-```
-
-- **GPX**: track, time, speed, stroke rate (as cadence) and heart rate, marked as rowing.
-  Strava recognises the type; upload it at strava.com/upload/select.
-- **TCX**: also distance and one lap per **LAP** press. TCX has no rowing sport,
-  so pick rowing after uploading.
-
-Seconds without a GPS fix are left out of the GPX track.
+Use **Overview** in the [analysis app](https://openrowcoach.com/) to download
+GPX or TCX. To export offline, use `python tools/fetch.py COM10 latest` here,
+then follow the [command-line export instructions](https://github.com/FusisCaesar/Open-Row-Coach-Analysis#manual-file-uploads)
+in the Analysis repository. Pass `--dir` with the path to the downloaded files.
 
 ## Recording strokes for detector tuning
 
@@ -955,24 +948,8 @@ Seconds without a GPS fix are left out of the GPX track.
    About 550 KB/s, so an hour of rowing downloads in under half a minute. Files
    already in `recordings\` are skipped. Stop the session first: downloads are
    refused while it is recording.
-5. Analyse a session (needs `pip install numpy matplotlib`):
-
-   ```powershell
-   python tools\analyse.py recordings\S0007
-   python tools\analyse.py recordings\S0007 --replay --k 2.0 --floor 0.10
-   ```
-
-   This writes `recordings\S0007_analysis\` with a `summary.txt`, an overview
-   (rate, stroke interval and GPS speed over the session), all strokes overlaid at
-   the catch with the average stroke shape per rate band,    the detector's view of
-   the whole session one minute per page, and a close-up around every suspicious
-   stroke (an interval far from its neighbours: probably a missed catch or a
-   double count). The summary also compares the stroke count with how many
-   strokes the surge signal's own rhythm implies, and reports how far the split
-   jumps from stroke to stroke. `--replay` also runs the offline
-   detector from `replay.py`, with the session's settings or the ones you give,
-   and shows its catches as orange triangles, so you can see whether other
-   settings fix a problem.
+5. For plots and offline detector replay, open the downloaded files with
+   [the analysis tools](https://github.com/FusisCaesar/Open-Row-Coach-Analysis#offline-analysis).
 
 ## Serial tools
 
@@ -1014,7 +991,6 @@ python tools\send.py COM10 'W MyNetwork|MyPassword'       # single quotes in Pow
 python tools\serial_log.py COM10 5 --send "1:D"
 python tools\serial_log.py COM10 40 --send "1:F,2:Y"      # format the card
 python tools\fetch.py COM10 latest
-python tools\export.py 21
 python tools\screenshot.py COM10 shots\main.png           # needs Pillow
 ```
 
@@ -1112,67 +1088,9 @@ session is recording. Map data is
 2. Start both at roughly the same time. Row a mix: steady state at 18–22 spm,
    a few minutes at 24–28, some starts and bursts at 30+, and some easy paddling.
 3. Export the session from NK LiNK Logbook as CSV and copy the SD card files.
-4. Compare per stroke. The time offset between the devices is found automatically:
-
-   ```powershell
-   python tools\compare_nk.py S0007_strokes.csv nk_export.csv
-   ```
-
-   It reports bias, mean absolute error and the 95% range for stroke rate,
-   split and distance per stroke, the total distance, and lists strokes whose
-   rate differs by 2 spm or more.
-
-5. The catch threshold follows the signal by itself (Settings, Stroke, Automatic
-   catch threshold), so a light boat or a seat far from the stroke needs no
-   setting. If strokes are still missed or doubled, replay the raw log; to try
-   the old fixed K and floor, switch the automatic threshold off on the device
-   or add `--manual` here, and copy the best values to the Settings screen:
-
-   ```powershell
-   python tools\replay.py S0007_imu.csv --sweep            # grid of K / floor / minima
-   python tools\replay.py S0007_imu.csv                   # the automatic threshold, like the device
-   python tools\replay.py S0007_imu.csv --manual --k 1.2 --floor 0.08
-   python tools\replay.py S0007_imu.csv --plot 60 90       # needs matplotlib
-   python tools\replay.py --synthetic 120                  # self-test on simulated rowing
-   python tools\replay.py recordings\S0019_imu.csv --rebuild
-   python tools\replay.py S0021_imu.csv --rebuild --auto  # a session recorded before the automatic threshold
-   ```
-
-   `--rebuild` writes the strokes the current detector finds back into that
-   session, using the threshold settings stored with it (`--auto`: the automatic
-   threshold instead, which is what a session from before it existed needs when
-   no strokes were found). A catch the original file
-   missed is filled in and marked. The rate on each second and the stroke count
-   on each lap are updated to match. Before the first rebuild the device's own
-   stroke, second and lap files are copied to `recordings\original\`, and the
-   session's info file gets a `strokes_rebuilt` line.
-
-   A rebuild and `--hindsight` settle the forward direction
-   from GPS over the whole recording, then run the detector again with it. The
-   device cannot do that: it has to decide as it goes. Without `--hindsight`,
-   `replay.py` does what the device does.
-
-   `replay.py` is a line-by-line port of `src/stroke_detector.cpp`; keep them in
-   sync when changing the detector.
-
-   How late the GPS speed is in a recording can be measured from the whole
-   recording, without the device's running estimate (`replay.py` also has a port
-   of that, `GpsLagEstimator`, which `--selftest` checks as well):
-
-   ```powershell
-   python tools\gps_lag.py                                  # every recordings\*_imu.csv
-   python tools\gps_lag.py recordings\S0017_imu.csv --blocks   # and the lag per minute
-   python tools\gps_lag.py --selftest                       # check the method on a known delay
-   ```
-
-   In blocks of a minute the logged surge is integrated to speed and
-   cross-correlated with the GPS speed; the lag of the peak is the delay. The
-   table gives the median lag, the spread between blocks, the match (r), the lag
-   over the first and last third of the session, and how often the logged surge
-   had the wrong sign (the lag is still found, from the negative match). The
-   logged surge has the slow gravity estimate taken off, a high-pass that runs a
-   little ahead of the boat, so the GPS speed gets the same filter before the two
-   are compared.
+4. Run the [SpeedCoach comparison and replay tools](https://github.com/FusisCaesar/Open-Row-Coach-Analysis#on-water-validation-against-an-nk-speedcoach)
+   in the Analysis repository. Compare rate, split and distance per stroke before
+   changing the detector settings.
 
 Tuning hints:
 
@@ -1236,7 +1154,7 @@ Tuning hints:
   far it follows the delay measured from the whole recording to within 0.04 s on
   average. It is used for the direction check above and to draw the GPS dots in
   a stroke. The info file has `gps_speed_delay_s` (where the session began) and
-  `gps_lag_auto`, which `tools/replay.py` uses to run the same estimate again.
+  `gps_lag_auto`, which the offline replay tool uses to run the same estimate again.
 - **Forward held, sway kept apart**: the same comparison is made on all three axes, to learn which way in the unit's frame speeds the boat up. That direction is averaged over a couple of minutes (FORWARD_TAU_S) and, once 30 s of moving GPS agree with it (r of at least 0.3), the surge is measured along it. A sideways push then stays out of the surge, which the axis that follows the largest motion could not promise. What is left, perpendicular to forward and horizontal, is the sway: positive towards starboard, logged as sway_lin_g. The gyro gives the angles: its rate about forward and about up, less its slow average (so bias and a steady turn drop out), integrated with a 3 s leak, logged as oll_deg (positive with the starboard side down) and yaw_deg (positive with the bow towards starboard). They are the boat's movement around its own mean, not a compass heading.
 - **Split and distance per stroke**: the split on screen is the GPS speed over
   the last 3 strokes, taken as distance over time, so it does not jump with the
@@ -1261,7 +1179,11 @@ Rowers and developers are both welcome. The project is MIT licensed, so you can 
 
 If you row with it, a recorded session is the most useful thing you can share. Turn raw IMU logging on, row a mix of steady pieces, rate changes, light paddling and rough water, then name the session and open an issue. Those files show where the stroke detector misses a catch or counts one twice. A water that is missing from the map library, a mounting trick that keeps OpenRowCoach steady, or a coaching language you want on the screen are welcome too. Another language is a column in `src/i18n.cpp`.
 
-If you write code, fork the repository and open a pull request. Firmware is in `src/`. When you change the stroke detector, keep `tools/replay.py` in step with `src/stroke_detector.cpp`, and say which recorded session you checked it against.
+Firmware lives in `src/` and `stick/`, the installer in `web/`. Run
+`python tests/test_repository_boundary.py` to check the Git index before committing.
+When changing the stroke detector, compare it against the
+[offline replay implementation](https://github.com/FusisCaesar/Open-Row-Coach-Analysis/blob/main/tools/replay.py)
+and say which recording you used. Submit any required analysis changes separately.
 
 ## License
 
