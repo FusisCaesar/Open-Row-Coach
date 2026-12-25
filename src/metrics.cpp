@@ -343,7 +343,7 @@ void logSessionInfo(int session) {
     logInfo("max_dip_duration_s", "%.2f", cfg::MAX_DIP_DURATION_S);
     logInfo("finish_fraction", "%.2f", cfg::FINISH_FRACTION);
     // How late the GPS speed was taken to be when this session began, and that it is then measured
-    // as the session goes (tools/replay.py does the same from this).
+    // as the session goes (the Analysis repository's replay.py uses these fields).
     logInfo("gps_speed_delay_s", "%.2f", imu::live().gpsLagS);
     logInfo("gps_lag_auto", "1");
     hr::Snapshot h = hr::get();

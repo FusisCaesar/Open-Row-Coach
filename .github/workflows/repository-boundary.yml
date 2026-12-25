@@ -1,0 +1,16 @@
+name: Device repository boundary
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  boundary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 tests/test_repository_boundary.py
+      - run: g++ -std=c++17 -fsyntax-only tests/target_eta.cpp

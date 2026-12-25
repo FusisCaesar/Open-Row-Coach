@@ -1,0 +1,43 @@
+---
+description: Route OpenRowCoach work to the correct device or analysis repository before editing or publishing.
+alwaysApply: true
+---
+
+# OpenRowCoach has two separate Git repositories
+
+Choose the target by what the user wants to change. Verify it by Git remote, not the
+open workspace, folder name, current branch, pending files or presence of a build file.
+
+- **Devices — `FusisCaesar/Open-Row-Coach`** (local sibling `Open-Row-Coach/`):
+  Tab5/Tab5X screens and translations, StickS3 sensors, firmware, PlatformIO,
+  COM-port flashing, OTA, signing, `web/` USB installer and device releases.
+- **Analysis — `FusisCaesar/Open-Row-Coach-Analysis`** (local sibling `M5TabRowing/`):
+  analysis website and API, `tools/stroke_view.py`, `tools/stroke_view/`, replay,
+  accounts, server-side Strava integration, data processing and app deployment.
+
+Keep `src/`, `stick/`, PlatformIO, the installer and serial tools in Devices.
+Keep `analyse.py`, `compare_nk.py`, `export.py`, `gps_lag.py` and `replay.py` in Analysis.
+Live Crew on Tab5 belongs to Devices; Crew replay and browser USB import belong to Analysis.
+Do not restore legacy copies from old branches. Run `python tests/test_repository_boundary.py`
+after staging to check the Git index.
+
+## Before changing anything
+
+1. Use an explicit absolute working directory for every command and absolute paths for edits.
+   Check `git rev-parse --show-toplevel`, `git remote get-url origin`,
+   `git remote get-url --push --all origin` and `git status -sb` in the target checkout.
+   Both fetch and push must match the exact GitHub owner/repo above (SSH or HTTPS).
+2. If the open checkout is wrong, use the verified sibling instead. Never repoint a remote.
+   If the target is ambiguous or unavailable, ask before writing, building or flashing.
+3. Keep unrelated changes intact. A commit in one repo does not clear the other's files.
+   Never stage, discard, hide or copy apparent duplicates just to clean up Git status.
+   If both repos need changes, use separate branches, tests, commits and PRs.
+
+## Before committing or publishing
+
+- Recheck the root, branch and remote. Stage only explicit task paths; inspect
+  `git diff --cached` and all commits and files relative to the intended upstream base.
+  Never publish a stale device branch from Analysis, even if the new diff is app-only.
+- Use `gh ... --repo OWNER/REPO` explicitly. Verify the PR base, head SHA and destination
+  before merging. For device tags, releases and flashes, verify the source commit in Devices.
+- Report the repository and branch or commit for each result, including status summaries.
