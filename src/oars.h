@@ -1,5 +1,6 @@
 #pragma once
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "oar_protocol.h"
@@ -20,6 +21,9 @@ namespace oars {
 constexpr int MAX_SEATS = 8;
 constexpr int MAX_SENSORS = 8;
 enum class Side { Single, Port, Starboard };
+enum class Distribution { SeatOrder, ActiveFirst };
+struct BoatPlan;
+inline constexpr uint16_t SEAT_COLOR[MAX_SEATS] = {0xF9A6, 0xFD20, 0xCE60, 0x2E66, 0x0555, 0x3B7F, 0x9B1F, 0xE81C};
 constexpr uint32_t ONLINE_MS = 1500;  // a stick not heard for this long is offline
 
 struct SensorView {
@@ -27,6 +31,7 @@ struct SensorView {
     bool online = false;
     uint16_t id = 0;
     char idText[5] = "";
+    char lid[3] = "";  // original seat and side, independent of the current boat
     uint32_t ageMs = 0;  // since the last packet
     int rssi = 0;
     int battery = -1;  // percent, -1 unknown
@@ -34,6 +39,7 @@ struct SensorView {
     bool autoZero = false;  // zeroed by the stick itself rather than by hand
     float angleDeg = 0;  // oar angle now, positive towards the stern
     float fanDeg = 0;    // OpenRowCoach display only; raw when line-up is off
+    float featherDeg = NAN;  // live roll of this blade: square 0, feathered 90
     bool aligned = false, localZero = false;
     float packetsPerS = 0;
     int strokes = 0;  // strokes received since the app started
@@ -58,6 +64,8 @@ struct SeatView : SensorView {
 
 struct View {
     bool lineUp = true;
+    uint8_t boat = 0;
+    bool mirrored = false, custom = false, hasCustom = false, hasKnownSensors = false;
     int paired = 0;  // seats with a stick
     int online = 0;
     int sensors = 0, sensorsOnline = 0;
@@ -74,7 +82,7 @@ void begin();
 // Call often (main loop): compares new strokes with the reference seat, writes the log, runs the simulator.
 void update();
 
-View view();
+View view(const BoatPlan* preview = nullptr);
 
 // Read one physical sensor, never the combined seat. Keep this out of
 // View: most screens don't need IMU packets for all eight seats.
@@ -95,11 +103,21 @@ void toggleLineUp();
 bool calibrateFan(int seat, bool manual, Side side);
 
 // Settings side. Safe from any task.
+// Returns the number of reused sensors, or -1 if the change was not saved.
+bool planBoat(int index, Distribution mode, BoatPlan& plan);
+int selectBoat(int index, bool flip = false, const BoatPlan* plan = nullptr);
+void watchSavedSensors(bool enabled);
 // Single returns to sweep. Port/Starboard places an existing single on that side.
 bool setMode(int seat, Side existingSide);
 bool startPairing(int seat, Side side);
 void cancelPairing();
-void forget(int seat, Side side);
+// Startup: identify the first nearby stick whose A button is pressed.
+// No seat or control link changes until the user explicitly saves.
+void identify();
+uint16_t identified();
+void cancelIdentify();
+bool saveIdentified(int seat, Side side, uint16_t id);
+bool forget(int seat, Side side);
 bool hasSaved();          // at least one seat has a stick
 uint32_t lastPacketMs();  // latest distinct packet from any paired seat; zero until heard
 bool wantsScan();         // the Bluetooth task should listen: a stick is paired or one is being paired

@@ -50,6 +50,16 @@ struct Assignments {
         sculling[seat] = existing != Side::Single;
         return true;
     }
+    // Guided setup saves the side and sensor together. Adding a second oar
+    // to a single puts the existing sensor on the opposite side, in place.
+    constexpr bool addOar(int seat, Side which, uint16_t id) {
+        if (!id || find(id) >= 0 || find(0) < 0 || seat < 0 || seat >= MAX_SEATS) return false;
+        if (which == Side::Single && (index(seat, Side::Port) >= 0 || index(seat, Side::Starboard) >= 0))
+            return false;
+        Side existing = which == Side::Single ? Side::Single :
+                        which == Side::Port ? Side::Starboard : Side::Port;
+        return setMode(seat, existing) && assign(seat, which, id) >= 0;
+    }
     constexpr bool valid() const {
         for (auto mode : sculling)
             if (mode > 1) return false;

@@ -11,7 +11,7 @@
 #include "arc_alignment.h"
 #include "board.h"
 #include "logger.h"
-#include "oar_assignments.h"
+#include "oar_boats.h"
 #include "oar_control.h"
 #include "oar_protocol.h"
 #include "oar_strokes.h"
@@ -98,13 +98,17 @@ struct Seat : StrokeHistory {
 };
 
 SemaphoreHandle_t mutex = nullptr;
-Assignments mapping;
+Fleet fleet;
+SensorPool pool;
+std::atomic<bool> watchingSaved{false};
 Sensor sensors[MAX_SENSORS];
 Seat seats[MAX_SEATS];
 bool lineUp = true;
 std::atomic<int> pairedCount{0};
 std::atomic<uint32_t> lastPacket{0};
 std::atomic<int> pairSeat{-1};
+std::atomic<bool> identifying{false};
+uint16_t candidate = 0;
 Side pairSide = Side::Single;
 uint32_t pairStartMs = 0;
 
@@ -141,38 +145,61 @@ void resetSensor(int k) {
     resetClock(sensors[k]);
 }
 
-void countPaired() {
+void refreshRoster() {
+    pool.refresh(fleet);
     int n = 0;
-    for (auto& s : mapping.slots)
+    for (const auto& s : fleet.current().slots)
         if (s.id) n++;
     pairedCount = n;
 }
 
-bool saveMapping(const Assignments& next, int seat) {
+bool saveFleet(const Fleet& next, int seat = -1) {
+    if (!next.valid()) return false;
 #if !SIM_MODE
     Preferences prefs;
     if (!prefs.begin("oars", false)) return false;
-    bool saved = prefs.putBytes("slots1", &next, sizeof(next)) == sizeof(next);
+    bool saved = prefs.putBytes("fleet2", &next, sizeof(next)) == sizeof(next);
     prefs.end();
     if (!saved) return false;
     nvs_backup::markDirty();
 #endif
-    for (int k = 0; k < MAX_SENSORS; ++k) {
-        if (mapping.slots[k].id == next.slots[k].id) continue;
-        resetSensor(k);
-        oarctl::assign(k, next.slots[k].id);
+    bool changed = fleet.boat().layout() != next.boat().layout();
+    if (!changed && seat < 0) {
+        // A different distribution can change seat assignments on the same hull.
+        for (int k = 0; k < MAX_SENSORS; ++k) {
+            const auto& before = fleet.current().slots[k];
+            const auto& after = next.current().slots[k];
+            if (before.id != after.id || before.seat != after.seat || before.starboard != after.starboard)
+                changed = true;
+        }
     }
-    mapping = next;
-    seats[seat] = Seat{};
+    for (int k = 0; k < MAX_SENSORS; ++k) {
+        uint16_t id = next.current().slots[k].id;
+        if (!changed && fleet.current().slots[k].id == id) continue;
+        resetSensor(k);
+        oarctl::assign(k, id);
+    }
+    fleet = next;
+    if (changed) {
+        for (auto& row : seats) row = Seat{};
+        lastPacket = 0;
+    } else if (seat >= 0) seats[seat] = Seat{};
     spreadHead = spreadN = 0;
     pairSeat = -1;
-    countPaired();
+    refreshRoster();
     return true;
+}
+
+bool saveMapping(const Assignments& next, int seat) {
+    Fleet updated = fleet;
+    updated.replaceCurrent(next);
+    return saveFleet(updated, seat);
 }
 
 bool online(const Sensor& s, uint32_t nowMs) { return s.heard && nowMs - s.lastRecvMs < ONLINE_MS; }
 
 bool seatOnline(int seat, uint32_t nowMs) {
+    const auto& mapping = fleet.current();
     for (int k = 0; k < MAX_SENSORS; ++k)
         if (mapping.slots[k].id && mapping.slots[k].seat == seat && online(sensors[k], nowMs)) return true;
     return false;
@@ -267,6 +294,7 @@ const char* sideName(Side side) {
 
 // Every packet's angles, on our clock: the oar's whole swing, not only its turning points.
 void logLive(int k, const Sensor& s) {
+    const auto& mapping = fleet.current();
     const auto& slot = mapping.slots[k];
     char f[12] = "", t[12] = "", line[80];
     if (!isnan(s.feather)) snprintf(f, sizeof(f), "%.1f", s.feather);
@@ -290,6 +318,7 @@ void addStroke(int k, const Rec& in, uint32_t nowMs) {
     if (r.catchUs >= s.learnAfterUs)
         s.centre.add(r.catchDeg, r.finishDeg, (float)(r.finishUs - r.catchUs) * 1e-6f);
     s.strokeTotal++;
+    const auto& mapping = fleet.current();
     int seat = mapping.slots[k].seat;
     r.side = mapping.side(k);
     r.paired = mapping.both(seat);
@@ -397,6 +426,7 @@ void pushHist(Seat& s, const Hist& h) {
 }
 
 void logStroke(int k, const Sensor& s, const Rec& r, const Hist& h) {
+    const auto& mapping = fleet.current();
     char id[5];
     oarproto::idText(mapping.slots[k].id, id);
     char offC[16] = "", offF[16] = "", rec[16] = "";
@@ -513,6 +543,7 @@ uint32_t simLastMs = 0;
 float simJitterS() { return ((rand() / (float)RAND_MAX) * 2.0f - 1.0f) * 0.008f; }
 
 void simTick(uint32_t nowMs) {
+    const auto& mapping = fleet.current();
     if (nowMs - simLastMs < 50) return;
     simLastMs = nowMs;
     double t = board::nowS();
@@ -605,6 +636,7 @@ void simTick(uint32_t nowMs) {
 void begin() {
     mutex = xSemaphoreCreateMutex();
     for (int k = 0; k < MAX_SENSORS; ++k) resetSensor(k);
+    Assignments mapping;
 #if SIM_MODE
     for (int i = 0; i < 4; ++i) {
         mapping.setMode(i, Side::Port);
@@ -612,25 +644,37 @@ void begin() {
         mapping.assign(i, Side::Starboard, 0x5101 + i * 2);
     }
     Serial.println("[oars] simulation: paired quad");
+    fleet.importLegacy(mapping);
 #else
     Preferences prefs;
     prefs.begin("oars", true);
-    if (prefs.getBytesLength("slots1")) {
-        if (prefs.getBytes("slots1", &mapping, sizeof(mapping)) != sizeof(mapping) || !mapping.valid()) {
-            mapping = Assignments{};
-            Serial.println("[oars] invalid sensor assignments");
+    bool loaded = prefs.getBytesLength("fleet2") == sizeof(fleet) &&
+                  prefs.getBytes("fleet2", &fleet, sizeof(fleet)) == sizeof(fleet) && fleet.valid();
+    if (!loaded && prefs.getBytesLength("fleet1") == sizeof(FleetV1)) {
+        FleetV1 previous;
+        loaded = prefs.getBytes("fleet1", &previous, sizeof(previous)) == sizeof(previous) && previous.valid();
+        if (loaded) fleet.importV1(previous);
+    }
+    if (!loaded) {
+        fleet = Fleet{};
+        if (prefs.getBytesLength("slots1")) {
+            if (prefs.getBytes("slots1", &mapping, sizeof(mapping)) != sizeof(mapping) || !mapping.valid()) {
+                mapping = Assignments{};
+                Serial.println("[oars] invalid sensor assignments");
+            }
+        } else {
+            for (int i = 0; i < MAX_SEATS; ++i) {
+                char key[4];
+                snprintf(key, sizeof(key), "s%d", i);
+                mapping.assign(i, Side::Single, prefs.getUShort(key, 0));
+            }
         }
-    } else {
-        for (int i = 0; i < MAX_SEATS; ++i) {
-            char key[4];
-            snprintf(key, sizeof(key), "s%d", i);
-            mapping.assign(i, Side::Single, prefs.getUShort(key, 0));
-        }
+        fleet.importLegacy(mapping);
     }
     prefs.end();
 #endif
-    for (int k = 0; k < MAX_SENSORS; ++k) oarctl::assign(k, mapping.slots[k].id);
-    countPaired();
+    for (int k = 0; k < MAX_SENSORS; ++k) oarctl::assign(k, fleet.current().slots[k].id);
+    refreshRoster();
 }
 
 void update() {
@@ -654,14 +698,22 @@ void update() {
     takeSpread(nowMs, ref);
 }
 
-View view() {
+View view(const BoatPlan* preview) {
     View v;
     Lock lock;
+    const auto& shown = preview ? preview->fleet : fleet;
+    const auto& mapping = shown.current();
+    v.boat = shown.selected;
+    v.mirrored = shown.mirrored();
+    v.custom = !shown.boat().fits(mapping);
+    v.hasKnownSensors = pool.count != 0;
+    for (const auto& slot : fleet.layouts[0].slots)
+        if (slot.id) v.hasCustom = true;
     uint32_t nowMs = millis();
     v.lineUp = lineUp;
     CrewCentre crew;
     for (const Sensor& s : sensors) crew.include(s.centre, online(s, nowMs));
-    v.ref = refIndex(nowMs);
+    v.ref = preview ? -1 : refIndex(nowMs);
     v.pairingSeat = pairSeat.load();
     v.pairingSide = pairSide;
     for (int k = 0; k < MAX_SENSORS; k++) {
@@ -675,6 +727,11 @@ View view() {
         v.sensors++;
         o.id = slot.id;
         oarproto::idText(slot.id, o.idText);
+        pool.describe(slot.id, o, nowMs);
+        if (preview) {
+            if (o.online) ++v.sensorsOnline;
+            continue;
+        }
         o.online = online(s, nowMs);
         if (o.online) v.sensorsOnline++;
         o.ageMs = s.heard ? nowMs - s.lastRecvMs : 0xFFFFFFFF;
@@ -683,6 +740,7 @@ View view() {
         o.zeroed = s.zeroed;
         o.autoZero = s.autoZero;
         o.angleDeg = s.angle;
+        if (o.online) o.featherDeg = s.feather;
         o.localZero = s.centre.manual;
         o.aligned = s.centre.ready();
         o.fanDeg = s.angle + (lineUp ? crew.shift(s.centre) : 0);
@@ -695,6 +753,7 @@ View view() {
         o.sculling = mapping.sculling[k];
         if (o.sculling) {
             static_cast<SensorView&>(o) = o.port.online || !o.starboard.paired ? o.port : o.starboard;
+            o.featherDeg = NAN;  // Roll belongs to a physical oar, never the combined seat.
             if (o.port.online && o.starboard.online) {
                 o.angleDeg = (o.port.angleDeg + o.starboard.angleDeg) / 2;
                 o.fanDeg = (o.port.fanDeg + o.starboard.fanDeg) / 2;
@@ -703,6 +762,7 @@ View view() {
         if (!o.paired) continue;
         ++v.paired;
         if (o.online) ++v.online;
+        if (preview) continue;
         o.strokes = s.strokeTotal;
         o.fallback = s.fallback;
         if (s.hasLast) {
@@ -760,6 +820,7 @@ View view() {
 
 Probe probe(int seat, Side side) {
     Lock lock;
+    const auto& mapping = fleet.current();
     Probe out;
     int k = mapping.index(seat, side);
     if (k < 0) return out;
@@ -790,7 +851,7 @@ void toggleLineUp() {
 
 bool calibrateFan(int seat, bool manual, Side side) {
     Lock lock;
-    int k = mapping.index(seat, side);
+    int k = fleet.current().index(seat, side);
     if (k < 0) return false;
     Sensor& s = sensors[k];
     uint32_t now = millis();
@@ -802,17 +863,40 @@ bool calibrateFan(int seat, bool manual, Side side) {
     return true;
 }
 
+bool planBoat(int index, Distribution mode, BoatPlan& plan) {
+    Lock lock;
+    return plan.prepare(fleet, pool, index, mode, millis());
+}
+
+int selectBoat(int index, bool flip, const BoatPlan* plan) {
+    Lock lock;
+    if (identifying || pairSeat >= 0 || oarctl::busy()) return -1;
+    if (plan) {
+        if (flip || plan->fleet.selected != index) return -1;
+        return saveFleet(plan->fleet) ? plan->reused : -1;
+    }
+    Fleet next = fleet;
+    if (!next.select(index, flip)) return -1;
+    return saveFleet(next) ? 0 : -1;
+}
+
+void watchSavedSensors(bool enabled) {
+    Lock lock;
+    watchingSaved = enabled && pool.count > 0;
+}
+
 bool setMode(int seat, Side existingSide) {
     if (oarctl::busy()) return false;
     Lock lock;
-    Assignments next = mapping;
+    Assignments next = fleet.current();
     return next.setMode(seat, existingSide) && saveMapping(next, seat);
 }
 
 bool startPairing(int seat, Side side) {
     if (oarctl::busy()) return false;
     Lock lock;
-    if (!mapping.canAssign(seat, side)) return false;
+    const auto& mapping = fleet.current();
+    if (identifying || !mapping.canAssign(seat, side)) return false;
     pairStartMs = millis();
     pairSide = side;
     pairSeat = seat;
@@ -830,24 +914,58 @@ void cancelPairing() {
     pairSeat = -1;
 }
 
-void forget(int seat, Side side) {
-    if (oarctl::busy()) return;
+void identify() {
     Lock lock;
+    candidate = 0;
+    identifying = pairSeat < 0 && !oarctl::busy();
+#if SIM_MODE
+    const auto& mapping = fleet.current();
+    if (identifying && mapping.find(0) >= 0) candidate = 0x5200 + mapping.find(0);
+#endif
+}
+
+uint16_t identified() {
+    Lock lock;
+    return candidate;
+}
+
+void cancelIdentify() {
+    Lock lock;
+    identifying = false;
+    candidate = 0;
+}
+
+bool saveIdentified(int seat, Side side, uint16_t id) {
+    Lock lock;
+    if (!identifying || !id || id != candidate || oarctl::busy()) return false;
+    if (fleet.selected && !fleet.boat().accepts(seat, side)) return false;
+    Assignments next = fleet.current();
+    if (!next.addOar(seat, side, id) || !saveMapping(next, seat)) return false;
+    identifying = false;
+    candidate = 0;
+    return true;
+}
+
+bool forget(int seat, Side side) {
+    if (oarctl::busy()) return false;
+    Lock lock;
+    const auto& mapping = fleet.current();
     int k = mapping.index(seat, side);
-    if (k < 0) return;
+    if (k < 0) return false;
     Assignments next = mapping;
     next.slots[k] = {};
-    saveMapping(next, seat);
+    return saveMapping(next, seat);
 }
 
 bool hasSaved() { return pairedCount.load() > 0; }
 uint32_t lastPacketMs() { return lastPacket; }
-bool wantsScan() { return pairedCount.load() > 0 || pairSeat.load() >= 0; }
+bool wantsScan() { return pairedCount.load() > 0 || pairSeat.load() >= 0 || identifying || watchingSaved; }
 int pairingSeat() { return pairSeat.load(); }
 
 size_t describe(char* out, size_t n) {
     if (!n) return 0;
     Lock lock;
+    const auto& mapping = fleet.current();
     size_t w = 0;
     out[0] = 0;
     for (int k = 0; k < MAX_SENSORS && w + 1 < n; k++) {
@@ -872,7 +990,7 @@ void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* pa
         oarproto::Diagnostic d;
         if (!oarproto::parse(payload, len, d) || !d.id) return;
         Lock lock;
-        int k = mapping.find(d.id);
+        int k = fleet.current().find(d.id);
         if (k < 0) return;
         Sensor& s = sensors[k];
         // Never advance the stroke clock or refresh a stale v2 stream.
@@ -888,9 +1006,15 @@ void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* pa
 
     if (!id) return;
     Lock lock;
+    // Observe only previously saved IDs. Only the selected boat feeds the
+    // stroke tracker, control state and recordings below.
+    pool.observe(id, uint32_t(recvUs / 1000));
+    const auto& mapping = fleet.current();
     int ps = pairSeat.load();
     int k = mapping.find(id);
-    if (k < 0 && ps >= 0 && (flags & oarproto::FLAG_BUTTON) && rssi > PAIR_MIN_RSSI) {
+    bool pressed = (flags & oarproto::FLAG_BUTTON) && rssi > PAIR_MIN_RSSI;
+    if (identifying && !candidate && pressed) candidate = id;
+    if (k < 0 && ps >= 0 && pressed) {
         Assignments next = mapping;
         if (next.assign(ps, pairSide, id) >= 0 && saveMapping(next, ps))
             Serial.printf("[oars] seat %d is stick %04X (rssi %d)\n", ps + 1, id, rssi);

@@ -1,5 +1,6 @@
 // Compile with C++17 -fsyntax-only. No display, radio or live account needed.
 #include "../src/startup_flow.h"
+#include "../src/oar_setup.h"
 
 using namespace startup;
 
@@ -56,6 +57,102 @@ constexpr bool sessionRecovery() {
     return f.page == Page::Sessions && !f.autoCheck(true, false);
 }
 static_assert(sessionRecovery());
+
+constexpr bool advancedOnly() {
+    Flow f;
+    f.begin(50, true, true);
+    if (f.offerOars(false) || !f.offerOars(true)) return false;
+    f.page = Page::Oars;
+    if (f.offerOars(true) || f.autoStart(true, false)) return false;
+    if (!f.autoCheck(true, false) || f.autoCheck(true, true) || f.autoCheck(false, false)) return false;
+    oarsetup::AutoContinue timer{true, 0xfffffff0u};
+    return timer.secondsLeft(0) == 8 && timer.secondsLeft(7983) == 1 && !timer.secondsLeft(7984);
+}
+static_assert(advancedOnly());
+
+constexpr bool sensorOverview() {
+    oars::View v{};
+    if (oarsetup::List(v).count) return false;
+    v.seat[0].paired = v.seat[0].online = true;
+    v.seat[0].id = 1;
+    auto& s = v.seat[3];
+    s.sculling = s.paired = s.online = true;
+    s.id = 2;  // combined seat must not be counted again
+    s.port.paired = s.port.online = s.starboard.paired = true;
+    s.port.id = 2;
+    s.starboard.id = 3;
+    oarsetup::List list(v);
+    return list.count == 3 && list.active == 2 && !list.find(0) &&
+           list.find(1)->side == oars::Side::Single && list.find(2)->sensor == &s.port &&
+           list.find(3)->seat == 3 && !list.find(3)->sensor->online &&
+           &oarsetup::position(oars::BOATS[4], false, 6).sensor(v) == &s.port &&
+           &oarsetup::position(oars::BOATS[4], false, 7).sensor(v) == &s.starboard;
+}
+static_assert(sensorOverview());
+
+constexpr bool clubBoats() {
+    using namespace oars;
+    using namespace oarsetup;
+    int sculls = 0, sweep = 0;
+    for (int i = 1; i < BOAT_COUNT; ++i) {
+        const Boat& b = BOATS[i];
+        if (b.sculling) ++sculls; else ++sweep;
+        if (!b.seats || b.seats > MAX_SEATS || b.layout() < 1 || b.layout() > 8) return false;
+        if (b.positions() > MAX_SENSORS && !(b.seats == 5 && b.sculling)) return false;
+        for (int j = 0; j < b.positions(); ++j) {
+            auto pos = position(b, false, j);
+            auto flipped = position(b, true, j);
+            if (!b.accepts(pos.seat, pos.side) || b.accepts(b.seats, pos.side)) return false;
+            if (b.sculling) {
+                if (pos.seat != j/2 || pos.side != (j%2 ? Side::Starboard : Side::Port) ||
+                    pos.blade != pos.side || flipped.blade != pos.blade) return false;
+            } else if (pos.seat != j || pos.side != Side::Single || flipped.side != Side::Single ||
+                       pos.blade != (j%2 ? Side::Port : Side::Starboard) || flipped.blade == pos.blade) return false;
+        }
+    }
+    return sculls == 13 && sweep == 7;
+}
+static_assert(clubBoats());
+
+constexpr bool crewSeatTargets() {
+    using namespace oarsetup;
+    for (const auto& boat : oars::BOATS) {
+        if (!boat.seats) continue;
+        const auto hull = setupHull(boat.seats);
+        if (hull.y - hull.halfLength < 38 || hull.y + hull.halfLength >= 564) return false;
+        for (int i = 0; i < boat.seats; ++i) {
+            const int y = seatY(boat.seats, i);
+            // The whole number must fit inside both rails, even at the bow of an eight.
+            for (int dy : {-18, 18})
+                if (hull.halfWidthAt(y+dy-hull.y) < 16) return false;
+            if (seatAt(boat.seats, HULL, y) != i ||
+                seatAt(boat.seats, HULL-30, y-24) != i ||
+                seatAt(boat.seats, HULL+30, y+24) != i) return false;
+            // The adjacent oar cards and the cox must not open an editor.
+            if (seatAt(boat.seats, 727, y) >= 0 || seatAt(boat.seats, 916, y) >= 0) return false;
+        }
+        if (seatAt(boat.seats, HULL, 20) >= 0) return false;
+        if (boat.cox && (seatAt(boat.seats, HULL, COX_Y-9) >= 0 ||
+                         hull.halfWidthAt(COX_Y+9-hull.y) < 12)) return false;
+    }
+    return seatAt(8, HULL, seatY(8, 0)+26) == 0 && seatAt(8, HULL, seatY(8, 0)+27) == 1;
+}
+static_assert(crewSeatTargets());
+
+constexpr bool lidColors() {
+    using namespace oarsetup;
+    oars::SensorView s{};
+    if (sideColor(lidSide(s), 17) != 17) return false;
+    s.lid[0] = '3';
+    s.lid[1] = 'P';
+    s.online = true;
+    if (sideColor(lidSide(s), 0) != PORT_RED) return false;
+    s.online = false;
+    if (sideColor(lidSide(s), 0) != PORT_RED) return false;
+    s.lid[1] = 'S';
+    return sideColor(lidSide(s), 0) == STARBOARD_GREEN && PORT_RED != STARBOARD_GREEN;
+}
+static_assert(lidColors());
 
 // The Strava setup page comes after sessions and can return through Wi-Fi without an automatic retry.
 constexpr bool stravaReturn() {

@@ -10,6 +10,7 @@
 #include "recordings.h"
 #include "settings.h"
 #include "startup_flow.h"
+#include "startup_oars.h"
 
 namespace startup {
 namespace {
@@ -228,7 +229,7 @@ void modeButton(int x, bool advanced) {
     uint16_t fg = down ? TFT_WHITE : selected ? pal.bg : pal.btnText;
     cv->fillSmoothRoundRect(x, MODE_Y, MODE_W, MODE_H, 24, bg);
     label(advanced ? "Advanced mode" : "Standard mode", x + MODE_W / 2, MODE_Y + 44, fg, MODE_W - 36, 38, bg);
-    label(advanced ? "Adds coaching and detailed graphs" : "Home, Map and Sessions",
+    label(advanced ? "Oar sensors, coaching and graphs" : "Home, Map and Sessions",
           x + MODE_W / 2, MODE_Y + 94, fg, MODE_W - 40, 26, bg);
     press::outline(*cv, x, MODE_Y, MODE_W, MODE_H, 24);
 }
@@ -307,7 +308,13 @@ void drawWelcome() {
     } else label("Swipe down from the top for Settings.", MID, 514, pal.label, 1140, 26);
 }
 
-void continueWelcome() {
+void continueWelcome(bool automatic = false) {
+    if (flow.offerOars(settings::get().advanced)) {
+        oarsetup::begin(automatic);
+        show(Page::Oars);
+        return;
+    }
+    if (flow.page == Page::Oars && !oarsetup::leave()) return;
     if (!offerSessions()) {
         finishSessions();
         return;
@@ -794,6 +801,7 @@ void dismiss() {
     if (flow.waiting || task == Task::Cleaning || task == Task::Uploading || stravaTask != StravaTask::Idle ||
         ota::installing())
         return;
+    if (flow.page == Page::Oars && !oarsetup::leave()) return;
     if (wifi()) net::watchScan(false);
     if (task == Task::Checking) cloud::cancelCheck();
     if (wifi() || net::state() != net::State::Off || net::transferring()) net::disconnect();
@@ -831,8 +839,11 @@ void update(bool pressed) {
     } else if (flow.page == Page::Welcome) {
         if (pressed) flow.interacted = true;
         bool online = hr::get().state == hr::State::Connected;
-        if (flow.autoStart(settings::get().modeChosen, hr::pairing()) && !flow.secondsLeft(now)) continueWelcome();
+        if (flow.autoStart(settings::get().modeChosen, hr::pairing()) && !flow.secondsLeft(now) && !ota::installing())
+            continueWelcome(true);
         if (online) confirmPair = false;
+    } else if (flow.page == Page::Oars) {
+        if (oarsetup::update(pressed)) continueWelcome();
     } else if (flow.page == Page::Sessions) updateSessions(pressed);
     else if (flow.page == Page::Strava) updateStrava(pressed);
 }
@@ -842,7 +853,7 @@ void draw(bool feedbackChanged) {
     static bool resendShown = false;
     static uint32_t lastWelcome = 0;
     if (flow.page == Page::Code && resendShown != canResend()) dirty = true;
-    bool refresh = flow.page == Page::Welcome || task == Task::Checking ||
+    bool refresh = flow.page == Page::Welcome || flow.page == Page::Oars || task == Task::Checking ||
                    task == Task::Uploading || task == Task::Cleaning || stravaTask != StravaTask::Idle ||
                    ota::busy();
     if (refresh && millis() - lastWelcome >= 500) dirty = true;
@@ -867,6 +878,7 @@ void draw(bool feedbackChanged) {
         button(LEFT, "Row offline", false);
         button(RIGHT, "Sign up or sign in", true);
     } else if (flow.page == Page::Welcome) drawWelcome();
+    else if (flow.page == Page::Oars) oarsetup::draw(*cv, pal);
     else if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) drawSessions();
     else if (flow.page == Page::Strava) drawStrava();
     else drawEditor();
@@ -881,8 +893,12 @@ void draw(bool feedbackChanged) {
 }
 
 void tap(int x, int y) {
-    if (flow.waiting || flow.page == Page::Splash) return;
+    if (flow.waiting || flow.page == Page::Splash || ota::installing()) return;
     dirty = true;
+    if (flow.page == Page::Oars) {
+        if (oarsetup::tap(x, y)) continueWelcome();
+        return;
+    }
     if (flow.page == Page::Welcome && !ota::installing() && ota::updateAvailable() && x >= UPDATE_X &&
         x < UPDATE_X + UPDATE_W && y >= UPDATE_Y && y < UPDATE_Y + UPDATE_H) {
         installTapped = true;
