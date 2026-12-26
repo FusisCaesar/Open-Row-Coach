@@ -16,6 +16,7 @@
 #include "training_presets.h"
 #include "training_session.h"
 #include "training_store.h"
+#include "training_tabs.h"
 
 namespace trainingui {
 namespace {
@@ -24,6 +25,7 @@ using namespace training;
 namespace store = training_store;
 
 constexpr int HEADER_H = 52;
+constexpr int TAB_H = 68;
 constexpr uint32_t FRAME_MS = 100;
 constexpr uint32_t CONFIRM_STOP_ID = 0x54524E31;
 constexpr uint32_t RECENT_RESULT_MS = 6000;
@@ -70,6 +72,9 @@ uint32_t msgUntil = 0;
 uint32_t discardUntil = 0;
 
 int scroll = 0, scrollStart = 0, dragY0 = 0, contentH = 0;
+int topY = HEADER_H;  // top of the scrolling area: below the tab bar on tabbed screens
+int menuTab = tabs::MenuPrograms;
+int editTab = tabs::EditLength;
 bool dragging = false;
 int confirmKind = -1, confirmIdx = -1;
 uint32_t confirmUntil = 0;
@@ -89,8 +94,8 @@ void message(const char* text) {
 enum class Act : uint8_t {
     None, NewProgram, NewExercise, OpenProgram, OpenPresetProgram, EditProgram, DeleteProgram, CopyPresetProgram,
     OpenExercise, OpenPresetExercise, EditExercise, DeleteExercise, CopyPresetExercise, LeadIn, SelStep, SelGroup,
-    Rename, StepEdit, StepUp, StepDown, StepCopy, StepDelete, GroupEdit, PickNew, PickLib, PickPreset, Cycle,
-    Adjust, SaveToLibrary,
+    Rename, StepEdit, StepUp, StepDown, StepCopy, StepDelete, GroupEdit, PickNew, PickLib, PickPreset, SetType,
+    SetPMetric, SetSMetric, Adjust, SaveToLibrary, Tab,
 };
 struct Hit {
     Rect r;
@@ -102,7 +107,7 @@ Hit hits[MAX_HITS];
 int hitCount = 0;
 
 void addHit(Rect r, Act act, int i = 0, int j = 0) {
-    int top = HEADER_H;
+    int top = topY;
     if (r.y + r.h > top && r.y < top) {
         r.h -= top - r.y;
         r.y = top;
@@ -328,15 +333,31 @@ void header(const char* title, const char* right = nullptr) {
 
 void body() { cv.fillRect(0, HEADER_H, W, H - HEADER_H, c.bg); }
 
+// A bar of equal tabs under the header. Draws it and starts the scrolling area below it.
+void drawTabs(const char* const* names, int count, int active) {
+    for (int i = 0; i < count; i++) {
+        int x = tabs::tabLeft(i, W, count), x2 = tabs::tabLeft(i + 1, W, count);
+        Rect r = {x, HEADER_H, x2 - x, TAB_H};
+        bool on = i == active;
+        cv.fillRect(r.x, r.y, r.w, r.h, on ? c.accent : c.btn);
+        if (i) cv.drawFastVLine(r.x, r.y, r.h, c.dim);
+        fitText(names[i], r.x + r.w / 2, r.y + r.h / 2, r.w - 20, on ? c.bg : c.btnText, F18B, middle_center);
+        press::outline(cv, r.x, r.y, r.w, r.h, 8);
+        addHit(r, Act::Tab, i);
+    }
+    cv.drawFastHLine(0, HEADER_H + TAB_H - 1, W, c.dim);
+    topY = HEADER_H + TAB_H;
+}
+
 void scrollbar() {
-    int bodyH = H - HEADER_H;
+    int bodyH = H - topY;
     if (contentH <= bodyH) return;
     int bh = std::max(24, bodyH * bodyH / contentH);
-    int by = HEADER_H + (bodyH - bh) * scroll / (contentH - bodyH);
+    int by = topY + (bodyH - bh) * scroll / (contentH - bodyH);
     cv.fillRect(W - 6, by, 4, bh, c.dim);
 }
 
-int maxScroll() { return std::max(0, contentH - (H - HEADER_H)); }
+int maxScroll() { return std::max(0, contentH - (H - topY)); }
 
 // ---- summaries -------------------------------------------------------------
 
@@ -389,43 +410,101 @@ void buildMenu() {
     auto add = [](RK k, int i) {
         if (rowCount < 48) rows[rowCount++] = {k, i};
     };
-    add(RK::Header, 0);
-    if (!store::programCount()) add(RK::Hint, 0);
-    for (int i = 0; i < store::programCount(); i++) add(RK::SavedProgram, i);
-    add(RK::Header, 1);
-    for (int i = 0; i < presets::PROGRAM_COUNT; i++) add(RK::PresetProgram, i);
-    add(RK::Header, 2);
-    if (!store::libraryCount()) add(RK::Hint, 1);
-    for (int i = 0; i < store::libraryCount(); i++) add(RK::SavedExercise, i);
-    add(RK::Header, 3);
-    for (int i = 0; i < presets::EXERCISE_COUNT; i++) add(RK::PresetExercise, i);
+    if (tabs::listsPrograms(menuTab)) {
+        add(RK::Header, 0);
+        if (!store::programCount()) add(RK::Hint, 0);
+        for (int i = 0; i < store::programCount(); i++) add(RK::SavedProgram, i);
+        add(RK::Header, 1);
+        for (int i = 0; i < presets::PROGRAM_COUNT; i++) add(RK::PresetProgram, i);
+    } else if (tabs::listsExercises(menuTab)) {
+        add(RK::Header, 2);
+        if (!store::libraryCount()) add(RK::Hint, 1);
+        for (int i = 0; i < store::libraryCount(); i++) add(RK::SavedExercise, i);
+        add(RK::Header, 3);
+        for (int i = 0; i < presets::EXERCISE_COUNT; i++) add(RK::PresetExercise, i);
+    }
+}
+
+void drawNewTab() {
+    contentH = 0;
+    struct Tile {
+        const char* title;
+        const char* text;
+        Act act;
+    } tiles[2] = {
+        {i18n::pick("NEW PROGRAM", "NIEUW PROGRAMMA"),
+         i18n::pick("Chain exercises with repeats, groups and recovery.", "Zet oefeningen achter elkaar met herhalingen, groepen en herstel."),
+         Act::NewProgram},
+        {i18n::pick("NEW EXERCISE", "NIEUWE OEFENING"),
+         i18n::pick("One length with a target range, saved to start on its own or to reuse.", "Een lengte met een doelbereik, om los te starten of opnieuw te gebruiken."),
+         Act::NewExercise},
+    };
+    const int gap = 24, tw = (W - 3 * gap) / 2, ty = topY + gap, th = H - ty - gap;
+    for (int k = 0; k < 2; k++) {
+        Rect r = {gap + k * (tw + gap), ty, tw, th};
+        cv.fillRoundRect(r.x, r.y, r.w, r.h, 20, c.btn);
+        cv.drawRoundRect(r.x, r.y, r.w, r.h, 20, c.dim);
+        icons::draw(cv, icons::Icon::Plus, r.x + r.w / 2, r.y + th / 2 - 70, 64, c.accent, c.btn);
+        fitText(tiles[k].title, r.x + r.w / 2, r.y + th / 2 + 20, r.w - 40, c.fg, F24, middle_center);
+        cv.setFont(F12);
+        cv.setTextSize(1);
+        cv.setTextDatum(middle_center);
+        cv.setTextColor(c.label);
+        // Two lines at most.
+        char line[96];
+        strlcpy(line, tiles[k].text, sizeof(line));
+        int len = strlen(line), cut = -1;
+        if (cv.textWidth(line) > r.w - 48) {
+            for (int i = len / 2; i > 0; i--)
+                if (line[i] == ' ') {
+                    cut = i;
+                    break;
+                }
+        }
+        if (cut > 0) {
+            line[cut] = 0;
+            cv.drawString(line, r.x + r.w / 2, r.y + th / 2 + 72);
+            cv.drawString(line + cut + 1, r.x + r.w / 2, r.y + th / 2 + 102);
+        } else {
+            cv.drawString(line, r.x + r.w / 2, r.y + th / 2 + 72);
+        }
+        press::outline(cv, r.x, r.y, r.w, r.h, 20);
+        addHit(r, tiles[k].act);
+    }
 }
 
 void drawMenu() {
     buildMenu();
     header(i18n::pick("TRAINING", "TRAINING"));
     body();
+    const char* const names[] = {i18n::pick("PROGRAMS", "PROGRAMMA'S"), i18n::pick("EXERCISES", "OEFENINGEN"),
+                                 i18n::pick("NEW", "NIEUW")};
+    drawTabs(names, tabs::MENU_TABS, menuTab);
+    if (menuTab == tabs::MenuNew) {
+        drawNewTab();
+        return;
+    }
     contentH = 0;
     for (int k = 0; k < rowCount; k++) contentH += rowHeight(rows[k].kind);
     contentH += 12;
     scroll = std::max(0, std::min(scroll, maxScroll()));
-    cv.setClipRect(0, HEADER_H, W, H - HEADER_H);
-    int y = HEADER_H - scroll;
+    cv.setClipRect(0, topY, W, H - topY);
+    int y = topY - scroll;
     for (int k = 0; k < rowCount; k++) {
         const Row& row = rows[k];
         int h = rowHeight(row.kind);
-        if (y + h < HEADER_H || y > H) {
+        if (y + h < topY || y > H) {
             y += h;
             continue;
         }
         char a[64], b[96];
         switch (row.kind) {
             case RK::Header: {
-                const char* names[] = {i18n::pick("MY PROGRAMS", "MIJN PROGRAMMA'S"),
+                const char* heads[] = {i18n::pick("MY PROGRAMS", "MIJN PROGRAMMA'S"),
                                        i18n::pick("EXAMPLE PROGRAMS", "VOORBEELDPROGRAMMA'S"),
-                                       i18n::pick("START ONE EXERCISE: MY EXERCISES", "EEN OEFENING STARTEN: MIJN OEFENINGEN"),
-                                       i18n::pick("START ONE EXERCISE: EXAMPLES", "EEN OEFENING STARTEN: VOORBEELDEN")};
-                text(names[row.i], 24, y + h - 14, F12B, c.accent);
+                                       i18n::pick("MY EXERCISES: TAP ONE TO START IT", "MIJN OEFENINGEN: TIK OM TE STARTEN"),
+                                       i18n::pick("EXAMPLES: TAP ONE TO START IT", "VOORBEELDEN: TIK OM TE STARTEN")};
+                text(heads[row.i], 24, y + h - 14, F12B, c.accent);
                 cv.drawFastHLine(0, y + h - 1, W, c.dim);
                 break;
             }
@@ -754,7 +833,7 @@ void drawPick() {
 // ---- field editors ---------------------------------------------------------
 
 enum Field : uint8_t {
-    F_Type, F_Length, F_PMetric, F_PLo, F_PHi, F_SMetric, F_SLo, F_SHi,
+    F_Length, F_PLo, F_PHi, F_SLo, F_SHi,
     F_Repeats, F_Between, F_After, F_GRepeats, F_GBetween, F_GAfter,
 };
 
@@ -827,28 +906,33 @@ void adjust(int field, int delta) {
     markDirty();
 }
 
-void cycle(int field) {
+void setType(int t) {
     Exercise& e = *curExercise();
-    if (field == F_Type) {
-        e.type = e.type == LengthType::Metres ? LengthType::Strokes : e.type == LengthType::Strokes ? LengthType::Seconds : LengthType::Metres;
-        e.length = e.type == LengthType::Metres ? 500 : e.type == LengthType::Strokes ? 20 : 300;
-    } else if (field == F_PMetric) {
-        int m = (int)e.primary.metric % 4 + 1;
-        e.primary = defaultGoal((Metric)m);
+    LengthType type = (LengthType)t;
+    if (type == e.type) return;
+    e.type = type;
+    e.length = type == LengthType::Metres ? 500 : type == LengthType::Strokes ? 20 : 300;
+    markDirty();
+}
+
+void setMetric(bool secondary, int m) {
+    Exercise& e = *curExercise();
+    Metric metric = (Metric)m;
+    if (secondary) {
+        if (metric == e.secondary.metric || (metric != Metric::None && metric == e.primary.metric)) return;
+        e.secondary = defaultGoal(metric);
+    } else {
+        if (metric == e.primary.metric || metric == Metric::None) return;
+        e.primary = defaultGoal(metric);
         if (e.secondary.metric == e.primary.metric) e.secondary = Goal{};
-    } else if (field == F_SMetric) {
-        int m = (int)e.secondary.metric;
-        do {
-            m = (m + 1) % 5;
-        } while (m != 0 && m == (int)e.primary.metric);
-        e.secondary = defaultGoal((Metric)m);
     }
     normalizeProgram(work);
     markDirty();
 }
 
-void stepper(int x, int y, int h, const char* value, int field, bool coarse, int valueW, bool enabled = true) {
-    const int bw = 52, gap = 4;
+void stepper(int x, int y, int h, const char* value, int field, bool coarse, int valueW, bool enabled = true,
+             int bw = 52) {
+    const int gap = 4;
     int cx = x;
     auto b = [&](const char* label, int delta) {
         drawBtn({cx, y, bw, h}, label, false, enabled, 0, Act::Adjust, field, delta);
@@ -864,8 +948,24 @@ void stepper(int x, int y, int h, const char* value, int field, bool coarse, int
     if (coarse) b("++", 2);
 }
 
+// A stepper that spans from x to the right edge: four buttons of bw and the value in the rest.
+void wideStepper(int x, int y, int h, const char* value, int field, bool enabled = true) {
+    const int bw = 112;
+    stepper(x, y, h, value, field, true, W - 24 - x - 4 * bw - 4 * 4, enabled, bw);
+}
+
+// One choice of a row of choices that share the width from x to the right edge.
+void choice(int x, int y, int h, int index, int count, const char* label, bool lit, bool enabled, Act act, int arg) {
+    const int gap = 10;
+    int span = W - 24 - x;
+    int w = (span - (count - 1) * gap) / count;
+    drawBtn({x + index * (w + gap), y, w, h}, label, lit, enabled, 0, act, arg);
+}
+
 void goalValue(char* out, size_t n, const Goal& g, bool high) {
-    fmt::valueText(out, n, g.metric, high ? g.hi : g.lo, false);
+    char value[24];
+    fmt::valueText(value, sizeof(value), g.metric, high ? g.hi : g.lo, false);
+    snprintf(out, n, "%s %s", value, fmt::unit(g.metric));
 }
 
 const char* const NO = "";
@@ -877,79 +977,92 @@ void drawEditStep() {
     else snprintf(title, sizeof(title), i18n::pick("STEP %d: %s", "STAP %d: %s"), stepIdx + 1, e.name);
     header(title, libDirty || workDirty ? "*" : NO);
     body();
-    const int lx = 24, cx = 190, rowH = 62, bh = 50;
-    int y = HEADER_H + 14;
-    auto label = [&](const char* s, int yy) { text(s, lx, yy + bh / 2, F12B, c.label); };
+    int count = tabs::editorTabs(!editLib);
+    editTab = tabs::clampTab(editTab, count);
+    const char* const names[] = {i18n::pick("LENGTH", "LENGTE"), i18n::pick("GOAL", "DOEL"),
+                                 i18n::pick("SECONDARY GOAL", "TWEEDE DOEL"), i18n::pick("REPEATS", "HERHALING")};
+    drawTabs(names, count, editTab);
 
-    label(i18n::pick("NAME", "NAAM"), y);
-    drawBtn({cx, y, 650, bh}, e.name, false, true, 0, Act::Rename, 1);
-    y += rowH;
-
-    label(i18n::pick("LENGTH IN", "LENGTE IN"), y);
-    drawBtn({cx, y, 260, bh}, typeName(e.type), false, true, 0, Act::Cycle, F_Type);
-    text(i18n::pick("tap to change", "tik om te wijzigen"), cx + 280, y + bh / 2, F9, c.label);
-    y += rowH;
-
-    label(i18n::pick("LENGTH", "LENGTE"), y);
+    const int labelX = 24, fx = 270, rowH = 104, bh = 84;
+    int y = topY + 16;
+    auto label = [&](const char* t, int yy) { fitText(t, labelX, yy + bh / 2, fx - labelX - 12, c.label, F12B); };
     char v[32];
-    fmt::lengthText(v, sizeof(v), e.type, e.length, strokesWord());
-    stepper(cx, y, bh, v, F_Length, true, 200);
-    y += rowH;
 
-    label(i18n::pick("TARGET", "DOEL"), y);
-    drawBtn({cx, y, 260, bh}, metricName(e.primary.metric), false, true, 0, Act::Cycle, F_PMetric);
-    text(fmt::unit(e.primary.metric), cx + 280, y + bh / 2, F12, c.label);
-    y += rowH;
+    if (editTab == tabs::EditLength) {
+        label(i18n::pick("NAME", "NAAM"), y);
+        Rect nameBox = {fx, y, W - 24 - fx, bh};
+        drawBtn(nameBox, e.name, false, true, 0, Act::Rename, 1);
+        icons::draw(cv, icons::Icon::Pencil, nameBox.x + nameBox.w - 40, nameBox.y + bh / 2, 32, c.label, c.btn);
+        y += rowH;
 
-    label(i18n::pick("RANGE", "BEREIK"), y);
-    goalValue(v, sizeof(v), e.primary, false);
-    stepper(cx, y, bh, v, F_PLo, true, 100);
-    text(i18n::pick("to", "tot"), cx + 4 * 52 + 4 * 4 + 100 + 6 + 26, y + bh / 2, F12B, c.label, middle_center);
-    goalValue(v, sizeof(v), e.primary, true);
-    stepper(cx + 4 * 56 + 100 + 60, y, bh, v, F_PHi, true, 100);
-    y += rowH;
+        label(i18n::pick("LENGTH IN", "LENGTE IN"), y);
+        for (int i = 0; i < 3; i++) {
+            LengthType t = (LengthType)(i + 1);
+            choice(fx, y, bh, i, 3, typeName(t), e.type == t, true, Act::SetType, i + 1);
+        }
+        y += rowH;
 
-    label(i18n::pick("2ND TARGET", "2E DOEL"), y);
-    drawBtn({cx, y, 260, bh}, metricName(e.secondary.metric), false, true, 0, Act::Cycle, F_SMetric);
-    text(e.secondary.metric == Metric::None ? i18n::pick("optional", "optioneel") : fmt::unit(e.secondary.metric), cx + 280, y + bh / 2, F12, c.label);
-    y += rowH;
+        label(i18n::pick("LENGTH", "LENGTE"), y);
+        fmt::lengthText(v, sizeof(v), e.type, e.length, strokesWord());
+        wideStepper(fx, y, bh, v, F_Length);
+        y += rowH;
 
-    if (e.secondary.metric != Metric::None) {
-        label(i18n::pick("2ND RANGE", "2E BEREIK"), y);
-        goalValue(v, sizeof(v), e.secondary, false);
-        stepper(cx, y, bh, v, F_SLo, true, 100);
-        text(i18n::pick("to", "tot"), cx + 4 * 52 + 4 * 4 + 100 + 6 + 26, y + bh / 2, F12B, c.label, middle_center);
-        goalValue(v, sizeof(v), e.secondary, true);
-        stepper(cx + 4 * 56 + 100 + 60, y, bh, v, F_SHi, true, 100);
+        if (!editLib)
+            drawBtn({fx, y + 4, W - 24 - fx, 64}, i18n::pick("SAVE TO MY EXERCISES", "BEWAAR IN MIJN OEFENINGEN"), false, true, 0,
+                    Act::SaveToLibrary);
+    } else if (editTab == tabs::EditGoal) {
+        label(i18n::pick("TARGET", "DOEL"), y);
+        for (int m = 1; m <= 4; m++) choice(fx, y, bh, m - 1, 4, metricName((Metric)m), e.primary.metric == (Metric)m, true, Act::SetPMetric, m);
+        y += rowH;
+        label(i18n::pick("FROM", "VAN"), y);
+        goalValue(v, sizeof(v), e.primary, false);
+        wideStepper(fx, y, bh, v, F_PLo);
+        y += rowH;
+        label(i18n::pick("TO", "TOT"), y);
+        goalValue(v, sizeof(v), e.primary, true);
+        wideStepper(fx, y, bh, v, F_PHi);
+    } else if (editTab == tabs::EditSecondary) {
+        label(i18n::pick("SECOND TARGET", "TWEEDE DOEL"), y);
+        choice(fx, y, bh, 0, 5, i18n::pick("OFF", "UIT"), e.secondary.metric == Metric::None, true, Act::SetSMetric, 0);
+        for (int m = 1; m <= 4; m++)
+            choice(fx, y, bh, m, 5, metricName((Metric)m), e.secondary.metric == (Metric)m, e.primary.metric != (Metric)m,
+                   Act::SetSMetric, m);
+        y += rowH;
+        if (e.secondary.metric == Metric::None) {
+            text(i18n::pick("Optional. The work screen shows it next to the main target.", "Optioneel. Het werkscherm toont het naast het hoofddoel."),
+                 labelX, y + 20, F12, c.label);
+        } else {
+            label(i18n::pick("FROM", "VAN"), y);
+            goalValue(v, sizeof(v), e.secondary, false);
+            wideStepper(fx, y, bh, v, F_SLo);
+            y += rowH;
+            label(i18n::pick("TO", "TOT"), y);
+            goalValue(v, sizeof(v), e.secondary, true);
+            wideStepper(fx, y, bh, v, F_SHi);
+        }
+    } else {
+        Step& st = work.steps[stepIdx];
+        bool lastOfGroup = st.group && (stepIdx + 1 >= work.stepCount || work.steps[stepIdx + 1].group != st.group);
+        bool lastStep = stepIdx + 1 == work.stepCount;
+        const int blockH = 128;
+        y = topY + 12;
+        text(i18n::pick("REPEATS", "HERHALINGEN"), 24, y + 12, F12B, c.label);
+        snprintf(v, sizeof(v), "%d x", (int)st.repeats);
+        wideStepper(24, y + 30, bh, v, F_Repeats);
+        y += blockH;
+        text(i18n::pick("RECOVERY BETWEEN REPEATS", "HERSTEL TUSSEN HERHALINGEN"), 24, y + 12, F12B, c.label);
+        fmt::restText(v, sizeof(v), st.betweenRepeatsS);
+        wideStepper(24, y + 30, bh, v, F_Between, st.repeats > 1);
+        y += blockH;
+        text(i18n::pick("RECOVERY BEFORE NEXT STEP", "HERSTEL VOOR VOLGENDE STAP"), 24, y + 12, F12B, c.label);
+        bool afterUsed = !lastStep && !lastOfGroup;
+        if (afterUsed) fmt::restText(v, sizeof(v), st.afterS);
+        else snprintf(v, sizeof(v), "-");
+        wideStepper(24, y + 30, bh, v, F_After, afterUsed);
     }
 
     Err problem = validateExercise(e);
-    if (problem != Err::Ok) text(errText(problem), lx, H - 22, F12B, c.warn);
-
-    if (editLib) return;
-    // Repeats and recovery of the step, in a column of their own.
-    const int rx = 940, rw = 316;
-    cv.drawFastVLine(rx - 24, HEADER_H + 10, H - HEADER_H - 20, c.dim);
-    Step& st = work.steps[stepIdx];
-    bool lastOfGroup = st.group && (stepIdx + 1 >= work.stepCount || work.steps[stepIdx + 1].group != st.group);
-    bool lastStep = stepIdx + 1 == work.stepCount;
-    int ry = HEADER_H + 10;
-    auto rlabel = [&](const char* s) { text(s, rx, ry + 10, F12B, c.label); ry += 22; };
-    rlabel(i18n::pick("REPEATS", "HERHALINGEN"));
-    snprintf(v, sizeof(v), "%d x", (int)st.repeats);
-    stepper(rx, ry, bh, v, F_Repeats, false, 140);
-    ry += 66;
-    rlabel(i18n::pick("RECOVERY BETWEEN REPEATS", "HERSTEL TUSSEN HERHALINGEN"));
-    fmt::restText(v, sizeof(v), st.betweenRepeatsS);
-    stepper(rx, ry, bh, v, F_Between, false, 140, st.repeats > 1);
-    ry += 66;
-    rlabel(i18n::pick("RECOVERY BEFORE NEXT STEP", "HERSTEL VOOR VOLGENDE STAP"));
-    bool afterUsed = !lastStep && !lastOfGroup;
-    if (afterUsed) fmt::restText(v, sizeof(v), st.afterS);
-    else snprintf(v, sizeof(v), "-");
-    stepper(rx, ry, bh, v, F_After, false, 140, afterUsed);
-    ry += 66;
-    drawBtn({rx, ry + 6, rw, 56}, i18n::pick("SAVE TO MY EXERCISES", "BEWAAR IN MIJN OEFENINGEN"), false, true, 0, Act::SaveToLibrary);
+    if (problem != Err::Ok) text(errText(problem), 24, H - 22, F12B, c.warn);
 }
 
 void drawEditGroup() {
@@ -1407,9 +1520,32 @@ void saveExerciseNow(const Exercise& e, int slot, bool leave) {
     message(storeText(r));
     if (r == store::Result::Ok && leave) {
         libDirty = false;
+        menuTab = tabs::MenuExercises;
         view = V::Menu;
         scroll = 0;
     }
+}
+
+void newProgram() {
+    Program p;
+    setName(p.name, i18n::pick("My program", "Mijn programma"));
+    int n = 2;
+    char base[NAME_LEN];
+    strlcpy(base, p.name, sizeof(base));
+    while (store::findProgram(p.name) >= 0 && n < 99) snprintf(p.name, sizeof(p.name), "%.18s %d", base, n++);
+    menuTab = tabs::MenuPrograms;
+    openEditor(p, -1);
+}
+
+void newExercise() {
+    lib = blankExercise();
+    libSlot = -1;
+    editLib = true;
+    libDirty = true;
+    editTab = tabs::EditLength;
+    menuTab = tabs::MenuExercises;
+    view = V::EditStep;
+    scroll = 0;
 }
 
 void arm() {
@@ -1466,6 +1602,7 @@ void perform(const Hit& h) {
                 libSlot = h.i;
                 editLib = true;
                 libDirty = false;
+                editTab = tabs::EditLength;
                 view = V::EditStep;
                 scroll = 0;
             }
@@ -1496,6 +1633,7 @@ void perform(const Hit& h) {
         case Act::StepEdit:
             stepIdx = h.i;
             editLib = false;
+            editTab = tabs::EditLength;
             view = V::EditStep;
             scroll = 0;
             break;
@@ -1534,6 +1672,7 @@ void perform(const Hit& h) {
             if (addStep(blankExercise())) {
                 stepIdx = selStep;
                 editLib = false;
+                editTab = tabs::EditLength;
                 view = V::EditStep;
                 scroll = 0;
             }
@@ -1547,7 +1686,16 @@ void perform(const Hit& h) {
             if (addStep(presetExercise(h.i))) view = V::EditProgram;
             scroll = 0;
             break;
-        case Act::Cycle: cycle(h.i); break;
+        case Act::SetType: setType(h.i); break;
+        case Act::SetPMetric: setMetric(false, h.i); break;
+        case Act::SetSMetric: setMetric(true, h.i); break;
+        case Act::Tab:
+            if (view == V::Menu) menuTab = h.i;
+            else if (view == V::EditStep) editTab = tabs::clampTab(h.i, tabs::editorTabs(!editLib));
+            scroll = 0;
+            break;
+        case Act::NewProgram: newProgram(); break;
+        case Act::NewExercise: newExercise(); break;
         case Act::Adjust: adjust(h.i, h.j); break;
         case Act::SaveToLibrary: saveExerciseNow(*curExercise(), -1, false); break;
         default: break;
@@ -1593,6 +1741,8 @@ void leave() {
 
 bool live() { return session::active(); }
 
+int tab() { return shown() == V::EditStep ? editTab : menuTab; }
+
 bool back() {
     dirty = true;
     if (session::active() || session::finished()) return false;
@@ -1614,6 +1764,7 @@ bool back() {
                 }
                 libDirty = false;
                 editLib = false;
+                menuTab = tabs::MenuExercises;
                 view = V::Menu;
             } else {
                 view = V::EditProgram;
@@ -1650,6 +1801,7 @@ void draw(bool force) {
     lastDraw = millis();
     dirty = false;
     hitCount = 0;
+    topY = HEADER_H;
 
     if (naming) {
         header(i18n::pick("NAME", "NAAM"));
@@ -1693,7 +1845,7 @@ void dragStart(int x, int y) {
     y -= Y0;
     dragY0 = y;
     scrollStart = scroll;
-    dragging = !naming && y >= HEADER_H;
+    dragging = !naming && y >= topY;
 }
 
 void dragMove(int x, int y) {
@@ -1722,8 +1874,6 @@ Button button(int i) {
     if (naming) return b;
     switch (now) {
         case V::Menu:
-            if (i == 0) b = {i18n::pick("NEW PROGRAM", "NIEUW PROGRAMMA"), true, false, false, 0};
-            if (i == 1) b = {i18n::pick("NEW EXERCISE", "NIEUWE OEFENING"), true, false, false, 0};
             break;
         case V::Preview:
             if (i == 0) b = {i18n::pick("ARM", "KLAARZETTEN"), true, true, false, 0};
@@ -1769,24 +1919,7 @@ void buttonTap(int i) {
     V now = shown();
     if (naming) return;
     switch (now) {
-        case V::Menu:
-            if (i == 0) {
-                Program p;
-                setName(p.name, i18n::pick("My program", "Mijn programma"));
-                int n = 2;
-                char base[NAME_LEN];
-                strlcpy(base, p.name, sizeof(base));
-                while (store::findProgram(p.name) >= 0 && n < 99) snprintf(p.name, sizeof(p.name), "%.18s %d", base, n++);
-                openEditor(p, -1);
-            } else if (i == 1) {
-                lib = blankExercise();
-                libSlot = -1;
-                editLib = true;
-                libDirty = true;
-                view = V::EditStep;
-                scroll = 0;
-            }
-            break;
+        case V::Menu: break;
         case V::Preview:
             if (i == 0) arm();
             else if (i == 3) {

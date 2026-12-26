@@ -4,6 +4,7 @@
 
 #include "../src/training_format.h"
 #include "../src/training_presets.h"
+#include "../src/training_tabs.h"
 #include "stubs/check.h"
 
 using namespace training;
@@ -115,10 +116,46 @@ static void example() {
     CHECK(p.leadIn == 5);
 }
 
+static void tabBars() {
+    using namespace trainingui::tabs;
+    static_assert(MENU_TABS == 3, "Programs, Exercises, New");
+    CHECK(editorTabs(false) == 3);  // Length, Goal, Secondary goal
+    CHECK(editorTabs(true) == 4);   // and Repeats for a step of a program
+    CHECK(clampTab(-1, 3) == 0);
+    CHECK(clampTab(3, 3) == 2);
+    CHECK(clampTab(3, 4) == 3);
+    CHECK(clampTab(1, 3) == 1);
+
+    // The tabs share the full width without gaps, in order, for every count and width.
+    const int widths[] = {1280, 1279, 1024};
+    for (int width : widths)
+        for (int count = 3; count <= 4; count++) {
+            CHECK(tabLeft(0, width, count) == 0);
+            CHECK(tabLeft(count, width, count) == width);
+            for (int i = 0; i < count; i++) {
+                int left = tabLeft(i, width, count), right = tabLeft(i + 1, width, count);
+                CHECK(right > left);
+                CHECK(tabAt(left, width, count) == i);
+                CHECK(tabAt(right - 1, width, count) == i);
+            }
+            CHECK(tabAt(-1, width, count) == -1);
+            CHECK(tabAt(width, width, count) == -1);
+        }
+
+    // Each saved list is on one menu tab only; New lists nothing.
+    CHECK(listsPrograms(MenuPrograms) && !listsExercises(MenuPrograms));
+    CHECK(listsExercises(MenuExercises) && !listsPrograms(MenuExercises));
+    CHECK(!listsPrograms(MenuNew) && !listsExercises(MenuNew));
+
+    // A touch target of at least 120 px wide even in the narrowest bar.
+    CHECK(tabLeft(1, 1280, 4) - tabLeft(0, 1280, 4) >= 120);
+}
+
 int main() {
     numbers();
     guidance();
     results();
     example();
+    tabBars();
     return TEST_DONE();
 }

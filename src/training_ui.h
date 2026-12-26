@@ -19,6 +19,8 @@ void draw(bool force);
 
 // A training is armed or running. Remote clicks must not leave the screen then.
 bool live();
+// The selected tab of the menu or of the exercise editor, whichever is showing.
+int tab();
 // Steps back inside the screen (keyboard, editor, preview). False when already at the menu, at
 // a running training or at the results: the caller leaves the screen then.
 bool back();

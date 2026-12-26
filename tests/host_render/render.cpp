@@ -172,6 +172,94 @@ void savePpm(const char* path, int y0, int h) {
     fclose(f);
 }
 
+int failures = 0;
+#define EXPECT(cond)                                                      \
+    do {                                                                  \
+        if (!(cond)) {                                                    \
+            printf("FAIL render.cpp:%d: %s\n", __LINE__, #cond);          \
+            failures++;                                                   \
+        }                                                                 \
+    } while (0)
+
+// Drives the real screens by touch: tab switching, the New exercise editor with its save, and
+// that ARM and STOP behave as before. Exit status is the number of failures.
+int selfTest() {
+    const int tabY = 82;
+    auto tab = [&](int i, int count) { tap((2 * i + 1) * W / (2 * count), tabY); };
+    trainingui::enter();
+    trainingui::draw(true);
+    EXPECT(trainingui::tab() == 0);
+    tab(1, 3);
+    EXPECT(trainingui::tab() == 1);
+    tab(2, 3);
+    EXPECT(trainingui::tab() == 2);
+    EXPECT(!trainingui::button(0).enabled && !trainingui::button(1).enabled);
+    tab(0, 3);
+    EXPECT(trainingui::tab() == 0);
+
+    // New exercise: three tabs; the length, goal and second goal are set on their own tab.
+    tab(2, 3);
+    tap(W * 3 / 4, 250);
+    EXPECT(trainingui::tab() == 0);
+    EXPECT(strcmp(trainingui::button(0).label, "SAVE") == 0);
+    tap(763, 282);  // STROKES
+    tab(1, 3);
+    EXPECT(trainingui::tab() == 1);
+    tap(638, 178);  // RATE
+    tab(2, 3);
+    EXPECT(trainingui::tab() == 2);
+    tap(1160, 178);  // HEART RATE as the second target
+    tab(0, 3);
+    EXPECT(trainingui::tab() == 0);
+    tab(3, 4);  // no fourth tab in the exercise editor: the tap lands on the last tab
+    EXPECT(trainingui::tab() == 0 || trainingui::tab() == 2);
+    tab(0, 3);
+    bottom(0);
+    EXPECT(training_store::libraryCount() == 1);
+    const training::Exercise* e = training_store::libraryAt(0);
+    EXPECT(e && e->type == training::LengthType::Strokes);
+    EXPECT(e && e->primary.metric == training::Metric::Rate);
+    EXPECT(e && e->secondary.metric == training::Metric::HeartRate);
+    EXPECT(trainingui::tab() == 1);  // back on the Exercises tab, with the new exercise listed
+
+    // A second exercise with the same name is refused and nothing is added.
+    tab(2, 3);
+    tap(W * 3 / 4, 250);
+    bottom(0);
+    EXPECT(training_store::libraryCount() == 1);
+    trainingui::back();
+    trainingui::back();
+    trainingui::draw(true);
+    EXPECT(trainingui::tab() == 1);
+
+    // A step of a program has a fourth tab for repeats and recovery.
+    tab(0, 3);
+    tap(300, 300);  // the Mixed example
+    bottom(3);      // EDIT
+    tap(914, 89);   // the pencil of the first step
+    tab(3, 4);
+    EXPECT(trainingui::tab() == 3);
+    tab(1, 4);
+    EXPECT(trainingui::tab() == 1);
+    trainingui::back();  // to the program editor
+    trainingui::back();  // asks to confirm discarding the copy
+    g_ms += 5000;
+    trainingui::back();
+    EXPECT(!trainingui::back());  // at the menu: the caller leaves the screen
+    trainingui::draw(true);
+
+    // ARM starts the lead-in; STOP needs its confirmation id and ends the training.
+    tap(300, 300);
+    EXPECT(strcmp(trainingui::button(0).label, "ARM") == 0);
+    bottom(0);
+    EXPECT(training::session::active());
+    EXPECT(trainingui::button(0).confirm && trainingui::button(0).id != 0);
+    trainingui::buttonTap(0);
+    EXPECT(!training::session::active());
+    printf("%s\n", failures ? "selftest failed" : "selftest ok");
+    return failures;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -194,6 +282,7 @@ int main(int argc, char** argv) {
     trainingui::setColors(pal);
 
     int crop = H;
+    if (scene == "selftest") return selfTest();
     if (scene == "overview") {
         navigation::Screens screens{false, false};
         navigation::Screen tiles[navigation::MAX_TILES];
@@ -221,13 +310,33 @@ int main(int argc, char** argv) {
     } else {
         trainingui::enter();
         trainingui::draw(true);
-        if (scene != "menu") {
-            // Example programs start below My programs (empty hint) and two headers.
-            tap(300, 230);
+        const int tabY = 52 + 30;
+        auto tab = [&](int i, int count) { tap((2 * i + 1) * W / (2 * count), tabY); };
+        auto newExercise = [&]() {
+            tab(2, 3);
+            tap(W * 3 / 4, 250);
+        };
+        if (scene == "menu-exercises") {
+            tab(1, 3);
+        } else if (scene == "menu-new") {
+            tab(2, 3);
+        } else if (scene == "exercise" || scene == "exercise-goal" || scene == "exercise-secondary") {
+            newExercise();
+            if (scene == "exercise-goal") tab(1, 3);
+            if (scene == "exercise-secondary") {
+                tab(2, 3);
+                tap(W - 24 - 190 * 3 / 2, 82 + 68 + 16 + 35);
+            }
+        } else if (scene != "menu") {
+            // The Mixed example is the first example program, below the empty My programs hint.
+            tap(300, 300);
         }
-        if (scene == "edit") {
+        if (scene == "edit" || scene == "step" || scene == "step-repeats") {
             bottom(3);
-            tap(300, 52 + 30);
+            if (scene != "edit") {
+                tap(914, 89 + 68 - 68);
+                if (scene == "step-repeats") tab(3, 4);
+            }
         } else if (scene == "lead" || scene == "work" || scene == "recovery" || scene == "results") {
             bottom(0);  // ARM
             liveReading(0, 0, 0, 0);
