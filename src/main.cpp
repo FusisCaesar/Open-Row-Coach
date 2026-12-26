@@ -23,6 +23,8 @@
 #include "sysinfo.h"
 #include "targets.h"
 #include "track.h"
+#include "training_session.h"
+#include "training_store.h"
 #include "ui.h"
 
 // The screens are drawn from loop(). The picture tiles on the Main screen (stroke graph, oars) draw deeper than the
@@ -60,6 +62,7 @@ void setup() {
     cloud::begin();
     targets::begin();
     segments::begin();
+    training_store::begin();
     const Settings& s = settings::get();
     logger::setRawEnabled(s.rawLog);
     mapdata::begin();  // scan the SD card before the GPS task (the simulator centres on the map)
@@ -266,6 +269,7 @@ void loop() {
     }
     rtclock::update();
     metrics::update();
+    training::session::update();
     oars::update();
     sysinfo::update();
     ui::loop();
