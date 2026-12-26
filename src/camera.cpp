@@ -5,6 +5,10 @@
 #include <driver/i2c_master.h>
 #include <driver/isp_ccm.h>
 #include <driver/ppa.h>
+#include <esp_cam_ctlr_csi.h>
+#include <esp_heap_caps.h>
+#include <esp_intr_alloc.h>
+#include <soc/interrupts.h>
 
 #include <atomic>
 #include <utility>
@@ -230,4 +234,36 @@ extern "C" esp_err_t __wrap_esp_isp_ccm_configure(isp_proc_handle_t proc, const 
         }
     }
     return __real_esp_isp_ccm_configure(proc, &c);
+}
+
+// Arduino 3.3.13 builds the DW-GDMA driver ISR-safe but not the CSI driver (espressif/esp-idf#19469): CSI puts its
+// controller in PSRAM, DW-GDMA rejects it ("user context not in internal RAM") and the camera never starts.
+// Remove these three wraps once the core enables CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE.
+static std::atomic<TaskHandle_t> csiCreator{nullptr};  // task inside esp_cam_new_csi_ctlr
+
+extern "C" esp_err_t __real_esp_cam_new_csi_ctlr(const esp_cam_ctlr_csi_config_t* cfg, esp_cam_ctlr_handle_t* out);
+extern "C" esp_err_t __wrap_esp_cam_new_csi_ctlr(const esp_cam_ctlr_csi_config_t* cfg, esp_cam_ctlr_handle_t* out) {
+    csiCreator = xTaskGetCurrentTaskHandle();
+    esp_err_t err = __real_esp_cam_new_csi_ctlr(cfg, out);
+    csiCreator = nullptr;
+    return err;
+}
+
+extern "C" void* __real_heap_caps_calloc(size_t n, size_t size, uint32_t caps);
+extern "C" IRAM_ATTR void* __wrap_heap_caps_calloc(size_t n, size_t size, uint32_t caps) {
+    if (caps == MALLOC_CAP_DEFAULT) {
+        TaskHandle_t creator = csiCreator.load();
+        if (creator && creator == xTaskGetCurrentTaskHandle()) caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    }
+    return __real_heap_caps_calloc(n, size, caps);
+}
+
+// The camera's DMA callback is not safe while a flash write has the cache off, so hold this interrupt until the write
+// is done, as Arduino 3.3.12 did. Display and camera share it, and shared handlers must agree on the IRAM flag.
+extern "C" esp_err_t __real_esp_intr_alloc_intrstatus(int source, int flags, uint32_t reg, uint32_t mask,
+                                                      intr_handler_t handler, void* arg, intr_handle_t* out);
+extern "C" esp_err_t __wrap_esp_intr_alloc_intrstatus(int source, int flags, uint32_t reg, uint32_t mask,
+                                                      intr_handler_t handler, void* arg, intr_handle_t* out) {
+    if (source == ETS_DW_GDMA_INTR_SOURCE) flags &= ~ESP_INTR_FLAG_IRAM;
+    return __real_esp_intr_alloc_intrstatus(source, flags, reg, mask, handler, arg, out);
 }
