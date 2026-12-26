@@ -163,7 +163,7 @@ jobs:
         with:
           fail_on_unmatched_files: true
           body: |
-            **Tab5 download fix:** Update the tablet to prevent crashes while downloading sensor firmware. The tablet pauses Bluetooth during the transfer and uses external RAM for large Wi-Fi receive buffers. Standard sticks don't need reflashing for this fix.
+            **Camera fix:** Update the tablet to restore the built-in camera, which could show "Camera not available" in v1.20.0. StickS3 sensors do not need updating for this fix.
 
             **Calibration via USB:** Choose **Oar sensor (StickS3 Calibration)** in the [web installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Back up any recordings first. Leave **Erase device** unchecked to retain the stick's link and settings. If you see **CAL PREP**, follow the storage instructions on the installer page.
 
