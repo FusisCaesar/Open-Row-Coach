@@ -7,6 +7,7 @@
 #include <esp_heap_caps.h>
 
 #include "board.h"
+#include "button_face.h"
 #include "camera.h"
 #include "cloud.h"
 #include "display_fb.h"
@@ -26,6 +27,7 @@
 #include "navigation.h"
 #include "net.h"
 #include "oars.h"
+#include "overview.h"
 #include "oar_control_ui.h"
 #include "crew_live.h"
 #include "oar_setup.h"
@@ -454,17 +456,8 @@ void drawTile(M5Canvas& c, int x, int y, const char* label, const char* unit, co
 }
 
 void buttonFace(int x, int w, const char* label, bool enabled, bool lit, bool armed) {
-    M5Canvas& c = btnC;
-    if (armed) label = i18n::pick("CONFIRM", "BEVESTIG");
-    c.fillRoundRect(x, 8, w, BTN_H - 16, 18, armed ? th->warn : lit ? th->accent : enabled ? th->btn : th->bg);
-    c.drawRoundRect(x, 8, w, BTN_H - 16, 18, th->dim);
-    c.setFont(&fonts::FreeSansBold18pt7b);
-    c.setTextSize(1);
-    if (c.textWidth(label) > w - 16) c.setFont(&fonts::FreeSansBold12pt7b);
-    if (c.textWidth(label) > w - 8) c.setFont(&fonts::FreeSansBold9pt7b);
-    c.setTextColor(armed ? TFT_WHITE : lit ? th->bg : enabled ? th->btnText : th->dim);
-    c.setTextDatum(middle_center);
-    c.drawString(label, x + w / 2, BTN_H / 2);
+    buttonface::draw(btnC, Palette{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok},
+                     BTN_H, x, w, label, enabled, lit, armed);
 }
 
 void drawButton(int idx, const char* label, bool enabled, bool lit = false, bool armed = false) {
@@ -5490,8 +5483,8 @@ void goToScreen(Screen target) {
 // heart rate sensor, the Shelly button, restart, power off). Swipe up, the top bar or CLOSE closes it.
 
 constexpr int MENU_SWIPE_PX = 80;
-constexpr int MENU_GAP = 16;
-constexpr int MENU_TILE_H = 140;
+constexpr int MENU_GAP = overview::GAP;
+constexpr int MENU_TILE_H = overview::TILE_H;
 constexpr int MENU_Q_W = (W - 4 * MENU_GAP) / 3, MENU_Q_H = 100;
 constexpr int MENU_Q_Y = 2 * MENU_GAP + 2 * MENU_TILE_H + MENU_GAP + 8;
 constexpr int MENU_STEP_W = 110;  // the - and + areas of the brightness cell
@@ -5500,27 +5493,7 @@ Cache menuCache;
 bool menuSwipe = false;  // the touch in progress is a menu swipe
 bool swallowTap = false;  // ... and its release must not count as a tap
 
-const char* menuScreenName(Screen sc) {
-    switch (sc) {
-        case Screen::Home: return i18n::pick("HOME", "HOOFDSCHERM");
-        case Screen::Map: return i18n::pick("MAP", "KAART");
-        case Screen::Efficiency: return i18n::tr(i18n::EffTitle);
-        case Screen::Stroke: return i18n::tr(i18n::StrokeTitle);
-        case Screen::Crew: return i18n::tr(i18n::CrewTitle);
-        case Screen::Plot: return i18n::pick("PLOT", "GRAFIEK");
-        case Screen::Settings: return i18n::pick("SETTINGS", "INSTELLINGEN");
-        case Screen::Sessions: return i18n::pick("SESSIONS", "SESSIES");
-        case Screen::Training: return i18n::pick("TRAINING", "TRAINING");
-        default: return "";
-    }
-}
-
-void menuTileRect(int k, int count, int& x, int& y, int& width) {
-    int columns = navigation::menuColumns(count);
-    width = (W - (columns + 1) * MENU_GAP) / columns;
-    x = MENU_GAP + (k % columns) * (width + MENU_GAP);
-    y = MENU_GAP + (k / columns) * (MENU_TILE_H + MENU_GAP);
-}
+void menuTileRect(int k, int count, int& x, int& y, int& width) { overview::tileRect(k, count, x, y, width); }
 
 void menuCellRect(int j, int& x, int& y) {
     x = MENU_GAP + (j % 3) * (MENU_Q_W + MENU_GAP);
@@ -5561,20 +5534,8 @@ void drawMenu() {
 
     Screen tiles[navigation::MAX_TILES];
     int n = screens().menu(tiles);
-    for (int k = 0; k < n; k++) {
-        int x, y, width;
-        menuTileRect(k, n, x, y, width);
-        bool cur = tiles[k] == screen;
-        c.fillRoundRect(x, y, width, MENU_TILE_H, 18, cur ? th->accent : th->btn);
-        c.drawRoundRect(x, y, width, MENU_TILE_H, 18, th->dim);
-        const char* name = menuScreenName(tiles[k]);
-        c.setFont(&fonts::FreeSansBold24pt7b);
-        if (c.textWidth(name) > width - 24) c.setFont(&fonts::FreeSansBold18pt7b);
-        c.setTextColor(cur ? th->bg : th->btnText);
-        c.setTextDatum(middle_center);
-        c.drawString(name, x + width / 2, y + MENU_TILE_H / 2);
-        press::outline(c, x, y, width, MENU_TILE_H, 18);
-    }
+    overview::drawTiles(c, Palette{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok},
+                        tiles, n, screen);
 
     // Two lines per quick cell: a small title, then the value or the action.
     auto cell = [&](int j, const char* title, const char* value, uint16_t fill, uint16_t color) {
