@@ -21,3 +21,5 @@ jobs:
           /tmp/training_types
           g++ -std=c++17 -Wall -Wextra -Werror -Itests/stubs -Isrc tests/training_store.cpp src/training_store.cpp -o /tmp/training_store
           /tmp/training_store
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/training_session.cpp src/training.cpp src/training_session.cpp -o /tmp/training_session
+          /tmp/training_session

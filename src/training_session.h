@@ -96,7 +96,7 @@ private:
     void drain();
     void syncLaps();
     void noteLap();
-    void end(int64_t now, bool cancelled);
+    void end(int64_t now);
     void conclude();
 
     Platform& p_;
@@ -104,6 +104,7 @@ private:
     Catch queue_[QUEUE];
     int head_ = 0;
     int queued_ = 0;
+    int64_t armUs_ = 0;
     Phase lapPhase_ = Phase::Idle;
     int lapEffort_ = -1;
     bool own_ = false;         // the session itself is calling the platform

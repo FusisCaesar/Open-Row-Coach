@@ -23,6 +23,7 @@
 #include "sysinfo.h"
 #include "targets.h"
 #include "track.h"
+#include "training_session.h"
 #include "training_store.h"
 #include "ui.h"
 
@@ -268,6 +269,7 @@ void loop() {
     }
     rtclock::update();
     metrics::update();
+    training::session::update();
     oars::update();
     sysinfo::update();
     ui::loop();

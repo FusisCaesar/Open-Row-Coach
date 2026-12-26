@@ -16,6 +16,7 @@
 #include "oars.h"
 #include "rtclock.h"
 #include "settings.h"
+#include "training_session.h"
 
 namespace metrics {
 
@@ -185,6 +186,9 @@ void onStroke(const StrokeEvent& ev) {
     if (v.state != State::Running) return;
     v.strokes++;
     v.lastCatchUs = catchUs;
+    // Only queued here; the session applies it from loop(), so a finishing training never stops the
+    // recording inside this callback.
+    training::session::onCatch(catchUs);
     lapStrokes++;
     if (ev.rateSpm > 0) {
         rateSum += ev.rateSpm;
@@ -413,7 +417,7 @@ void note(const char* key, const char* value) {
 }
 
 void start() {
-    if (v.state == State::Running || oarctl::blocksRecording()) return;
+    if (v.state == State::Running || oarctl::blocksRecording() || training::session::blocksStart()) return;
     clearSession();
     startUs = board::nowUs();
     startDistance = gps::get().distance;
@@ -436,6 +440,7 @@ void stop() {
     if (v.state != State::Running) return;
     int64_t now = board::nowUs();
     update();
+    training::session::beforeStop(now);
     updateAvgSplit(now, false);
     if (v.lapNumber > 1 || v.elapsed > 1) closeLap(now);
     v.state = State::Stopped;
@@ -444,7 +449,7 @@ void stop() {
 }
 
 void lap() {
-    if (v.state != State::Running) return;
+    if (v.state != State::Running || training::session::blocksLap()) return;
     closeLap(board::nowUs());
 }
 
