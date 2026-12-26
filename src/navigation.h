@@ -6,13 +6,14 @@ namespace navigation {
 
 enum class Screen : uint8_t {
     Home, Map, Efficiency, Stroke, Crew, Plot, Settings, Sessions,
-    Maps, Gps, Targets, Segments, OarSeats
+    Maps, Gps, Targets, Segments, OarSeats, Training
 };
 
 // Arrows and remote clicks follow the same order as the overview, minus
-// Settings. Detail screens have a Back action instead of joining this list.
+// Settings and Training. Detail screens have a Back action instead of joining this list.
 constexpr Screen ORDER[] = {Screen::Home, Screen::Map, Screen::Efficiency, Screen::Stroke,
-                            Screen::Crew, Screen::Plot, Screen::Sessions, Screen::Settings};
+                            Screen::Crew, Screen::Plot, Screen::Sessions, Screen::Training,
+                            Screen::Settings};
 constexpr int MAX_TILES = sizeof(ORDER) / sizeof(ORDER[0]);
 
 struct Screens {
@@ -23,6 +24,7 @@ struct Screens {
             case Screen::Home:
             case Screen::Map:
             case Screen::Sessions:
+            case Screen::Training:
             case Screen::Settings: return true;
             case Screen::Crew: return advanced && crewAvailable;
             case Screen::Efficiency:
@@ -33,7 +35,7 @@ struct Screens {
     }
 
     constexpr bool inCycle(Screen screen) const {
-        return screen != Screen::Settings && enabled(screen);
+        return screen != Screen::Settings && screen != Screen::Training && enabled(screen);
     }
 
     constexpr Screen step(Screen current, int direction) const {
@@ -54,5 +56,11 @@ struct Screens {
         return count;
     }
 };
+
+// The overview shows its tiles in at most two rows, so more tiles mean more columns.
+constexpr int MENU_ROWS = 2;
+constexpr int menuColumns(int count) {
+    return count <= 4 ? 2 : count <= 8 ? 4 : (count + MENU_ROWS - 1) / MENU_ROWS;
+}
 
 }  // namespace navigation
