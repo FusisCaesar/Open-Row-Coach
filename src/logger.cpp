@@ -188,7 +188,7 @@ bool begin() {
 
 bool sdReady() { return sdOk; }
 
-void setSessionLabel(const char* name) {
+void setSessionLabel(const char* name, bool race) {
     pendingLabel[0] = '\0';
     if (!name || !name[0]) return;
     size_t k = 0;
@@ -203,7 +203,8 @@ void setSessionLabel(const char* name) {
         }
     }
     if (!k) return;
-    memcpy(pendingLabel + k, "_race", 6);
+    if (race) memcpy(pendingLabel + k, "_race", 6);
+    else pendingLabel[k] = '\0';
 }
 
 int startSession() {

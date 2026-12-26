@@ -118,7 +118,7 @@ static void example() {
 
 static void tabBars() {
     using namespace trainingui::tabs;
-    static_assert(MENU_TABS == 3, "Programs, Exercises, New");
+    static_assert(MENU_TABS == 4, "Programs, Exercises, History, New");
     CHECK(editorTabs(false) == 3);  // Length, Goal, Secondary goal
     CHECK(editorTabs(true) == 4);   // and Repeats for a step of a program
     CHECK(clampTab(-1, 3) == 0);
@@ -143,9 +143,12 @@ static void tabBars() {
         }
 
     // Each saved list is on one menu tab only; New lists nothing.
-    CHECK(listsPrograms(MenuPrograms) && !listsExercises(MenuPrograms));
-    CHECK(listsExercises(MenuExercises) && !listsPrograms(MenuExercises));
-    CHECK(!listsPrograms(MenuNew) && !listsExercises(MenuNew));
+    CHECK(listsPrograms(MenuPrograms) && !listsExercises(MenuPrograms) && !listsHistory(MenuPrograms));
+    CHECK(listsExercises(MenuExercises) && !listsPrograms(MenuExercises) && !listsHistory(MenuExercises));
+    CHECK(listsHistory(MenuHistory) && !listsPrograms(MenuHistory) && !listsExercises(MenuHistory));
+    CHECK(!listsPrograms(MenuNew) && !listsExercises(MenuNew) && !listsHistory(MenuNew));
+    for (int i = 0; i < MENU_TABS; i++) CHECK(tabAt(tabLeft(i, 1280, MENU_TABS), 1280, MENU_TABS) == i);
+    CHECK(tabLeft(1, 1280, MENU_TABS) - tabLeft(0, 1280, MENU_TABS) >= 240);  // wide touch targets
 
     // A touch target of at least 120 px wide even in the narrowest bar.
     CHECK(tabLeft(1, 1280, 4) - tabLeft(0, 1280, 4) >= 120);

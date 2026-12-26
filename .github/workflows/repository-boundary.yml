@@ -21,6 +21,8 @@ jobs:
           /tmp/training_store
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/training_session.cpp src/training.cpp src/training_session.cpp -o /tmp/training_session
           /tmp/training_session
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/training_history.cpp src/training_history.cpp src/training.cpp -o /tmp/training_history
+          /tmp/training_history
       - run: g++ -std=c++17 -Wall -Wextra -Isrc -o /tmp/training_test tests/training.cpp src/training.cpp
       - run: /tmp/training_test
       - run: |

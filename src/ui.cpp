@@ -49,6 +49,7 @@
 #include "target_eta.h"
 #include "targets.h"
 #include "track.h"
+#include "training_history.h"
 #include "training_session.h"
 #include "training_ui.h"
 
@@ -6261,6 +6262,7 @@ void begin() {
     startMapTask();
     mapsui::begin(0, BAR_H, W, BTN_Y - BAR_H);
     sessionsui::begin(0, BAR_H, W, BTN_Y - BAR_H);
+    training_history::useSd();
     trainingui::begin(0, BAR_H, W, BTN_Y - BAR_H);
     applySettings(false);
 }

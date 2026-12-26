@@ -644,13 +644,15 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
     size_t bl = strlen(baseUrl);
     while (bl > 0 && baseUrl[bl - 1] == '/') baseUrl[--bl] = '\0';
 
-    char paths[8][96];
-    int count = recordings::listFiles(number, paths, 8);
-    // Raw calibration data is local to the card / USB export, not part
+    char paths[9][96];
+    int count = recordings::listFiles(number, paths, 9);
+    // Raw calibration data and a training's results are local to the card / USB export, not part
     // of the analysis service's session format.
     for (int i = count - 1; i >= 0; --i) {
         size_t len = strlen(paths[i]);
-        if (len >= 12 && !strcasecmp(paths[i] + len - 12, "_oardiag.csv")) {
+        bool local = (len >= 12 && !strcasecmp(paths[i] + len - 12, "_oardiag.csv")) ||
+                     (len >= 13 && !strcasecmp(paths[i] + len - 13, "_training.csv"));
+        if (local) {
             --count;
             if (i != count) strlcpy(paths[i], paths[count], sizeof(paths[i]));
         }
@@ -660,8 +662,8 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
         return false;
     }
 
-    size_t sizes[8];
-    const char* bases[8];
+    size_t sizes[9];
+    const char* bases[9];
     bool hasImu = false;
     session_sync::RecordingFiles files{};
     bool matchingInfo = false;

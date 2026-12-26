@@ -1,11 +1,11 @@
 #pragma once
 
 // Tab rules of the Training screens, kept free of drawing so the host tests can check them.
-// The menu has three tabs; the exercise editor has three, plus Repeats for a step of a program.
+// The menu has four tabs; the exercise editor has three, plus Repeats for a step of a program.
 namespace trainingui {
 namespace tabs {
 
-enum MenuTab { MenuPrograms = 0, MenuExercises = 1, MenuNew = 2, MENU_TABS = 3 };
+enum MenuTab { MenuPrograms = 0, MenuExercises = 1, MenuHistory = 2, MenuNew = 3, MENU_TABS = 4 };
 enum EditorTab { EditLength = 0, EditGoal = 1, EditSecondary = 2, EditRepeats = 3 };
 
 // A step inside a program also sets its repeats and recovery; a library exercise does not.
@@ -23,9 +23,10 @@ constexpr int tabAt(int x, int width, int count) {
     return i;
 }
 
-// The menu tabs that list saved programs and saved exercises.
+// The menu tabs that list saved programs, saved exercises and the history of trainings.
 constexpr bool listsPrograms(int menuTab) { return menuTab == MenuPrograms; }
 constexpr bool listsExercises(int menuTab) { return menuTab == MenuExercises; }
+constexpr bool listsHistory(int menuTab) { return menuTab == MenuHistory; }
 
 }  // namespace tabs
 }  // namespace trainingui
