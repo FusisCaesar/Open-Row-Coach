@@ -32,6 +32,11 @@ int count();
 bool get(int i, Info& out);
 // Full path of one of a scanned session's files, e.g. stream "seconds".
 bool pathOf(int number, const char* stream, char* out, size_t len);
+// Path of one stream's file of a session, whether or not it exists yet; the label is taken from
+// the session's other files. False when the session has no files.
+bool streamPath(int number, const char* stream, char* out, size_t len);
+// Numbers of the sessions that have a file of this stream, newest first. Reads the directory only.
+int withStream(const char* stream, int* out, int cap);
 // Full paths of all files belonging to a session on the SD card.
 int listFiles(int number, char out[][96], int maxFiles);
 

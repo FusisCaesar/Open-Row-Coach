@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <map>
 #include <string>
 
 #include "../../src/button_face.h"
@@ -17,7 +18,9 @@
 #include "../../src/nvs_backup.h"
 #include "../../src/overview.h"
 #include "../../src/palette.h"
+#include "../../src/training_history.h"
 #include "../../src/training_session.h"
+#include "../../src/training_presets.h"
 #include "../../src/training_store.h"
 #include "../../src/training_ui.h"
 
@@ -87,6 +90,44 @@ bool blocksStart() { return instance.blocksStart(); }
 bool blocksLap() { return instance.blocksLap(); }
 }  // namespace session
 }  // namespace training
+
+// Trainings kept in memory instead of on the SD card.
+struct MemFile : training_history::File {
+    std::map<int, std::string>& files;
+    int session;
+    size_t pos = 0;
+    MemFile(std::map<int, std::string>& f, int s, training_history::Mode m) : files(f), session(s) {
+        if (m == training_history::Mode::Write) files[s] = "";
+    }
+    bool readLine(char* out, size_t cap) override {
+        const std::string& text = files[session];
+        if (pos >= text.size()) return false;
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        snprintf(out, cap, "%s", text.substr(pos, end - pos).c_str());
+        pos = end + 1;
+        return true;
+    }
+    bool write(const char* text) override {
+        files[session] += text;
+        return true;
+    }
+};
+
+struct MemFs : training_history::Fs {
+    std::map<int, std::string> files;
+    training_history::File* open(int session, training_history::Mode mode) override {
+        if (mode == training_history::Mode::Read && !files.count(session)) return nullptr;
+        return new MemFile(files, session, mode);
+    }
+    bool remove(int session) override { return files.erase(session) > 0; }
+    int sessions(int* out, int cap) override {
+        int n = 0;
+        for (auto it = files.rbegin(); it != files.rend() && n < cap; ++it) out[n++] = it->first;
+        return n;
+    }
+};
+MemFs memFs;
 
 namespace fb {
 void push(M5Canvas& canvas, int x, int y) { canvas.pushSprite(&frame, x, y); }
@@ -186,19 +227,33 @@ int failures = 0;
 int selfTest() {
     const int tabY = 82;
     auto tab = [&](int i, int count) { tap((2 * i + 1) * W / (2 * count), tabY); };
+    auto menuT = [&](int i) { tab(i, 4); };
     trainingui::enter();
     trainingui::draw(true);
     EXPECT(trainingui::tab() == 0);
-    tab(1, 3);
+    menuT(1);
     EXPECT(trainingui::tab() == 1);
-    tab(2, 3);
+    menuT(2);
     EXPECT(trainingui::tab() == 2);
     EXPECT(!trainingui::button(0).enabled && !trainingui::button(1).enabled);
-    tab(0, 3);
+
+    // History: the saved trainings, newest first; a tap opens the results, BACK returns to the list.
+    tap(300, 124 + 40);
+    EXPECT(strcmp(trainingui::button(4).label, "BACK") == 0);
+    EXPECT(trainingui::back());
+    trainingui::draw(true);
+    EXPECT(trainingui::tab() == 2);
+    // The trash can asks twice; the third saved training goes (session 43 is the newest).
+    EXPECT(training_history::load(43) != nullptr);
+    tap(W - 20 - 37, 124 + 40);
+    EXPECT(training_history::load(43) != nullptr);
+    tap(W - 20 - 37, 124 + 40);
+    EXPECT(training_history::load(43) == nullptr && training_history::load(42) != nullptr);
+    menuT(0);
     EXPECT(trainingui::tab() == 0);
 
     // New exercise: three tabs; the length, goal and second goal are set on their own tab.
-    tab(2, 3);
+    menuT(3);
     tap(W * 3 / 4, 250);
     EXPECT(trainingui::tab() == 0);
     EXPECT(strcmp(trainingui::button(0).label, "SAVE") == 0);
@@ -223,7 +278,7 @@ int selfTest() {
     EXPECT(trainingui::tab() == 1);  // back on the Exercises tab, with the new exercise listed
 
     // A second exercise with the same name is refused and nothing is added.
-    tab(2, 3);
+    menuT(3);
     tap(W * 3 / 4, 250);
     bottom(0);
     EXPECT(training_store::libraryCount() == 1);
@@ -233,7 +288,7 @@ int selfTest() {
     EXPECT(trainingui::tab() == 1);
 
     // A step of a program has a fourth tab for repeats and recovery.
-    tab(0, 3);
+    menuT(0);
     tap(300, 300);  // the Mixed example
     bottom(3);      // EDIT
     tap(914, 89);   // the pencil of the first step
@@ -262,6 +317,49 @@ int selfTest() {
 
 }  // namespace
 
+// Finishes a program on a controller of its own with steady rowing, optionally stopped early.
+void finishProgram(training::Controller& c, const training::Program& p, int stopAtTick, double mps, double strokeS) {
+    training::Sensors sn;
+    sn.gpsValid = true;
+    sn.hrValid = true;
+    sn.hr = 152;
+    int64_t t = 1000000;
+    c.arm(p, t, sn);
+    double d = 0, since = 0;
+    for (int i = 0; i < 80000 && !c.done(); i++) {
+        t += 100000;
+        d += mps * 0.1;
+        since += 0.1;
+        sn.distanceM = d;
+        if (since >= strokeS) {
+            since = 0;
+            c.onCatch(t, sn);
+        } else {
+            c.tick(t, sn);
+        }
+        if (stopAtTick >= 0 && i == stopAtTick) c.cancel(t);
+    }
+}
+
+void seedHistory() {
+    static training::Controller c;
+    struct Seed {
+        int program, session;
+        const char* name;
+        int64_t when;
+        int stopAt;
+        double mps, stroke;
+    } seeds[] = {
+        {1, 41, "3 x 500 m", 1798097700, -1, 4.2, 2.3},
+        {2, 42, "4 x 5 min", 1798220400, -1, 3.9, 2.6},
+        {0, 43, "Mixed example", 1798285260, 2600, 4.0, 2.4},
+    };
+    for (const Seed& sd : seeds) {
+        finishProgram(c, training::presets::program(sd.program), sd.stopAt, sd.mps, sd.stroke);
+        training_history::save(c, sd.name, sd.session, sd.when);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) return 2;
     std::string scene = argv[1];
@@ -278,6 +376,10 @@ int main(int argc, char** argv) {
     frame.fillSprite(pal.bg);
 
     training_store::begin();
+    setenv("TZ", "Europe/Amsterdam", 1);
+    tzset();
+    training_history::setFs(&memFs);
+    seedHistory();
     trainingui::begin(0, BAR_H, W, BTN_Y - BAR_H);
     trainingui::setColors(pal);
 
@@ -313,13 +415,18 @@ int main(int argc, char** argv) {
         const int tabY = 52 + 30;
         auto tab = [&](int i, int count) { tap((2 * i + 1) * W / (2 * count), tabY); };
         auto newExercise = [&]() {
-            tab(2, 3);
+            tab(3, 4);
             tap(W * 3 / 4, 250);
         };
         if (scene == "menu-exercises") {
-            tab(1, 3);
+            tab(1, 4);
+        } else if (scene == "menu-history") {
+            tab(2, 4);
+        } else if (scene == "history-results") {
+            tab(2, 4);
+            tap(300, 124 + 40);
         } else if (scene == "menu-new") {
-            tab(2, 3);
+            tab(3, 4);
         } else if (scene == "exercise" || scene == "exercise-goal" || scene == "exercise-secondary") {
             newExercise();
             if (scene == "exercise-goal") tab(1, 3);

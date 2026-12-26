@@ -15,13 +15,13 @@ namespace recordings {
 namespace {
 
 constexpr const char* DIR = "/rowing";
-constexpr int MAX_FILES_PER_SESSION = 8;
-constexpr const char* STREAMS[] = {"imu", "oars", "oarlive", "oardiag", "strokes", "laps", "info", "seconds"};
+constexpr int MAX_FILES_PER_SESSION = 9;
+constexpr const char* STREAMS[] = {"imu", "oars", "oarlive", "oardiag", "strokes", "laps", "info", "seconds", "training"};
 
 struct Entry {
     Info info;
     char raw[MAX_LABEL + 1];  // label as in the file names
-    uint8_t streams;
+    uint16_t streams;
 };
 
 Entry* entries = nullptr;
@@ -138,7 +138,7 @@ void scan() {
             }
             if (e) {
                 e->info.bytes += f.size();
-                uint8_t bit = 1;
+                uint16_t bit = 1;
                 bool known = false;
                 for (auto suffix : STREAMS) {
                     if (strcmp(suffix, stream) == 0) {
@@ -183,6 +183,36 @@ bool pathOf(int number, const char* stream, char* out, size_t len) {
         return SD_MMC.exists(out);
     }
     return false;
+}
+
+bool streamPath(int number, const char* stream, char* out, size_t len) {
+    char paths[MAX_FILES_PER_SESSION][96];
+    if (sessionFiles(number, paths) <= 0) return false;
+    int num;
+    char raw[64], other[24];
+    if (!parseName(paths[0], num, raw, sizeof(raw), other, sizeof(other))) return false;
+    if (raw[0]) snprintf(out, len, "%s/S%04d_%s_%s.csv", DIR, number, raw, stream);
+    else snprintf(out, len, "%s/S%04d_%s.csv", DIR, number, stream);
+    return true;
+}
+
+int withStream(const char* stream, int* out, int cap) {
+    int count = 0;
+    File dir = SD_MMC.open(DIR);
+    if (!dir) return 0;
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        int num;
+        char raw[64], name[24];
+        if (parseName(f.name(), num, raw, sizeof(raw), name, sizeof(name)) && strcmp(name, stream) == 0) {
+            bool known = false;
+            for (int i = 0; i < count; i++) known = known || out[i] == num;
+            if (!known && count < cap) out[count++] = num;
+        }
+        f.close();
+    }
+    dir.close();
+    std::sort(out, out + count, [](int a, int b) { return a > b; });
+    return count;
 }
 
 int listFiles(int number, char out[][96], int maxFiles) {

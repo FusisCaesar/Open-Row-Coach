@@ -2,7 +2,7 @@
 # Builds and runs the host render of the Training screens (needs the M5GFX sources that PlatformIO
 # downloads under .pio/libdeps, or M5GFX_SRC pointing at them):
 #   tests/host_render/build.sh <scene> out.png [day|night] [en|nl]
-# Scenes: overview overview9 menu menu-exercises menu-new exercise exercise-goal exercise-secondary preview edit step step-repeats lead work recovery results
+# Scenes: overview overview9 menu menu-exercises menu-history history-results menu-new exercise exercise-goal exercise-secondary preview edit step step-repeats lead work recovery results
 # selftest drives the screens by touch and exits non-zero on a failed check.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -20,7 +20,7 @@ if [ ! -f "$OBJ/lgfx.done" ]; then
 fi
 S=$ROOT/src
 $CXX -I$ROOT/tests/stubs -I$S -o "$OBJ/render" "$ROOT/tests/host_render/render.cpp" \
-  $S/training_ui.cpp $S/training_store.cpp $S/training.cpp $S/training_session.cpp $S/i18n.cpp $S/icons.cpp $S/keyboard.cpp \
+  $S/training_ui.cpp $S/training_store.cpp $S/training.cpp $S/training_session.cpp $S/training_history.cpp $S/i18n.cpp $S/icons.cpp $S/keyboard.cpp \
   "$OBJ"/*.o "$OBJ"/fonts/*.o
 "$OBJ/render" "$1" "${2%.png}.ppm" "$3" "$4"
 python3 -c "from PIL import Image; import sys; Image.open('${2%.png}.ppm').save('$2')"

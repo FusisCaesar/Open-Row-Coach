@@ -3,6 +3,7 @@
 #include <M5Unified.h>
 #include <math.h>
 #include <string.h>
+#include <time.h>
 
 #include <algorithm>
 
@@ -13,6 +14,7 @@
 #include "metrics.h"
 #include "press_feedback.h"
 #include "training_format.h"
+#include "training_history.h"
 #include "training_presets.h"
 #include "training_session.h"
 #include "training_store.h"
@@ -49,7 +51,7 @@ struct Rect {
 
 // ---- state -----------------------------------------------------------------
 
-enum class V : uint8_t { Menu, Preview, EditProgram, EditStep, EditGroup, Pick, Live, Results };
+enum class V : uint8_t { Menu, Preview, EditProgram, EditStep, EditGroup, Pick, Live, Results, Saved };
 V view = V::Menu;
 V previewFrom = V::Menu;
 
@@ -79,6 +81,14 @@ bool dragging = false;
 int confirmKind = -1, confirmIdx = -1;
 uint32_t confirmUntil = 0;
 
+// History tab: the newest saved trainings, read from the SD card when the tab opens.
+constexpr int MAX_HIST = 40;
+constexpr int CONFIRM_HISTORY = 100;
+training_history::Summary hist[MAX_HIST];
+int histCount = 0;
+bool histLoaded = false;
+const training_history::Record* saved = nullptr;  // the training shown on V::Saved
+
 // Live screens.
 int seenResult = -1;
 uint32_t resultSeenAt = 0;
@@ -95,7 +105,7 @@ enum class Act : uint8_t {
     None, NewProgram, NewExercise, OpenProgram, OpenPresetProgram, EditProgram, DeleteProgram, CopyPresetProgram,
     OpenExercise, OpenPresetExercise, EditExercise, DeleteExercise, CopyPresetExercise, LeadIn, SelStep, SelGroup,
     Rename, StepEdit, StepUp, StepDown, StepCopy, StepDelete, GroupEdit, PickNew, PickLib, PickPreset, SetType,
-    SetPMetric, SetSMetric, Adjust, SaveToLibrary, Tab,
+    SetPMetric, SetSMetric, Adjust, SaveToLibrary, Tab, OpenHistory, DeleteHistory,
 };
 struct Hit {
     Rect r;
@@ -393,7 +403,19 @@ void recoveryText(char* out, size_t n, int seconds) {
 
 // ---- menu ------------------------------------------------------------------
 
-enum class RK : uint8_t { Header, Hint, SavedProgram, PresetProgram, SavedExercise, PresetExercise };
+// Local time of a saved training ("2026-12-26 12:41"), or a word when the clock was not set.
+void whenText(char* out, size_t n, int64_t when) {
+    if (when <= 0) {
+        snprintf(out, n, "%s", i18n::pick("no date", "geen datum"));
+        return;
+    }
+    time_t t = (time_t)when;
+    struct tm l;
+    localtime_r(&t, &l);
+    strftime(out, n, "%Y-%m-%d %H:%M", &l);
+}
+
+enum class RK : uint8_t { Header, Hint, SavedProgram, PresetProgram, SavedExercise, PresetExercise, History };
 struct Row {
     RK kind;
     int i;
@@ -422,6 +444,13 @@ void buildMenu() {
         for (int i = 0; i < store::libraryCount(); i++) add(RK::SavedExercise, i);
         add(RK::Header, 3);
         for (int i = 0; i < presets::EXERCISE_COUNT; i++) add(RK::PresetExercise, i);
+    } else if (tabs::listsHistory(menuTab)) {
+        if (!histLoaded) {
+            histCount = training_history::list(hist, MAX_HIST);
+            histLoaded = true;
+        }
+        if (!histCount) add(RK::Hint, 2);
+        for (int i = 0; i < histCount && rowCount < 48; i++) add(RK::History, i);
     }
 }
 
@@ -478,7 +507,7 @@ void drawMenu() {
     header(i18n::pick("TRAINING", "TRAINING"));
     body();
     const char* const names[] = {i18n::pick("PROGRAMS", "PROGRAMMA'S"), i18n::pick("EXERCISES", "OEFENINGEN"),
-                                 i18n::pick("NEW", "NIEUW")};
+                                 i18n::pick("HISTORY", "GESCHIEDENIS"), i18n::pick("NEW", "NIEUW")};
     drawTabs(names, tabs::MENU_TABS, menuTab);
     if (menuTab == tabs::MenuNew) {
         drawNewTab();
@@ -510,9 +539,30 @@ void drawMenu() {
             }
             case RK::Hint:
                 text(row.i == 0 ? i18n::pick("No saved programs yet. Build one, or copy an example.", "Nog geen opgeslagen programma's. Maak er een of kopieer een voorbeeld.")
-                                : i18n::pick("No saved exercises yet. Add one with NEW EXERCISE.", "Nog geen opgeslagen oefeningen. Voeg er een toe met NIEUWE OEFENING."),
+                : row.i == 2 ? i18n::pick("No trainings yet. Each finished training is saved with its recording on the SD card.", "Nog geen trainingen. Elke afgeronde training wordt met de opname op de SD-kaart bewaard.")
+                                : i18n::pick("No saved exercises yet. Add one on the NEW tab.", "Nog geen opgeslagen oefeningen. Voeg er een toe op het tabblad NIEUW."),
                      24, y + h / 2, F12, c.label);
                 break;
+            case RK::History: {
+                const training_history::Summary& hs = hist[row.i];
+                char when[24], line[120], clock[16];
+                whenText(when, sizeof(when), hs.when);
+                fmt::clockText(clock, sizeof(clock), hs.seconds);
+                snprintf(line, sizeof(line), i18n::pick("%s  |  %.0f m  |  %s  |  %d/%d efforts", "%s  |  %.0f m  |  %s  |  %d/%d inspanningen"),
+                         when, hs.workMetres, clock, (int)hs.scored, (int)hs.efforts);
+                bool confirm = confirmKind == CONFIRM_HISTORY && confirmIdx == row.i;
+                int textW = W - 24 - 74 - 16 - 24 - 220;
+                fitText(hs.name[0] ? hs.name : i18n::pick("Training", "Training"), 24, y + 28, textW, c.fg);
+                text(line, 24, y + 62, F12, c.label);
+                bool done = hs.outcome == Outcome::Completed;
+                text(done ? i18n::pick("COMPLETE", "VOLTOOID") : i18n::pick("STOPPED EARLY", "VROEG GESTOPT"),
+                     W - 20 - 74 - 16, y + 28, F12B, done ? c.ok : c.warn, middle_right);
+                cv.drawFastHLine(0, y + h - 1, W, c.dim);
+                addHit({0, y, W - 20 - 74 - 24, h}, Act::OpenHistory, row.i);
+                iconButton({W - 20 - 74, y + (h - 64) / 2, 74, 64}, icons::Icon::Trash, confirm ? c.warn : 0, Act::DeleteHistory, row.i);
+                if (confirm) text(i18n::pick("Tap again to delete", "Tik nogmaals om te verwijderen"), W - 20 - 74 - 16, y + 62, F12, c.warn, middle_right);
+                break;
+            }
             default: {
                 bool program = row.kind == RK::SavedProgram || row.kind == RK::PresetProgram;
                 bool saved = row.kind == RK::SavedProgram || row.kind == RK::SavedExercise;
@@ -1109,14 +1159,45 @@ void repTag(char* out, size_t n, const PlannedEffort* pe) {
     if (pe->repeats > 1) snprintf(out + len, n - len, "%s%s %d/%d", len ? ", " : "", i18n::pick("rep", "herh."), (int)pe->repeat, (int)pe->repeats);
 }
 
-void effortTitle(char* out, size_t n, int i) {
-    const Controller& ctl = session::controller();
-    const Exercise* ex = ctl.exercise(i);
+// Where a results screen gets its efforts: the training that just finished, or a saved one.
+struct ResultsSrc {
+    int total;
+    int scored;
+    Outcome outcome;
+    const Totals* totals;
+    const EffortResult* (*result)(int);
+    const PlannedEffort* (*plan)(int);
+    const char* (*name)(int);
+};
+
+const ResultsSrc& liveSrc() {
+    static const ResultsSrc src = {
+        0, 0, Outcome::None, nullptr,
+        [](int i) { return session::controller().result(i); },
+        [](int i) { return session::controller().planned(i); },
+        [](int i) -> const char* {
+            const Exercise* e = session::controller().exercise(i);
+            return e ? e->name : "";
+        }};
+    return src;
+}
+
+const ResultsSrc& savedSrc() {
+    static const ResultsSrc src = {
+        0, 0, Outcome::None, nullptr,
+        [](int i) -> const EffortResult* { return saved && i >= 0 && i < saved->count ? &saved->efforts[i].result : nullptr; },
+        [](int i) -> const PlannedEffort* { return saved && i >= 0 && i < saved->count ? &saved->efforts[i].result.plan : nullptr; },
+        [](int i) -> const char* { return saved && i >= 0 && i < saved->count ? saved->efforts[i].name : ""; }};
+    return src;
+}
+
+void effortTitle(const ResultsSrc& src, char* out, size_t n, int i) {
+    const char* name = src.name(i);
     char tag[40];
-    repTag(tag, sizeof(tag), ctl.planned(i));
-    if (!ex) out[0] = 0;
-    else if (tag[0]) snprintf(out, n, "%s (%s)", ex->name, tag);
-    else snprintf(out, n, "%s", ex->name);
+    repTag(tag, sizeof(tag), src.plan(i));
+    if (!name || !name[0]) out[0] = 0;
+    else if (tag[0]) snprintf(out, n, "%s (%s)", name, tag);
+    else snprintf(out, n, "%s", name);
 }
 
 void goalLine(char* out, size_t n, const GoalResult& g) {
@@ -1136,16 +1217,13 @@ int resultRowHeight(const EffortResult* r) {
 
 constexpr int RESULT_HEAD = 108;
 
-void drawResults() {
-    const Controller& ctl = session::controller();
-    bool cancelled = ctl.outcome() == Outcome::Cancelled;
-    header(cancelled ? i18n::pick("TRAINING STOPPED EARLY", "TRAINING VROEG GESTOPT")
-                     : i18n::pick("TRAINING COMPLETE", "TRAINING KLAAR"));
+void drawResults(const ResultsSrc& src, const char* title, const char* right) {
+    header(title, right);
     body();
-    int total = ctl.effortCount();
-    const Totals& t = ctl.totals();
+    int total = src.total;
+    const Totals& t = *src.totals;
     contentH = RESULT_HEAD;
-    for (int i = 0; i < total; i++) contentH += resultRowHeight(ctl.result(i));
+    for (int i = 0; i < total; i++) contentH += resultRowHeight(src.result(i));
     contentH += 12;
     scroll = std::max(0, std::min(scroll, maxScroll()));
     cv.setClipRect(0, HEADER_H, W, H - HEADER_H);
@@ -1162,24 +1240,24 @@ void drawResults() {
                  {i18n::pick("WORK DISTANCE", "AFSTAND WERK"), b},
                  {i18n::pick("WORK STROKES", "SLAGEN WERK"), d}};
     char efforts[32];
-    snprintf(efforts, sizeof(efforts), "%d / %d", ctl.scoredEfforts(), total);
+    snprintf(efforts, sizeof(efforts), "%d / %d", src.scored, total);
     int cw = (W - 48) / 4;
     for (int k = 0; k < 3; k++) {
         text(cells[k].label, 24 + k * cw, y + 20, F9, c.label);
         text(cells[k].value, 24 + k * cw, y + 58, F24, c.fg);
     }
     text(i18n::pick("EFFORTS COMPLETE", "INSPANNINGEN KLAAR"), 24 + 3 * cw, y + 20, F9, c.label);
-    text(efforts, 24 + 3 * cw, y + 58, F24, ctl.scoredEfforts() == total ? c.ok : c.warn);
+    text(efforts, 24 + 3 * cw, y + 58, F24, src.scored == total ? c.ok : c.warn);
     cv.drawFastHLine(0, y + RESULT_HEAD - 8, W, c.dim);
     y += RESULT_HEAD;
 
     for (int i = 0; i < total; i++) {
-        const EffortResult* r = ctl.result(i);
+        const EffortResult* r = src.result(i);
         int h = resultRowHeight(r);
         if (y + h >= HEADER_H && y <= H) {
             char title[80], line[120];
             snprintf(title, sizeof(title), "%d. ", i + 1);
-            effortTitle(title + strlen(title), sizeof(title) - strlen(title), i);
+            effortTitle(src, title + strlen(title), sizeof(title) - strlen(title), i);
             const char* status = !r || r->status == Status::NotRun ? i18n::pick("NOT RUN", "NIET GEDAAN")
                                : r->status == Status::Incomplete ? i18n::pick("INCOMPLETE", "ONVOLTOOID") : i18n::pick("COMPLETE", "VOLTOOID");
             uint16_t sc = !r || r->status == Status::NotRun ? c.dim : r->status == Status::Incomplete ? c.warn : c.ok;
@@ -1215,6 +1293,30 @@ void drawResults() {
     }
     cv.clearClipRect();
     scrollbar();
+}
+
+void drawResultsLive() {
+    const Controller& ctl = session::controller();
+    ResultsSrc src = liveSrc();
+    src.total = ctl.effortCount();
+    src.scored = ctl.scoredEfforts();
+    src.outcome = ctl.outcome();
+    src.totals = &ctl.totals();
+    drawResults(src, src.outcome == Outcome::Cancelled ? i18n::pick("TRAINING STOPPED EARLY", "TRAINING VROEG GESTOPT")
+                                                       : i18n::pick("TRAINING COMPLETE", "TRAINING KLAAR"), nullptr);
+}
+
+void drawSaved() {
+    if (!saved) return;
+    ResultsSrc src = savedSrc();
+    src.total = saved->count;
+    src.scored = saved->head.scored;
+    src.outcome = saved->head.outcome;
+    src.totals = &saved->totals;
+    char title[64], when[24];
+    whenText(when, sizeof(when), saved->head.when);
+    snprintf(title, sizeof(title), "%s  %s", saved->head.name[0] ? saved->head.name : i18n::pick("Training", "Training"), when);
+    drawResults(src, title, saved->head.outcome == Outcome::Cancelled ? i18n::pick("STOPPED EARLY", "VROEG GESTOPT") : i18n::pick("COMPLETE", "VOLTOOID"));
 }
 
 // ---- live ------------------------------------------------------------------
@@ -1315,7 +1417,7 @@ void drawResultStrip(Rect r, int index, bool recovery) {
     if (!res) return;
     cv.fillRoundRect(r.x, r.y, r.w, r.h, 14, c.btn);
     char title[80], line[120];
-    effortTitle(title, sizeof(title), index);
+    effortTitle(liveSrc(), title, sizeof(title), index);
     char head[96];
     snprintf(head, sizeof(head), "%s  %s", i18n::pick("PREVIOUS", "VORIGE"), title);
     fitText(head, r.x + 16, r.y + 22, r.w - 32, c.label, F12B);
@@ -1689,9 +1791,36 @@ void perform(const Hit& h) {
         case Act::SetType: setType(h.i); break;
         case Act::SetPMetric: setMetric(false, h.i); break;
         case Act::SetSMetric: setMetric(true, h.i); break;
+        case Act::OpenHistory:
+            if (h.i >= 0 && h.i < histCount) {
+                saved = training_history::load(hist[h.i].session);
+                if (saved) {
+                    view = V::Saved;
+                    scroll = 0;
+                } else {
+                    message(i18n::pick("Could not read this training", "Deze training kon niet gelezen worden"));
+                }
+            }
+            break;
+        case Act::DeleteHistory:
+            if (confirmKind == CONFIRM_HISTORY && confirmIdx == h.i) {
+                confirmKind = -1;
+                if (h.i >= 0 && h.i < histCount && training_history::erase(hist[h.i].session))
+                    message(i18n::pick("Training results deleted", "Trainingsresultaten verwijderd"));
+                else
+                    message(i18n::pick("Could not delete", "Verwijderen mislukt"));
+                histLoaded = false;
+            } else {
+                confirmKind = CONFIRM_HISTORY;
+                confirmIdx = h.i;
+                confirmUntil = millis() + 4000;
+            }
+            break;
         case Act::Tab:
-            if (view == V::Menu) menuTab = h.i;
-            else if (view == V::EditStep) editTab = tabs::clampTab(h.i, tabs::editorTabs(!editLib));
+            if (view == V::Menu) {
+                menuTab = h.i;
+                if (tabs::listsHistory(menuTab)) histLoaded = false;
+            } else if (view == V::EditStep) editTab = tabs::clampTab(h.i, tabs::editorTabs(!editLib));
             scroll = 0;
             break;
         case Act::NewProgram: newProgram(); break;
@@ -1727,6 +1856,7 @@ void setColors(const Palette& colors) {
 
 void enter() {
     scroll = 0;
+    histLoaded = false;
     dragging = false;
     confirmKind = -1;
     seenResult = -1;
@@ -1753,6 +1883,7 @@ bool back() {
     switch (view) {
         case V::Menu: return false;
         case V::Preview: view = previewFrom; scroll = 0; return true;
+        case V::Saved: view = V::Menu; scroll = 0; return true;
         case V::Pick: view = V::EditProgram; scroll = 0; return true;
         case V::EditGroup: view = V::EditProgram; scroll = 0; return true;
         case V::EditStep:
@@ -1818,7 +1949,8 @@ void draw(bool force) {
         case V::EditGroup: drawEditGroup(); break;
         case V::Pick: drawPick(); break;
         case V::Live: drawLive(); break;
-        case V::Results: drawResults(); break;
+        case V::Results: drawResultsLive(); break;
+        case V::Saved: drawSaved(); break;
     }
     fb::push(cv, X0, Y0);
 }
@@ -1909,6 +2041,7 @@ Button button(int i) {
         case V::Results:
             if (i == 0) b = {i18n::pick("DONE", "KLAAR"), true, true, false, 0};
             break;
+        case V::Saved: break;
         default: break;
     }
     return b;
@@ -1977,6 +2110,7 @@ void buttonTap(int i) {
         case V::Results:
             if (i == 0) {
                 session::dismiss();
+                histLoaded = false;
                 view = V::Menu;
                 scroll = 0;
             }
