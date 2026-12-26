@@ -14,3 +14,8 @@ jobs:
           persist-credentials: false
       - run: python3 tests/test_repository_boundary.py
       - run: g++ -std=c++17 -fsyntax-only tests/target_eta.cpp
+      - run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/training_types.cpp -o /tmp/training_types
+          /tmp/training_types
+          g++ -std=c++17 -Wall -Wextra -Werror -Itests/stubs -Isrc tests/training_store.cpp src/training_store.cpp -o /tmp/training_store
+          /tmp/training_store

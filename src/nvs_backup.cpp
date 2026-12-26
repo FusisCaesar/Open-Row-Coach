@@ -22,7 +22,7 @@ constexpr uint16_t VERSION = 1;
 constexpr uint32_t DEBOUNCE_MS = 1500;
 
 constexpr const char* NAMESPACES[] = {
-    "rowing", "cloud", "net", "hr", "remote", "oars", "targets", "segments",
+    "rowing", "cloud", "net", "hr", "remote", "oars", "targets", "segments", "training",
 };
 
 struct Header {
