@@ -375,6 +375,58 @@ static void testSensorsAndTotals() {
     CHECK(r.rec.finalLaps == 1 && r.rec.closedLaps == 2);
 }
 
+static void testStalledLoopAndGpsLoss() {
+    currentTest = "stalled loop";
+    Rig r;
+    Program p = prog({ex(LengthType::Seconds, 10, "A"), ex(LengthType::Seconds, 10, "B")}, 3);
+    p.steps[0].afterS = 5;
+    CHECK(r.s->arm(p).ok());
+    r.run(10);  // lead-in 2, 4, 6 s; the fourth catch at 8 s starts effort one
+    CHECK(r.s->controller().phase() == Phase::Work && r.s->controller().currentEffort() == 0);
+    // The loop stops for 20 s with the GPS gone: the end of effort one and of the recovery pass unseen.
+    r.rec.gps = false;
+    r.rec.now += 20 * SEC;
+    r.rec.distance += 80;
+    r.nextCatch = r.rec.now + r.period;
+    r.s->update();
+    CHECK(r.rec.running && r.s->controller().phase() == Phase::Work && r.s->controller().currentEffort() == 1);
+    // One lap change per update(): a stall over two boundaries gives one lap, not one per phase. The scores stay exact.
+    CHECK(r.rec.closedLaps == 2);
+    CHECK(r.s->controller().result(0)->status == Status::Complete);
+    CHECK(r.s->view().gpsLost == true);
+    r.rec.gps = true;
+    r.runUntilDone(60);
+    CHECK(!r.rec.running && r.rec.stops == 1 && r.rec.finalLaps == 1 && r.rec.closedLaps == 3);
+    const EffortResult* a = r.s->controller().result(0);
+    const EffortResult* b = r.s->controller().result(1);
+    CHECK(a->gpsGapS > 7.5 && a->gpsGapS < 8.5 && a->metres < 12);
+    CHECK(b->gpsGapS > 6.5 && b->gpsGapS < 7.5 && b->metres < 20);  // the 80 m of the outage is not credited
+    CHECK(r.s->controller().outcome() == Outcome::Completed && r.s->controller().scoredEfforts() == 2);
+}
+
+static void testExampleProgram() {
+    currentTest = "example program";
+    Rig r;
+    // 5 lead-in -> 3 x 500 m with 90 s between -> 2 min -> 4 x (20 strokes hard + 10 strokes easy)
+    Program p = prog({ex(LengthType::Metres, 500, "500"), ex(LengthType::Strokes, 20, "Hard"), ex(LengthType::Strokes, 10, "Easy")}, 5);
+    p.steps[0].repeats = 3;
+    p.steps[0].betweenRepeatsS = 90;
+    p.steps[0].afterS = 120;
+    CHECK(groupSteps(p, 1, 2, 4));
+    CHECK(r.s->arm(p).ok());
+    CHECK(r.s->controller().effortCount() == 11);
+    r.runUntilDone(1500);
+    CHECK(!r.rec.running && r.rec.stops == 1 && r.s->finished());
+    CHECK(r.s->controller().outcome() == Outcome::Completed);
+    CHECK(r.s->controller().scoredEfforts() == 11);
+    // Lead-in, 11 efforts, and the recoveries after efforts 1, 2 and 3: one lap each, the last closed by the stop.
+    CHECK(r.rec.closedLaps == 1 + 11 + 3);
+    CHECK(r.rec.finalLaps == 1 && !r.rec.stopInsideCatch);
+    CHECK(r.rec.note("training_efforts") == "11" && r.rec.note("training_efforts_complete") == "11/11");
+    CHECK(r.rec.note("training_lap_15").rfind("work;effort=11/11;repeat=1/1;group=4/4;", 0) == 0);
+    CHECK(r.rec.note("training_lap_16").empty());
+}
+
 int main() {
     testRefusals();
     testFullProgram();
@@ -383,6 +435,8 @@ int main() {
     testCancel();
     testOwnership();
     testSensorsAndTotals();
+    testStalledLoopAndGpsLoss();
+    testExampleProgram();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

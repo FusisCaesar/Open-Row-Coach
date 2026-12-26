@@ -522,6 +522,62 @@ static void phaseBoundariesCutReadings() {
     CHECK(c.result(1)->status == Status::Incomplete);
 }
 
+static void outageSpansPhaseBoundaries() {
+    currentTest = "outageSpansPhaseBoundaries";
+    {  // no update at all from mid effort one to mid effort two: both boundaries are inside the outage
+        Controller c;
+        Sensors s;
+        s.gpsValid = true;
+        s.hrValid = true;
+        s.hr = 150;
+        Program p = prog({ex(LengthType::Seconds, 10, Metric::HeartRate, 140, 160), ex(LengthType::Seconds, 10, Metric::HeartRate, 140, 160)}, 3);
+        p.steps[0].afterS = 10;
+        CHECK(c.arm(p, 0, s) == Err::Ok);
+        for (int k = 1; k <= 4; k++) c.onCatch(k * SEC, s);  // effort one 4..14 s, recovery 14..24, effort two 24..34
+        for (int k = 5; k <= 11; k++) {
+            s.distanceM = (k - 4) * 4.0;
+            c.tick(k * SEC, s);
+        }
+        s.distanceM += 400;  // far away when the readings come back
+        c.tick(30 * SEC, s);
+        CHECK(c.phase() == Phase::Work && c.currentEffort() == 1);
+        const EffortResult& a = *c.result(0);
+        CHECK(a.status == Status::Complete && near(a.seconds, 10.0, 1e-9));
+        CHECK(near(a.metres, 28.0, 1e-6));  // only what was seen before the outage
+        CHECK(near(a.gpsGapS, 3.0, 1e-6) && near(a.hrGapS, 3.0, 1e-6) && near(a.hrSeconds, 7.0, 1e-6));
+        // The recovery and the start of effort two sit inside the same outage and belong to neither side.
+        CHECK(near(c.view(30 * SEC).effortMetres, 0.0, 1e-6));
+        for (int k = 31; k <= 34; k++) {
+            s.distanceM += 4.0;
+            c.tick(k * SEC, s);
+        }
+        CHECK(c.done());
+        const EffortResult& b = *c.result(1);
+        CHECK(near(b.seconds, 10.0, 1e-9) && near(b.metres, 16.0, 1e-6));
+        CHECK(near(b.gpsGapS, 6.0, 1e-6) && near(b.hrGapS, 6.0, 1e-6) && near(b.hrSeconds, 4.0, 1e-6));
+        CHECK(b.primary.available && b.primary.samples == 4 && b.primary.percentInRange == 100);
+        CHECK(near(c.totals().metres, 28.0 + 16.0, 1e-6));
+    }
+    {  // GPS lost for a moment inside the last stroke of an effort that is followed at once by another
+        Rig r;
+        CHECK(r.arm(prog({ex(LengthType::Strokes, 4, Metric::Split500, 600, 3600, Metric::Rate, 100, 600),
+                          ex(LengthType::Strokes, 4, Metric::Split500, 600, 3600, Metric::Rate, 100, 600)}, 3)) == Err::Ok);
+        r.run(18.0);  // work began with the fourth catch at 10 s; the last stroke of effort one runs 17.5 to 20 s
+        CHECK(r.c->currentEffort() == 0);
+        r.gps = false;
+        r.run(0.5);
+        r.gps = true;
+        CHECK(r.runUntilDone(100));
+        const EffortResult& a = *r.c->result(0);
+        const EffortResult& b = *r.c->result(1);
+        CHECK(a.strokes == 4 && a.validStrokes == 4 && a.secondary.samples == 4);
+        CHECK(a.primary.samples == 3);  // the stroke that touched the gap gives no split
+        CHECK(b.strokes == 4 && b.primary.samples == 4 && b.secondary.samples == 4);
+        CHECK(b.gpsGapS == 0 && a.gpsGapS > 0.5 && a.gpsGapS < 0.8);
+        CHECK(a.endUs == b.startUs);
+    }
+}
+
 static void cancellation() {
     currentTest = "cancellation";
     Program p = prog({ex(LengthType::Seconds, 30), ex(LengthType::Seconds, 30)}, 3);
@@ -657,6 +713,7 @@ int main() {
     gpsLoss();
     hrGapsAndStaleSensors();
     phaseBoundariesCutReadings();
+    outageSpansPhaseBoundaries();
     cancellation();
     armRejectsBadPrograms();
     exampleProgram();
