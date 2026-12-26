@@ -385,8 +385,9 @@ int main(int argc, char** argv) {
 
     int crop = H;
     if (scene == "selftest") return selfTest();
-    if (scene == "overview") {
-        navigation::Screens screens{false, false};
+    if (scene.rfind("overview", 0) == 0) {
+        bool full = scene != "overview";
+        navigation::Screens screens{full, full};
         navigation::Screen tiles[navigation::MAX_TILES];
         int n = screens.menu(tiles);
         M5Canvas c(&M5.Display);
@@ -394,21 +395,13 @@ int main(int argc, char** argv) {
         c.createSprite(W, BTN_Y - BAR_H);
         c.fillSprite(pal.bg);
         overview::drawTiles(c, pal, tiles, n, navigation::Screen::Home);
+        bool armed = scene == "overview-armed";
+        overview::Quick q = {true, 60, false, !armed, false, !armed, "Polar H10", "Shelly BLU", armed, false};
+        if (armed) q.day = false;
+        overview::drawQuick(c, pal, q);
         c.pushSprite(&frame, 0, BAR_H);
         chrome(tag, overviewButtons);
-        crop = BAR_H + 3 * overview::GAP + 2 * overview::TILE_H + overview::GAP;
-    } else if (scene == "overview9") {
-        navigation::Screens screens{true, true};
-        navigation::Screen tiles[navigation::MAX_TILES];
-        int n = screens.menu(tiles);
-        M5Canvas c(&M5.Display);
-        c.setColorDepth(16);
-        c.createSprite(W, BTN_Y - BAR_H);
-        c.fillSprite(pal.bg);
-        overview::drawTiles(c, pal, tiles, n, navigation::Screen::Home);
-        c.pushSprite(&frame, 0, BAR_H);
-        chrome(tag, overviewButtons);
-        crop = BAR_H + 3 * overview::GAP + 2 * overview::TILE_H + overview::GAP;
+        crop = BAR_H + overview::Q_Y + 2 * overview::Q_H + overview::Q_GAP + 8;
     } else {
         trainingui::enter();
         trainingui::draw(true);

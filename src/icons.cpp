@@ -134,6 +134,106 @@ void boat(M5Canvas& c, float cx, float cy, float u, uint16_t col, bool bowUp) {
     if (!bowUp) c.fillSmoothCircle(cx, backY - 0.22f * u, 0.16f * u, col);
 }
 
+void home(M5Canvas& c, float cx, float cy, float u, uint16_t col, uint16_t bg) {
+    c.fillTriangle(cx - 0.98f * u, cy - 0.02f * u, cx + 0.98f * u, cy - 0.02f * u, cx, cy - 0.92f * u, col);
+    c.fillRect(cx - 0.68f * u, cy - 0.04f * u, 1.36f * u, 0.9f * u, col);
+    c.fillRect(cx - 0.17f * u, cy + 0.32f * u, 0.34f * u, 0.54f * u, bg);
+}
+
+void mapPin(M5Canvas& c, float cx, float cy, float u, uint16_t col, uint16_t bg) {
+    c.fillSmoothCircle(cx, cy - 0.28f * u, 0.58f * u, col);
+    c.fillTriangle(cx - 0.52f * u, cy - 0.02f * u, cx + 0.52f * u, cy - 0.02f * u, cx, cy + 0.95f * u, col);
+    c.fillSmoothCircle(cx, cy - 0.3f * u, 0.22f * u, bg);
+}
+
+void gauge(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    float oy = cy + 0.5f * u;
+    c.fillArc(cx, oy, 1.0f * u, 0.76f * u, 180, 360, col);
+    c.fillRect(cx - 1.0f * u, oy, 2.0f * u, 0.2f * u, col);
+    c.drawWideLine(cx, oy, cx + 0.5f * u, oy - 0.62f * u, 0.18f * u + 0.5f, col);
+    c.fillSmoothCircle(cx, oy, 0.22f * u, col);
+}
+
+void strokeCurve(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    float t = 0.14f * u + 0.5f;
+    float baseY = cy + 0.62f * u;
+    c.drawWideLine(cx - 0.95f * u, baseY, cx + 0.95f * u, baseY, 0.1f * u + 0.5f, col);
+    float px = cx - 0.85f * u, py = baseY;
+    for (int i = 1; i <= 24; i++) {
+        float f = i / 24.0f;
+        float x = cx - 0.85f * u + 1.7f * u * f;
+        float y = baseY - 1.4f * u * powf(fmaxf(sinf((float)M_PI * f), 0.0f), 0.75f) * (1.0f - 0.3f * f);
+        c.drawWideLine(px, py, x, y, t, col);
+        px = x;
+        py = y;
+    }
+}
+
+void crew(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    for (int k = 0; k < 2; k++) {
+        float x = cx + (k == 0 ? -0.42f : 0.42f) * u;
+        c.fillSmoothCircle(x, cy - 0.38f * u, 0.3f * u, col);
+        c.fillArc(x, cy + 0.86f * u, 0.0f, 0.66f * u, 180, 360, col);
+    }
+}
+
+void chart(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    float t = 0.1f * u + 0.5f;
+    float lx = cx - 0.85f * u, by = cy + 0.8f * u;
+    c.drawWideLine(lx, cy - 0.85f * u, lx, by, t, col);
+    c.drawWideLine(lx, by, cx + 0.95f * u, by, t, col);
+    float xs[4] = {-0.55f, -0.1f, 0.3f, 0.8f}, ys[4] = {0.35f, -0.15f, 0.1f, -0.6f};
+    for (int i = 0; i < 3; i++)
+        c.drawWideLine(cx + xs[i] * u, cy + ys[i] * u, cx + xs[i + 1] * u, cy + ys[i + 1] * u, 0.14f * u + 0.5f, col);
+    for (int i = 0; i < 4; i++) c.fillSmoothCircle(cx + xs[i] * u, cy + ys[i] * u, 0.17f * u, col);
+}
+
+void list(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    for (int i = 0; i < 3; i++) {
+        float y = cy + (i - 1) * 0.58f * u;
+        c.fillSmoothCircle(cx - 0.72f * u, y, 0.13f * u, col);
+        c.fillSmoothRoundRect(cx - 0.4f * u, y - 0.1f * u, 1.3f * u, 0.2f * u, 0.1f * u, col);
+    }
+}
+
+void stopwatch(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    float oy = cy + 0.15f * u;
+    c.fillArc(cx, oy, 0.82f * u, 0.62f * u, 0, 360, col);
+    c.fillRect(cx - 0.2f * u, cy - 0.97f * u, 0.4f * u, 0.18f * u, col);
+    c.fillRect(cx - 0.07f * u, cy - 0.8f * u, 0.14f * u, 0.18f * u, col);
+    c.drawWideLine(cx, oy, cx + 0.3f * u, oy - 0.3f * u, 0.14f * u + 0.5f, col);
+    c.fillSmoothCircle(cx, oy, 0.13f * u, col);
+}
+
+void gear(M5Canvas& c, float cx, float cy, float u, uint16_t col, uint16_t bg) {
+    for (int i = 0; i < 8; i++) {
+        float a = i * (float)M_PI / 4;
+        c.drawWideLine(cx + cosf(a) * 0.55f * u, cy + sinf(a) * 0.55f * u, cx + cosf(a) * 0.86f * u, cy + sinf(a) * 0.86f * u,
+                       0.24f * u, col);
+    }
+    c.fillSmoothCircle(cx, cy, 0.62f * u, col);
+    c.fillSmoothCircle(cx, cy, 0.26f * u, bg);
+}
+
+void heart(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    c.fillSmoothCircle(cx - 0.4f * u, cy - 0.3f * u, 0.5f * u, col);
+    c.fillSmoothCircle(cx + 0.4f * u, cy - 0.3f * u, 0.5f * u, col);
+    c.fillTriangle(cx - 0.88f * u, cy - 0.1f * u, cx + 0.88f * u, cy - 0.1f * u, cx, cy + 0.9f * u, col);
+}
+
+void fob(M5Canvas& c, float cx, float cy, float u, uint16_t col, uint16_t bg) {
+    c.fillSmoothRoundRect(cx - 0.55f * u, cy - 0.92f * u, 1.1f * u, 1.84f * u, 0.32f * u, col);
+    c.fillSmoothCircle(cx, cy - 0.34f * u, 0.3f * u, bg);
+    c.fillSmoothCircle(cx, cy + 0.42f * u, 0.18f * u, bg);
+}
+
+void power(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    float oy = cy + 0.12f * u;
+    c.fillArc(cx, oy, 0.82f * u, 0.6f * u, 300, 360, col);
+    c.fillArc(cx, oy, 0.82f * u, 0.6f * u, 0, 240, col);
+    c.drawWideLine(cx, cy - 0.9f * u, cx, cy - 0.02f * u, 0.22f * u, col);
+}
+
 }  // namespace
 
 void draw(M5Canvas& c, Icon icon, int cx, int cy, int size, uint16_t color, uint16_t bg) {
@@ -166,6 +266,18 @@ void draw(M5Canvas& c, Icon icon, int cx, int cy, int size, uint16_t color, uint
             break;
         case Icon::Copy: copySheets(c, cx, cy, u, color, bg); break;
         case Icon::Route: routeMark(c, cx, cy, u, color); break;
+        case Icon::Home: home(c, cx, cy, u, color, bg); break;
+        case Icon::MapPin: mapPin(c, cx, cy, u, color, bg); break;
+        case Icon::Gauge: gauge(c, cx, cy, u, color); break;
+        case Icon::StrokeCurve: strokeCurve(c, cx, cy, u, color); break;
+        case Icon::Crew: crew(c, cx, cy, u, color); break;
+        case Icon::Chart: chart(c, cx, cy, u, color); break;
+        case Icon::List: list(c, cx, cy, u, color); break;
+        case Icon::Stopwatch: stopwatch(c, cx, cy, u, color); break;
+        case Icon::Gear: gear(c, cx, cy, u, color, bg); break;
+        case Icon::Heart: heart(c, cx, cy, u, color); break;
+        case Icon::Fob: fob(c, cx, cy, u, color, bg); break;
+        case Icon::Power: power(c, cx, cy, u, color); break;
     }
 }
 
