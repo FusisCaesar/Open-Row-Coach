@@ -160,7 +160,7 @@ analysis app are kept. Cleanup works offline.
 
 The arrows at the bottom right cycle through the screens in your chosen mode.
 In Standard the order is Home, Map, Sessions, then Home again. In both modes,
-**Settings** opens only from the swipe-down menu. Tap **BACK** to return.
+**Settings** and **Training** open only from the swipe-down menu. Tap **BACK** to return.
 **Maps** is opened with **MAPS**
 on the Map screen between sessions. **GPS diagnostics** opens from the GPS status in the centre of the top bar, or
 from **OPEN** on Settings → Sensors. **TARGETS** and **SEGMENTS** on the map
@@ -177,6 +177,7 @@ diagnostics, the target list, the segment list and the oar seat list are not par
 | Plot | last 6 s of surge acceleration with catch, finish and threshold; IMU diagnostics |
 | Settings | **STROKE**, **DISPLAY**, **SENSORS**, **WIFI**, **ACCOUNT** and **SYSTEM** tabs |
 | Sessions | recordings on the card: review, rename, delete |
+| Training | hands-free programs: lead-in countdown, targets, recovery and a result for every effort (see [Training](#training)) |
 | Maps | download a library water, draw an area, or manage maps on the card |
 
 ### Buttons and sessions
@@ -193,7 +194,8 @@ The arrows go to the previous or next screen. To return directly to Home,
 swipe down and tap **HOME**. Screens outside the cycle show BACK instead.
 
 **Overview menu.** Swipe down from the top bar (about 2 cm) to open it. The top
-half has a tile for each screen in your mode and one for **Settings**.
+half has a tile for each screen in your mode and one each for **Training** and **Settings**
+(up to nine tiles, in two rows).
 Tap a tile to go there. The bottom half has quick settings: **Theme**
 (day / night), **Brightness** (`-` and `+`), **Heart rate** and **Shelly button**
 (PAIR, or FORGET once paired) and **Restart** and **Power off** (tap twice, the
@@ -852,7 +854,8 @@ off.
 
 - The pencil gives a session a name such as `Bosbaan intervals` (on-screen
   keyboard). Its files become `S0022_Bosbaan_intervals_imu.csv` and so on, and
-  `fetch.py` and the analysis app understand both forms.
+  `fetch.py` and the analysis app understand both forms. A training's results
+  file is renamed with them, so it stays in the History tab under the new name.
 - Tap a session's name to review it: the GPS track on the offline map, coloured
   from red (slow) to green (fast) with a start dot and a finish square, plus
   distance, time, average split, fastest 500 m, average rate, strokes, distance
@@ -864,10 +867,96 @@ off.
   rate, strokes, laps, average and maximum heart rate, and the rate and heart
   rate graphs.
 - The trash can, tapped twice (it turns red after the first tap), removes all
-  files of a session.
+  files of a session, including a training's results; its entry then leaves
+  the History tab.
 
 ![Sessions screen](shots/sessions.png)
 ![Session review](shots/session_review.png)
+
+### Training
+
+A hands-free interval mode: build a program once, tap **ARM**, put the tablet
+down and row. The tablet counts you in, switches between efforts, counts down
+recoveries and stops the recording by itself. No taps during the piece.
+
+**Flow**
+
+1. **Open it.** Swipe down and tap **Training**. It is in the overview in both
+   modes and is not part of the arrow cycle.
+2. **Pick or build.** The screen has four tabs. **Programs** lists
+   **My programs** and **Example programs**; tap one to preview it. The copy
+   icon saves an example to your own list, and **EDIT** opens one of yours or
+   edits a copy of an example. **Exercises** lists your exercises and the
+   examples; tap one to start it on its own. **History** lists finished
+   trainings (see below). **New** has a card each for a new program and a new
+   exercise.
+3. **Preview and lead-in.** The preview lists every step, repeat and recovery
+   with the number of efforts. Choose **3, 5 or 10** lead-in strokes, then tap
+   **ARM**. This starts one recording; rowing is not needed yet.
+4. **Lead-in.** The first target is shown with a large countdown that follows
+   your catches. With 5 selected it shows **5** while waiting, then **4, 3, 2, 1**
+   and **GO NEXT** on successive catches. The catch after that starts the work
+   and counts as stroke one. Lead-in strokes never count towards a result.
+5. **Work.** The biggest number is what is left: metres, strokes or time. You
+   also see the exercise and repeat, the live value against its target range
+   with a plain cue (for example a `2:08` split against `2:00-2:05` says
+   **SPEED UP**), the optional second target and a preview of the next step.
+6. **Recovery.** A countdown, the previous effort's results and the next
+   target. With zero recovery the next effort starts at once and the previous
+   result is shown briefly.
+7. **Finish.** After the last effort the recording stops by itself. The result
+   screen shows totals and a scrollable result for every effort and repeat:
+   target, actual average and percentage in range, for example
+   `24-26 spm  25.1 avg  85% in range`. An effort you stopped early is marked
+   **INCOMPLETE** or **NOT RUN**; a signal that was missing is marked too.
+   The results are saved to the SD card with the recording.
+8. **Stop early.** Tap **STOP**, then **CONFIRM**. The recording is stopped and
+   kept, with what was done scored.
+
+**Exercises and programs.** An exercise has one length (metres, strokes or
+`mm:ss`), a primary target range (split per 500 m, stroke rate, metres per
+stroke or heart rate) and an optional second target. The exercise editor has
+the tabs **Length**, **Goal** and **Secondary goal**; a step inside a program
+adds a **Repeats** tab for repeats and recovery. A program is a list of
+steps with a repeat count for each and a recovery **between repeats** and a
+recovery **before the next step**. One level of repeated **groups** is
+supported. No rest is added after the last effort. Steps can be added, edited,
+moved, copied and deleted. A saved program keeps its own copy of each
+exercise, so editing the library never changes a saved training.
+
+Example, **Mixed example** in the list: **5 lead-in strokes, 3 x 500 m with
+90 s between, 2 min recovery, then 4 x (20 strokes hard + 10 strokes easy)**.
+The easy strokes are an exercise that is measured, not rest, so this program
+has **11 scored efforts**.
+
+**Sensors.** Work statistics are kept apart from the session totals. Average
+split is the time over the distance, not an average of displayed splits.
+Readings that cross a change of phase, or a stretch with no signal, are not
+scored. If GPS is lost, the screen says so, metres stop counting and the jump
+when it returns is dropped; strokes and time efforts carry on. A missing heart
+rate sensor is shown as no data.
+
+**History.** The **History** tab lists every finished training, newest first,
+with its name, date, distance, time and how many efforts were completed
+(**COMPLETE** or **STOPPED EARLY**). Tap one to open the same result screen
+as after the piece, with every effort and repeat. The trash can, tapped twice,
+deletes the results only; the recording stays. A training that could not be
+read says so instead of opening.
+
+**Recording.** Lead-in, every effort and every recovery is a lap of its own in
+`_laps.csv`. `_info.csv` has `kind,training`, the program and, for each lap,
+a `training_lap_<n>` line (phase, effort, repeat and group) and, for work, a
+`training_goal_<n>` line with its target ranges. The results of every effort are
+also written to a `_training.csv` file of the same recording, for example
+`S0023_Mixed_example_training.csv`, and the recording is named after the
+program. Existing file formats are unchanged. During a training a second recording, manual laps and a race start are blocked.
+Without an SD card it still runs on screen.
+
+**Saving and backup.** Programs and exercises are stored on the tablet with a
+version number and size limit. A save that fails leaves the old data as it
+was, and the list says when it is full. They are included in the SD card
+backup `/rowing/nvs_backup.bin` with the other settings, so they come back
+after a reflash.
 
 ## Session logs
 
@@ -880,6 +969,7 @@ Each session writes `/rowing/S####_*.csv` on the SD card:
 | `_laps.csv` | lap | lap time, distance, average split and rate, strokes, average and maximum heart rate |
 | `_oars.csv` | stroke of an oar sensor | catch and finish time, offset against the stroke seat, raw oar angles, drive and recovery, blade feathering and tilt, and the stick's zero flags (`stick_zeroed`, `stick_auto_zero`) at reception (only with oar sensors paired, see [Oar sensors](#oar-sensors-experimental)) |
 | `_oarlive.csv` | packet of an oar sensor (about 20 a second per stick) | the oar's angle, feather and tilt at that moment |
+| `_training.csv` | effort of a Training | the program's results: totals and, for every effort and repeat, its length, time, distance, strokes, goals with average and percentage in range, and signal gaps (only for a [Training](#training); it stays on the card and is not uploaded) |
 | `_info.csv` | setting | build, start time, and the detector settings in use, so a session can be replayed exactly |
 | `_imu.csv` | IMU sample (100 Hz) | raw accelerometer and gyro, filtered and unfiltered surge, vertical, threshold, catch / finish flags, GPS speed, and the boat's motion: sway_lin_g (sideways acceleration), oll_deg and yaw_deg (only with raw logging on) |
 
