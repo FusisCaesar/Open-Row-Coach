@@ -193,11 +193,12 @@ The arrows go to the previous or next screen. To return directly to Home,
 swipe down and tap **HOME**. Screens outside the cycle show BACK instead.
 
 **Overview menu.** Swipe down from the top bar (about 2 cm) to open it. The top
-half has a tile for each screen in your mode and one for **Settings**.
-Tap a tile to go there. The bottom half has quick settings: **Theme**
-(day / night), **Brightness** (`-` and `+`), **Heart rate** and **Shelly button**
-(PAIR, or FORGET once paired) and **Restart** and **Power off** (tap twice, the
-second tap within a few seconds confirms, as in Settings). Close it by swiping up,
+half has a tile for each screen in your mode and one for **Settings**, each
+with an icon and a short name. Tap a tile to go there. The bottom half has quick
+settings, each with an icon: theme (light / dark), brightness (`-` and `+`), heart
+rate and Shelly button (PAIR, or FORGET once paired, with the device name) and
+restart and power off (tap twice, the second tap, which reads CONFIRM, within a few
+seconds confirms, as in Settings). Close it by swiping up,
 tapping the top bar, an empty spot or CLOSE.
 
 Stroke rate and split run before START. Distance, time, averages, the GPS track
@@ -344,8 +345,8 @@ The Map screen draws an offline vector map of the waterways around you, built
 from OpenStreetMap data (see [Offline maps](#offline-maps)). Water areas and
 canals are blue, bridges grey, locks and clubs red, weirs brown, piers grey.
 Your boat is the yellow triangle; the current session's track trails behind it
-in orange. Night theme uses a dark map (dark land, deeper water, light labels)
-so it does not glare; day theme is the paper map. The scale bar is bottom-left
+in orange. Dark mode uses a dark map (dark land, deeper water, light labels)
+so it does not glare; light mode is the paper map. The scale bar is bottom-left
 and the OpenStreetMap credit bottom-right. A red north arrow shows unless north
 is already up.
 
@@ -783,7 +784,7 @@ Six tabs. Values are kept in flash.
 
 **DISPLAY**
 
-- Theme: day (light, paper map) or night (dark UI and dark map). Brightness shares its row.
+- Theme: light (paper map) or dark (dark UI and dark map). Brightness shares its row.
 - Rotate screen 180, for a case mounted the other way up (camera image follows). Camera mirror image (on by default)
   shares its row.
 - Language: **CHANGE** switches between English and Dutch, the same as **EN** / **NL** on the Efficiency and Stroke
@@ -881,7 +882,8 @@ Each session writes `/rowing/S####_*.csv` on the SD card:
 | `_oars.csv` | stroke of an oar sensor | catch and finish time, offset against the stroke seat, raw oar angles, drive and recovery, blade feathering and tilt, and the stick's zero flags (`stick_zeroed`, `stick_auto_zero`) at reception (only with oar sensors paired, see [Oar sensors](#oar-sensors-experimental)) |
 | `_oarlive.csv` | packet of an oar sensor (about 20 a second per stick) | the oar's angle, feather and tilt at that moment |
 | `_info.csv` | setting | build, start time, and the detector settings in use, so a session can be replayed exactly |
-| `_imu.csv` | IMU sample (100 Hz) | raw accelerometer and gyro, filtered and unfiltered surge, vertical, threshold, catch / finish flags, GPS speed, and the boat's motion: sway_lin_g (sideways acceleration), oll_deg and yaw_deg (only with raw logging on) |
+| `_imu.csv` | IMU sample (100 Hz) | raw accelerometer and gyro, filtered and unfiltered surge, vertical, threshold, catch / finish flags, GPS speed, and the boat's motion: sway_lin_g (sideways acceleration), 
+oll_deg and yaw_deg (only with raw logging on) |
 
 `t_s` is the same clock in every file, so strokes and IMU samples line up.
 `_info.csv` records where the session time came from (`time_source`: NTP, GPS
@@ -1155,7 +1157,8 @@ Tuning hints:
   average. It is used for the direction check above and to draw the GPS dots in
   a stroke. The info file has `gps_speed_delay_s` (where the session began) and
   `gps_lag_auto`, which the offline replay tool uses to run the same estimate again.
-- **Forward held, sway kept apart**: the same comparison is made on all three axes, to learn which way in the unit's frame speeds the boat up. That direction is averaged over a couple of minutes (FORWARD_TAU_S) and, once 30 s of moving GPS agree with it (r of at least 0.3), the surge is measured along it. A sideways push then stays out of the surge, which the axis that follows the largest motion could not promise. What is left, perpendicular to forward and horizontal, is the sway: positive towards starboard, logged as sway_lin_g. The gyro gives the angles: its rate about forward and about up, less its slow average (so bias and a steady turn drop out), integrated with a 3 s leak, logged as oll_deg (positive with the starboard side down) and yaw_deg (positive with the bow towards starboard). They are the boat's movement around its own mean, not a compass heading.
+- **Forward held, sway kept apart**: the same comparison is made on all three axes, to learn which way in the unit's frame speeds the boat up. That direction is averaged over a couple of minutes (FORWARD_TAU_S) and, once 30 s of moving GPS agree with it (r of at least 0.3), the surge is measured along it. A sideways push then stays out of the surge, which the axis that follows the largest motion could not promise. What is left, perpendicular to forward and horizontal, is the sway: positive towards starboard, logged as sway_lin_g. The gyro gives the angles: its rate about forward and about up, less its slow average (so bias and a steady turn drop out), integrated with a 3 s leak, logged as 
+oll_deg (positive with the starboard side down) and yaw_deg (positive with the bow towards starboard). They are the boat's movement around its own mean, not a compass heading.
 - **Split and distance per stroke**: the split on screen is the GPS speed over
   the last 3 strokes, taken as distance over time, so it does not jump with the
   speed swing inside a single stroke. Right after a start or a pause it uses

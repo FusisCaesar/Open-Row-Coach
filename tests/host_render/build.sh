@@ -2,7 +2,7 @@
 # Builds and runs the host render of the Training screens (needs the M5GFX sources that PlatformIO
 # downloads under .pio/libdeps, or M5GFX_SRC pointing at them):
 #   tests/host_render/build.sh <scene> out.png [day|night] [en|nl]
-# Scenes: overview overview9 menu menu-exercises menu-history history-results menu-new exercise exercise-goal exercise-secondary preview edit step step-repeats lead work recovery results
+# Scenes: overview overview9 overview-armed menu menu-exercises menu-history history-results menu-new exercise exercise-goal exercise-secondary preview edit step step-repeats lead work recovery results
 # selftest drives the screens by touch and exits non-zero on a failed check.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
