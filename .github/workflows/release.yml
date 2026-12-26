@@ -163,12 +163,12 @@ jobs:
         with:
           fail_on_unmatched_files: true
           body: |
-            ## New in v1.21.1
+            ## New in v1.21.2
 
-            - **Overview menu:** Swipe down for icon tiles with one label size, and shorter quick settings. Theme names are now **LIGHT** and **DARK**. The saved theme is unchanged.
-            - **Training guide:** The README now describes Training, History and the results file on the SD card.
+            - **Tab5 and Tab5X:** Fixes a case where Wi-Fi connected but the firmware update check failed with `HTTP -1`. Wi-Fi and TLS buffers now prefer PSRAM, leaving more internal memory for hardware encryption.
+            - **Diagnostics:** The USB serial log now shows free internal DMA memory and the largest available DMA block during network transfers.
 
-            These changes are on the tablet. StickS3 sensors do not need an update. Training mode from v1.21.0 and the v1.20.1 camera fix are included.
+            If your tablet cannot check for updates, use the [USB installer](https://fusiscaesar.github.io/Open-Row-Coach/) and leave **Erase device** unchecked to keep your settings. StickS3 sensors do not need an update.
 
             **Calibration via USB:** Choose **Oar sensor (StickS3 Calibration)** in the [web installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Back up any recordings first. Leave **Erase device** unchecked to retain the stick's link and settings. If you see **CAL PREP**, follow the storage instructions on the installer page.
 

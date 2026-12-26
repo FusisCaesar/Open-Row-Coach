@@ -10,6 +10,7 @@
 #include <mbedtls/platform.h>
 
 #include <atomic>
+#include <cstring>
 
 #include "hr.h"
 #include "nvs_backup.h"
@@ -44,28 +45,37 @@ uint32_t lastScanCompleteMs = 0;
 
 // The bundled P4 libraries force TLS into internal memory. After using the
 // map picker, even 100 KiB free may not fit both 16 KiB TLS record buffers.
+// Internal DMA RAM is the scarce pool: Wi-Fi can empty it, and hardware AES
+// then cannot allocate its descriptors. Keep TLS buffers in PSRAM.
+constexpr size_t TLS_ALIGN = 64;
+
 void* tlsCalloc(size_t n, size_t size) {
-    if (!n || !size || size > SIZE_MAX / n) return nullptr;
-    uint32_t caps = n * size >= 16 * 1024 ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL;
-    return heap_caps_calloc(n, size, caps | MALLOC_CAP_8BIT);
+    if (!n || !size || size > (SIZE_MAX - (TLS_ALIGN - 1)) / n) return nullptr;
+    const size_t bytes = n * size;
+    const size_t padded = (bytes + (TLS_ALIGN - 1)) & ~(TLS_ALIGN - 1);
+    void* p = heap_caps_aligned_alloc(TLS_ALIGN, padded, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (!p) p = heap_caps_aligned_alloc(TLS_ALIGN, padded, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // Limit internal RAM fallback to small allocations to preserve DMA headroom.
+    if (!p && bytes < 256) p = heap_caps_aligned_alloc(TLS_ALIGN, padded, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (p) memset(p, 0, padded);
+    return p;
 }
 
 // ESP-Hosted 2.13.1 asserts in sdio_read_task if a growing streaming RX
-// buffer doesn't fit alongside the old one (esp-hosted-mcu#243). Use the
-// P4's DMA-capable PSRAM for bursts, not the fragmented internal heap.
-// Only change Hosted allocations; other DMA peripherals can require SRAM.
+// buffer doesn't fit alongside the old one (esp-hosted-mcu#243). Packet
+// buffers fit in DMA-capable PSRAM. Prefer that for every size so Wi-Fi
+// does not empty the internal DMA heap used by hardware AES.
 decltype(g_hosted_osi_funcs._h_malloc_align) hostedAlloc;
 std::atomic<unsigned> hostedPsramAllocs{0};
 void* hostedDmaAlloc(size_t size, size_t align) {
     if (!size || !align || size > SIZE_MAX - (align - 1)) return nullptr;
-    const bool small = size <= 2048;  // single packets and register reads
-    if (small) {
-        if (void* p = hostedAlloc(size, align)) return p;
-    }
     const size_t padded = ((size + align - 1) / align) * align;
     void* p = heap_caps_aligned_alloc(align, padded, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-    if (p) ++hostedPsramAllocs;
-    return p || small ? p : hostedAlloc(size, align);
+    if (p) {
+        ++hostedPsramAllocs;
+        return p;
+    }
+    return hostedAlloc(size, align);
 }
 
 // The UI may never wait behind a network request. Only the main loop
@@ -389,9 +399,12 @@ void begin() {
 }
 
 void logMemory(const char* stage) {
-    Serial.printf("[radio] %s heap=%u largest=%u stackMin=%u sdioPsram=%u\n", stage,
+    constexpr uint32_t dmaInternal = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+    Serial.printf("[radio] %s heap=%u largest=%u dma=%u dmaLargest=%u stackMin=%u sdioPsram=%u\n", stage,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_free_size(dmaInternal),
+                  (unsigned)heap_caps_get_largest_free_block(dmaInternal),
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), hostedPsramAllocs.load());
 }
 
