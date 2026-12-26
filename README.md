@@ -854,7 +854,8 @@ off.
 
 - The pencil gives a session a name such as `Bosbaan intervals` (on-screen
   keyboard). Its files become `S0022_Bosbaan_intervals_imu.csv` and so on, and
-  `fetch.py` and the analysis app understand both forms.
+  `fetch.py` and the analysis app understand both forms. A training's results
+  file is renamed with them, so it stays in the History tab under the new name.
 - Tap a session's name to review it: the GPS track on the offline map, coloured
   from red (slow) to green (fast) with a start dot and a finish square, plus
   distance, time, average split, fastest 500 m, average rate, strokes, distance
@@ -866,7 +867,8 @@ off.
   rate, strokes, laps, average and maximum heart rate, and the rate and heart
   rate graphs.
 - The trash can, tapped twice (it turns red after the first tap), removes all
-  files of a session.
+  files of a session, including a training's results; its entry then leaves
+  the History tab.
 
 ![Sessions screen](shots/sessions.png)
 ![Session review](shots/session_review.png)
@@ -881,12 +883,13 @@ recoveries and stops the recording by itself. No taps during the piece.
 
 1. **Open it.** Swipe down and tap **Training**. It is in the overview in both
    modes and is not part of the arrow cycle.
-2. **Pick or build.** The screen has three tabs. **Programs** lists
+2. **Pick or build.** The screen has four tabs. **Programs** lists
    **My programs** and **Example programs**; tap one to preview it. The copy
    icon saves an example to your own list, and **EDIT** opens one of yours or
    edits a copy of an example. **Exercises** lists your exercises and the
-   examples; tap one to start it on its own. **New** has a card each for a
-   new program and a new exercise.
+   examples; tap one to start it on its own. **History** lists finished
+   trainings (see below). **New** has a card each for a new program and a new
+   exercise.
 3. **Preview and lead-in.** The preview lists every step, repeat and recovery
    with the number of efforts. Choose **3, 5 or 10** lead-in strokes, then tap
    **ARM**. This starts one recording; rowing is not needed yet.
@@ -906,6 +909,7 @@ recoveries and stops the recording by itself. No taps during the piece.
    target, actual average and percentage in range, for example
    `24-26 spm  25.1 avg  85% in range`. An effort you stopped early is marked
    **INCOMPLETE** or **NOT RUN**; a signal that was missing is marked too.
+   The results are saved to the SD card with the recording.
 8. **Stop early.** Tap **STOP**, then **CONFIRM**. The recording is stopped and
    kept, with what was done scored.
 
@@ -932,11 +936,20 @@ scored. If GPS is lost, the screen says so, metres stop counting and the jump
 when it returns is dropped; strokes and time efforts carry on. A missing heart
 rate sensor is shown as no data.
 
+**History.** The **History** tab lists every finished training, newest first,
+with its name, date, distance, time and how many efforts were completed
+(**COMPLETE** or **STOPPED EARLY**). Tap one to open the same result screen
+as after the piece, with every effort and repeat. The trash can, tapped twice,
+deletes the results only; the recording stays. A training that could not be
+read says so instead of opening.
+
 **Recording.** Lead-in, every effort and every recovery is a lap of its own in
 `_laps.csv`. `_info.csv` has `kind,training`, the program and, for each lap,
 a `training_lap_<n>` line (phase, effort, repeat and group) and, for work, a
-`training_goal_<n>` line with its target ranges. Existing file formats are
-unchanged. During a training a second recording, manual laps and a race start are blocked.
+`training_goal_<n>` line with its target ranges. The results of every effort are
+also written to a `_training.csv` file of the same recording, for example
+`S0023_Mixed_example_training.csv`, and the recording is named after the
+program. Existing file formats are unchanged. During a training a second recording, manual laps and a race start are blocked.
 Without an SD card it still runs on screen.
 
 **Saving and backup.** Programs and exercises are stored on the tablet with a
@@ -956,6 +969,7 @@ Each session writes `/rowing/S####_*.csv` on the SD card:
 | `_laps.csv` | lap | lap time, distance, average split and rate, strokes, average and maximum heart rate |
 | `_oars.csv` | stroke of an oar sensor | catch and finish time, offset against the stroke seat, raw oar angles, drive and recovery, blade feathering and tilt, and the stick's zero flags (`stick_zeroed`, `stick_auto_zero`) at reception (only with oar sensors paired, see [Oar sensors](#oar-sensors-experimental)) |
 | `_oarlive.csv` | packet of an oar sensor (about 20 a second per stick) | the oar's angle, feather and tilt at that moment |
+| `_training.csv` | effort of a Training | the program's results: totals and, for every effort and repeat, its length, time, distance, strokes, goals with average and percentage in range, and signal gaps (only for a [Training](#training); it stays on the card and is not uploaded) |
 | `_info.csv` | setting | build, start time, and the detector settings in use, so a session can be replayed exactly |
 | `_imu.csv` | IMU sample (100 Hz) | raw accelerometer and gyro, filtered and unfiltered surge, vertical, threshold, catch / finish flags, GPS speed, and the boat's motion: sway_lin_g (sideways acceleration), oll_deg and yaw_deg (only with raw logging on) |
 
