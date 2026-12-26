@@ -1523,7 +1523,7 @@ void settingText(int row, char* label, size_t ln, char* value, size_t vn) {
             break;
         case S_THEME:
             snprintf(label, ln, "%s", i18n::pick("Theme", "Thema"));
-            snprintf(value, vn, "%s", s.dayTheme ? i18n::pick("DAY", "DAG") : i18n::pick("NIGHT", "NACHT"));
+            snprintf(value, vn, "%s", s.dayTheme ? i18n::pick("LIGHT", "LICHT") : i18n::pick("DARK", "DONKER"));
             break;
         case S_FLIP:
             snprintf(label, ln, "%s", i18n::pick("Rotate screen 180", "Scherm 180 draaien"));
@@ -1589,7 +1589,7 @@ const char* settingButton(int row) {
         if (remote::pairing()) return "...";
         return remote::hasSaved() ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL");
     }
-    if (row == S_THEME) return settings::get().dayTheme ? i18n::pick("DAY", "DAG") : i18n::pick("NIGHT", "NACHT");
+    if (row == S_THEME) return settings::get().dayTheme ? i18n::pick("LIGHT", "LICHT") : i18n::pick("DARK", "DONKER");
     return switchState(row) == 1 ? i18n::pick("ON", "AAN") : i18n::pick("OFF", "UIT");
 }
 
@@ -1639,7 +1639,7 @@ void drawSettingCell(M5Canvas& c, int r, int x0, int cw, int top) {
         iconButton(plusX, icons::Icon::Plus);
     } else if (r == S_THEME) {
         bool day = settings::get().dayTheme;
-        c.drawString(day ? i18n::pick("Day", "Dag") : i18n::pick("Night", "Nacht"), plusX - 24, mid);
+        c.drawString(day ? i18n::pick("Light", "Licht") : i18n::pick("Dark", "Donker"), plusX - 24, mid);
         iconButton(plusX, day ? icons::Icon::Sun : icons::Icon::Moon);
     } else if (r == S_HR || r == S_GPS || r == S_REMOTE || r == S_OARS || r == S_LANG || isPowerRow(r)) {
         int bx = right - SET_TEXT_BTN_W;
@@ -5486,20 +5486,17 @@ void goToScreen(Screen target) {
 constexpr int MENU_SWIPE_PX = 80;
 constexpr int MENU_GAP = overview::GAP;
 constexpr int MENU_TILE_H = overview::TILE_H;
-constexpr int MENU_Q_W = (W - 4 * MENU_GAP) / 3, MENU_Q_H = 100;
-constexpr int MENU_Q_Y = 2 * MENU_GAP + 2 * MENU_TILE_H + MENU_GAP + 8;
-constexpr int MENU_STEP_W = 110;  // the - and + areas of the brightness cell
-enum MenuCell { MC_THEME, MC_BRIGHT, MC_HR, MC_REMOTE, MC_RESTART, MC_POWER, MC_COUNT };
+constexpr int MENU_Q_W = overview::Q_W, MENU_Q_H = overview::Q_H;
+constexpr int MENU_STEP_W = overview::STEP_W;  // the - and + areas of the brightness cell
+enum MenuCell { MC_THEME = overview::CellTheme, MC_BRIGHT, MC_HR, MC_REMOTE, MC_RESTART, MC_POWER, MC_COUNT };
+static_assert(MC_COUNT == overview::CELLS, "the quick cells drawn by overview.h are the ones tapped here");
 Cache menuCache;
 bool menuSwipe = false;  // the touch in progress is a menu swipe
 bool swallowTap = false;  // ... and its release must not count as a tap
 
 void menuTileRect(int k, int count, int& x, int& y, int& width) { overview::tileRect(k, count, x, y, width); }
 
-void menuCellRect(int j, int& x, int& y) {
-    x = MENU_GAP + (j % 3) * (MENU_Q_W + MENU_GAP);
-    y = MENU_Q_Y + (j / 3) * (MENU_Q_H + MENU_GAP);
-}
+void menuCellRect(int j, int& x, int& y) { overview::cellRect(j, x, y); }
 
 void openMenu() {
     if (race.open || menuOpen || oarcontrolui::locked()) return;
@@ -5538,74 +5535,9 @@ void drawMenu() {
     overview::drawTiles(c, Palette{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok},
                         tiles, n, screen);
 
-    // Two lines per quick cell: a small title, then the value or the action.
-    auto cell = [&](int j, const char* title, const char* value, uint16_t fill, uint16_t color) {
-        int x, y;
-        menuCellRect(j, x, y);
-        c.fillRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, fill);
-        c.drawRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, th->dim);
-        c.setClipRect(x + 8, y, MENU_Q_W - 16, MENU_Q_H);
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextColor(color == th->btnText ? th->label : color);
-        c.setTextDatum(top_left);
-        c.drawString(title, x + 20, y + 12);
-        c.setFont(&fonts::FreeSansBold18pt7b);
-        c.setTextColor(color);
-        c.setTextDatum(middle_left);
-        c.drawString(value, x + 20, y + 66);
-        c.clearClipRect();
-        press::outline(c, x, y, MENU_Q_W, MENU_Q_H, 18);
-    };
-
-    cell(MC_THEME, i18n::pick("THEME", "THEMA"),
-         s.dayTheme ? i18n::pick("DAY", "DAG") : i18n::pick("NIGHT", "NACHT"), th->btn, th->btnText);
-
-    {  // brightness: - value +
-        int x, y;
-        menuCellRect(MC_BRIGHT, x, y);
-        c.fillRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, th->btn);
-        c.drawRoundRect(x, y, MENU_Q_W, MENU_Q_H, 18, th->dim);
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextColor(th->label);
-        c.setTextDatum(top_center);
-        c.drawString(i18n::pick("BRIGHTNESS", "HELDERHEID"), x + MENU_Q_W / 2, y + 12);
-        char pct[8];
-        snprintf(pct, sizeof(pct), "%d%%", s.brightness * 100 / 255);
-        c.setFont(&fonts::FreeSansBold18pt7b);
-        c.setTextColor(th->btnText);
-        c.setTextDatum(middle_center);
-        c.drawString(pct, x + MENU_Q_W / 2, y + 66);
-        for (int side = 0; side < 2; side++) {
-            int bx = side == 0 ? x + 10 : x + MENU_Q_W - 10 - (MENU_STEP_W - 20);
-            c.fillRoundRect(bx, y + 10, MENU_STEP_W - 20, MENU_Q_H - 20, 14, th->bg);
-            c.drawRoundRect(bx, y + 10, MENU_STEP_W - 20, MENU_Q_H - 20, 14, th->dim);
-            c.setFont(&fonts::FreeSansBold24pt7b);
-            c.setTextColor(th->btnText);
-            c.drawString(side == 0 ? "-" : "+", bx + (MENU_STEP_W - 20) / 2, y + MENU_Q_H / 2);
-            press::outline(c, bx, y + 10, MENU_STEP_W - 20, MENU_Q_H - 20, 14);
-        }
-    }
-
-    char title[48];
-    snprintf(title, sizeof(title), i18n::pick("HEART RATE: %s", "HARTSLAG: %s"),
-             hr::pairing() ? i18n::pick("scanning", "scannen")
-                           : hr::hasSaved() ? hrName : i18n::pick("not paired", "niet gekoppeld"));
-    cell(MC_HR, title, hr::pairing() ? "..." : hr::hasSaved() ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL"),
-         th->btn, th->btnText);
-
-    snprintf(title, sizeof(title), i18n::pick("SHELLY BUTTON: %s", "SHELLY-KNOP: %s"),
-             remote::pairing() ? i18n::pick("press it", "druk knop")
-                               : remote::hasSaved() ? remName : i18n::pick("not paired", "niet gekoppeld"));
-    cell(MC_REMOTE, title, remote::pairing() ? "..." : remote::hasSaved() ? i18n::pick("FORGET", "VERGEET") : i18n::pick("PAIR", "KOPPEL"),
-         th->btn, th->btnText);
-
-    bool ra = powerArmed(S_RESTART), pa = powerArmed(S_POWEROFF);
-    cell(MC_RESTART, i18n::pick("RESTART", "HERSTART"),
-         ra ? i18n::pick("CONFIRM", "BEVESTIG") : i18n::pick("TAP TWICE", "TIK 2X"),
-         ra ? th->warn : th->btn, ra ? th->bg : th->btnText);
-    cell(MC_POWER, i18n::pick("POWER OFF", "UITSCHAKELEN"),
-         pa ? i18n::pick("CONFIRM", "BEVESTIG") : i18n::pick("TAP TWICE", "TIK 2X"),
-         pa ? th->warn : th->btn, pa ? th->bg : th->btnText);
+    overview::Quick q = {s.dayTheme != 0, s.brightness * 100 / 255, hr::pairing(), hr::hasSaved(), remote::pairing(),
+                         remote::hasSaved(), hrName, remName, powerArmed(S_RESTART), powerArmed(S_POWEROFF)};
+    overview::drawQuick(c, Palette{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok}, q);
 
     fb::push(c, 0, BAR_H);
 }

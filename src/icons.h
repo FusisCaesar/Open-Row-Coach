@@ -7,7 +7,7 @@ namespace icons {
 
 enum class Icon {
     Pencil, Trash, Download, Upload, Refresh, Check, Plus, Minus, Sun, Moon, Compass, BoatBow, BoatHead, Locate,
-    Copy, Route
+    Copy, Route, Home, MapPin, Gauge, StrokeCurve, Crew, Chart, List, Stopwatch, Gear, Heart, Fob, Power
 };
 
 // Draws `icon` centred on (cx, cy) inside a box of size x size; `bg` is the colour behind it

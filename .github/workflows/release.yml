@@ -163,7 +163,12 @@ jobs:
         with:
           fail_on_unmatched_files: true
           body: |
-            **Camera fix:** Update the tablet to restore the built-in camera, which could show "Camera not available" in v1.20.0. StickS3 sensors do not need updating for this fix.
+            ## New in v1.21.0
+
+            - **Training mode:** Swipe down and open **Training**. Pick or build a program or a single exercise, choose **3, 5 or 10** lead-in strokes, then arm. The tablet counts you in, shows the target while you row, times recoveries and stops the recording after the last effort.
+            - **History:** Finished and stopped trainings are saved with the recording. Open **Training → History** to review earlier results.
+
+            These changes are on the tablet. StickS3 sensors do not need an update for Training. The v1.20.1 camera fix is included.
 
             **Calibration via USB:** Choose **Oar sensor (StickS3 Calibration)** in the [web installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Back up any recordings first. Leave **Erase device** unchecked to retain the stick's link and settings. If you see **CAL PREP**, follow the storage instructions on the installer page.
 
