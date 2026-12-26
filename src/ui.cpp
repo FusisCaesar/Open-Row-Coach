@@ -47,6 +47,8 @@
 #include "target_eta.h"
 #include "targets.h"
 #include "track.h"
+#include "training_session.h"
+#include "training_ui.h"
 
 namespace ui {
 
@@ -686,6 +688,13 @@ void drawButtons(const metrics::View& v) {
     }
     if (screen == Screen::Maps) {
         drawMapsButtons();
+        return;
+    }
+    if (screen == Screen::Training) {
+        for (int i = 0; i < BTN_COUNT; ++i) {
+            trainingui::Button b = trainingui::button(i);
+            drawButton(i, b.label, b.enabled, b.lit, b.confirm && pending.armed(Action::Stop, millis(), b.id));
+        }
         return;
     }
     if (oarcontrolui::locked()) {
@@ -3358,6 +3367,7 @@ void setScreen(Screen next) {
         if (!mapjob::busy() && !cloud::busy() && !net::setupActive()) net::disconnect();
     }
     if (screen == Screen::Sessions) sessionsui::leave();
+    if (screen == Screen::Training) trainingui::leave();
     if (screen == Screen::Settings) {
         stravaPage = StravaPage::Closed;
         leaveWifiTab();
@@ -3367,6 +3377,7 @@ void setScreen(Screen next) {
     if (screen == Screen::OarSeats && oarBack == Screen::Crew) enterSeatSetup();
     if (screen == Screen::Settings && settingsTab == TAB_WIFI) enterWifiTab();
     if (screen == Screen::Sessions) sessionsui::enter();
+    if (screen == Screen::Training) trainingui::enter();
     if (screen == Screen::Maps) {
         mapsui::enter();
         net::cancelDisconnect();
@@ -5448,6 +5459,11 @@ bool backFromOverlay() {
         setScreen(Screen::Map);
         return true;
     }
+    if (screen == Screen::Training) {
+        // A stray remote click must not hide the guidance of a running training.
+        if (!trainingui::live() && !trainingui::back()) setScreen(Screen::Home);
+        return true;
+    }
     return false;
 }
 
@@ -5494,12 +5510,13 @@ const char* menuScreenName(Screen sc) {
         case Screen::Plot: return i18n::pick("PLOT", "GRAFIEK");
         case Screen::Settings: return i18n::pick("SETTINGS", "INSTELLINGEN");
         case Screen::Sessions: return i18n::pick("SESSIONS", "SESSIES");
+        case Screen::Training: return i18n::pick("TRAINING", "TRAINING");
         default: return "";
     }
 }
 
 void menuTileRect(int k, int count, int& x, int& y, int& width) {
-    int columns = count <= 4 ? 2 : 4;
+    int columns = navigation::menuColumns(count);
     width = (W - (columns + 1) * MENU_GAP) / columns;
     x = MENU_GAP + (k % columns) * (width + MENU_GAP);
     y = MENU_GAP + (k / columns) * (MENU_TILE_H + MENU_GAP);
@@ -5879,6 +5896,25 @@ void onTap(int x, int y) {
         forceRedraw = true;
         return;
     }
+    if (screen == Screen::Training) {
+        if (y < BTN_Y) {
+            trainingui::tap(x, y);
+            forceRedraw = true;
+            return;
+        }
+        int button = x / BTN_W;
+        trainingui::Button b = trainingui::button(button);
+        if (!b.enabled) return;
+        if (button == 4) {
+            if (!trainingui::back()) setScreen(Screen::Home);
+            forceRedraw = true;
+            return;
+        }
+        if (b.confirm && !pending.confirm(previous, Action::Stop, millis(), b.id)) return;
+        trainingui::buttonTap(button);
+        forceRedraw = true;
+        return;
+    }
     metrics::View v = metrics::view();
     if (screen == Screen::Map && mapsButtonShown() && x >= MAPS_BTN_X && x < MAPS_BTN_X + MAPS_BTN_W &&
         y >= FULL_CAM_Y + MAPS_BTN_Y && y < FULL_CAM_Y + MAPS_BTN_Y + MAPS_BTN_H) {
@@ -5931,7 +5967,10 @@ void onTap(int x, int y) {
                 if (v.state != State::Running) metrics::start();
                 else if (pending.confirm(previous, Action::Stop, millis(), v.session)) metrics::stop();
                 break;
-            case 1: metrics::lap(); break;
+            case 1:
+                if (training::session::ownsSession()) showHint(i18n::pick("Training sets the laps itself", "Training zet de rondes zelf"));
+                else metrics::lap();
+                break;
             case 2:
                 if (v.state == State::Stopped && pending.confirm(previous, Action::Reset, millis()))
                     metrics::reset();
@@ -6012,6 +6051,7 @@ void applySettings(bool full) {
     Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
     mapsui::setColors(pal);
     sessionsui::setColors(pal);
+    trainingui::setColors(pal);
     if (full) {
         M5.Display.setRotation(s.flip ? 1 : 3);
         clearScreen();
@@ -6032,6 +6072,9 @@ void dragStart(int x, int y) {
     } else if (screen == Screen::Sessions) {
         dragKind = DragKind::Lists;
         sessionsui::dragStart(x, y);
+    } else if (screen == Screen::Training) {
+        dragKind = DragKind::Lists;
+        trainingui::dragStart(x, y);
     } else if (wifiListShown() && y >= BAR_H + wifiListTop()) {
         dragKind = DragKind::Wifi;
         wifiDragY = y;
@@ -6099,6 +6142,7 @@ void dragMove(int x, int y) {
     }
     if (dragKind == DragKind::Lists) {
         if (screen == Screen::Maps) mapsui::dragMove(x, y);
+        else if (screen == Screen::Training) trainingui::dragMove(x, y);
         else sessionsui::dragMove(x, y);
         return;
     }
@@ -6127,6 +6171,7 @@ void dragMove(int x, int y) {
 void dragEnd(int x, int y) {
     if (dragKind == DragKind::Lists) {
         if (screen == Screen::Maps) mapsui::dragEnd(x, y);
+        else if (screen == Screen::Training) trainingui::dragEnd(x, y);
         else sessionsui::dragEnd(x, y);
     } else if (dragKind == DragKind::Map) {
         dragMove(x, y);
@@ -6168,7 +6213,8 @@ void handleDrag(const m5::touch_detail_t& t) {
     bool wifiList = wifiListShown();
     bool tgtList = screen == Screen::Targets;
     bool segList = screen == Screen::Segments;
-    if (screen != Screen::Maps && screen != Screen::Sessions && !mapFullShown() && !wifiList && !tgtList && !segList)
+    if (screen != Screen::Maps && screen != Screen::Sessions && screen != Screen::Training && !mapFullShown() &&
+        !wifiList && !tgtList && !segList)
         return;
     if (t.isPressed()) {
         if (!dragging && (abs(t.distanceX()) > 12 || abs(t.distanceY()) > 12)) {
@@ -6194,7 +6240,7 @@ void updateFeedback(int x, int y, bool down, bool clicked, bool swipe) {
         } else if (point.y >= CONTENT_H) {
             btnCache[point.x / BTN_W].text[0] = '\0';
             lastFrame = millis() - cfg::UI_FRAME_MS;
-        } else if (menuOpen || screen == Screen::Settings || screen == Screen::Sessions ||
+        } else if (menuOpen || screen == Screen::Settings || screen == Screen::Sessions || screen == Screen::Training ||
                    screen == Screen::Maps || screen == Screen::Crew || screen == Screen::OarSeats ||
                    screen == Screen::Segments || screen == Screen::Targets) {
             forceRedraw = true;
@@ -6254,6 +6300,7 @@ void begin() {
     startMapTask();
     mapsui::begin(0, BAR_H, W, BTN_Y - BAR_H);
     sessionsui::begin(0, BAR_H, W, BTN_Y - BAR_H);
+    trainingui::begin(0, BAR_H, W, BTN_Y - BAR_H);
     applySettings(false);
 }
 
@@ -6269,7 +6316,8 @@ void drag(int x0, int y0, int x1, int y1) {
     if (startup::active() && !wifiList) return;
     bool tgtList = screen == Screen::Targets;
     bool segList = screen == Screen::Segments;
-    if (screen != Screen::Maps && screen != Screen::Sessions && !mapFullShown() && !wifiList && !tgtList && !segList)
+    if (screen != Screen::Maps && screen != Screen::Sessions && screen != Screen::Training && !mapFullShown() &&
+        !wifiList && !tgtList && !segList)
         return;
     dragStart(x0, y0);
     for (int i = 1; i <= 8; i++) dragMove(x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8);
@@ -6490,6 +6538,7 @@ void loop() {
     drawMapContent();
     if (!modalOpen() && screen == Screen::Maps) mapsui::draw(forceRedraw);
     if (!modalOpen() && screen == Screen::Sessions) sessionsui::draw(forceRedraw);
+    if (!modalOpen() && screen == Screen::Training) trainingui::draw(forceRedraw);
 
     // Selection alone still updates the navigation tiles. Only a fresh,
     // confirmed approach can turn that crossing into a race.
@@ -6538,6 +6587,7 @@ void loop() {
             case Screen::Plot: drawPlot(v); break;
             case Screen::Settings: drawSettings(); break;
             case Screen::Sessions:
+            case Screen::Training:
             case Screen::Maps: break;
             case Screen::Gps: drawGps(); break;
             case Screen::Targets: drawTargets(); break;
