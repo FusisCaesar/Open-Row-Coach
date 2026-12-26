@@ -881,11 +881,12 @@ recoveries and stops the recording by itself. No taps during the piece.
 
 1. **Open it.** Swipe down and tap **Training**. It is in the overview in both
    modes and is not part of the arrow cycle.
-2. **Pick or build.** The list shows **My programs**, **Example programs** and
-   single exercises to start on their own (**My exercises** and examples).
-   **NEW PROGRAM** opens the editor, **NEW EXERCISE** saves a reusable
-   exercise. Tap a program to preview it. The copy icon saves an example to
-   **My programs**; **EDIT** opens one of yours, or edits a copy of an example.
+2. **Pick or build.** The screen has three tabs. **Programs** lists
+   **My programs** and **Example programs**; tap one to preview it. The copy
+   icon saves an example to your own list, and **EDIT** opens one of yours or
+   edits a copy of an example. **Exercises** lists your exercises and the
+   examples; tap one to start it on its own. **New** has a card each for a
+   new program and a new exercise.
 3. **Preview and lead-in.** The preview lists every step, repeat and recovery
    with the number of efforts. Choose **3, 5 or 10** lead-in strokes, then tap
    **ARM**. This starts one recording; rowing is not needed yet.
@@ -910,7 +911,9 @@ recoveries and stops the recording by itself. No taps during the piece.
 
 **Exercises and programs.** An exercise has one length (metres, strokes or
 `mm:ss`), a primary target range (split per 500 m, stroke rate, metres per
-stroke or heart rate) and an optional second target. A program is a list of
+stroke or heart rate) and an optional second target. The exercise editor has
+the tabs **Length**, **Goal** and **Secondary goal**; a step inside a program
+adds a **Repeats** tab for repeats and recovery. A program is a list of
 steps with a repeat count for each and a recovery **between repeats** and a
 recovery **before the next step**. One level of repeated **groups** is
 supported. No rest is added after the last effort. Steps can be added, edited,
