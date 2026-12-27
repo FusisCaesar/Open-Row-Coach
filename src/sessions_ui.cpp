@@ -15,6 +15,7 @@
 #include "map_data.h"
 #include "map_view.h"
 #include "net.h"
+#include "ota.h"
 #include "press_feedback.h"
 #include "recordings.h"
 #include "review.h"
@@ -31,6 +32,7 @@ constexpr int REV_MAP_W = 760;
 constexpr uint32_t FRAME_MS = 100;
 
 int X0, Y0, W, H;
+int pageH = 0;
 M5Canvas cv(&M5.Display);
 Palette c;
 bool dirty = true;
@@ -50,6 +52,9 @@ int editNumber = 0;
 bool bulkOpen = false;
 bool bulkStopping = false;
 bool cleanupOpen = false;
+bool startupHost = false;
+bool startupHome = false;
+bool startupFromUpload = false;
 bool cleaning = false;
 int cleanMode = 0;  // 0 = short sessions, 1 = already uploaded
 int cleanNums[recordings::MAX_SESSIONS];
@@ -151,6 +156,17 @@ void drawHeader() {
     else if (reviewNumber >= 0) snprintf(title, sizeof(title), "%s", i18n::pick("SESSION", "SESSIE"));
     else snprintf(title, sizeof(title), i18n::pick("RECORDINGS (%d)", "OPNAMES (%d)"), recordings::count());
     cv.drawString(title, 20, HEADER_H / 2);
+    if (startupHost && ota::updateAvailable()) {
+        char ver[24], pill[40];
+        ota::availableVersion(ver, sizeof(ver));
+        snprintf(pill, sizeof(pill), "Update v%s", ver);
+        cv.fillRoundRect(W - 250, 8, 230, 36, 10, c.accent);
+        cv.setTextDatum(middle_center);
+        cv.setTextColor(c.bg);
+        cv.drawString(pill, W - 135, HEADER_H / 2);
+        cv.setTextDatum(middle_left);
+        cv.setTextColor(c.label);
+    }
     if (stravaOpen) return;
 
     int upNum = cloud::uploadingNumber();
@@ -845,6 +861,8 @@ void drawBulkBtn(Rect r, const char* text, bool primary, bool enabled) {
     cv.drawString(text, r.x + r.w / 2, r.y + r.h / 2);
 }
 
+void countCleanup(int& shorts, int& uploaded);
+
 void drawBulk() {
     cv.fillRect(0, HEADER_H, W, bodyH(), c.bg);
     chipCount = 0;
@@ -1016,8 +1034,17 @@ void drawBulk() {
     // Bottom action bar
     cv.fillRect(0, bottomY - 10, W, H - (bottomY - 10), c.bg);
     cv.drawFastHLine(0, bottomY - 10, W, c.dim);
-    drawBulkBtn({24, bottomY, 160, 56}, i18n::pick("BACK", "TERUG"), false, true);
-    drawBulkBtn({200, bottomY, 180, 56}, i18n::pick("REFRESH", "VERVERS"), false, !busy);
+    if (startupHost) {
+        drawBulkBtn({24, bottomY, 200, 56}, i18n::pick("GO TO HOME", "NAAR HOME"), false, true);
+        drawBulkBtn({240, bottomY, 180, 56}, i18n::pick("REFRESH", "VERVERS"), false, !busy);
+        int shorts = 0, uploaded = 0;
+        countCleanup(shorts, uploaded);
+        if (shorts || uploaded)
+            drawBulkBtn({436, bottomY, 200, 56}, i18n::pick("CLEANUP", "OPRUIMEN"), false, !busy && !cleaning);
+    } else {
+        drawBulkBtn({24, bottomY, 160, 56}, i18n::pick("BACK", "TERUG"), false, true);
+        drawBulkBtn({200, bottomY, 180, 56}, i18n::pick("REFRESH", "VERVERS"), false, !busy);
+    }
     if (upNum >= 0) {
         drawBulkBtn({W - 304, bottomY, 280, 56},
                     bulkStopping ? i18n::pick("STOPPING...", "STOPPEN...")
@@ -1033,13 +1060,27 @@ void drawBulk() {
 
 void tapBulk(int x, int y) {
     const int bottomY = H - 78;
-    Rect backR = {24, bottomY, 160, 56};
-    Rect refreshR = {200, bottomY, 180, 56};
+    Rect backR = startupHost ? Rect{24, bottomY, 200, 56} : Rect{24, bottomY, 160, 56};
+    Rect refreshR = startupHost ? Rect{240, bottomY, 180, 56} : Rect{200, bottomY, 180, 56};
+    Rect cleanupR = {436, bottomY, 200, 56};
     Rect uploadR = {W - 304, bottomY, 280, 56};
 
     if (backR.hit(x, y)) {
         bulkOpen = false;
+        if (startupHost) startupHome = true;
         dirty = true;
+        return;
+    }
+    if (startupHost && cleanupR.hit(x, y)) {
+        int shorts = 0, uploaded = 0;
+        countCleanup(shorts, uploaded);
+        if ((shorts || uploaded) && !cloud::busy() && !cleaning) {
+            bulkOpen = false;
+            cleanupOpen = true;
+            startupFromUpload = true;
+            cleanAsk = CleanAsk::None;
+            dirty = true;
+        }
         return;
     }
     if (refreshR.hit(x, y)) {
@@ -1213,6 +1254,13 @@ void drawCleanup() {
                                  "Stop de opname voordat je opruimt."),
                       40, HEADER_H + 290);
     }
+    if (startupHost) {
+        cv.fillRect(0, bottomY - 10, W, H - (bottomY - 10), c.bg);
+        cv.drawFastHLine(0, bottomY - 10, W, c.dim);
+        drawBulkBtn({24, bottomY, 200, 56},
+                    startupFromUpload ? i18n::pick("BACK", "TERUG") : i18n::pick("GO TO HOME", "NAAR HOME"),
+                    false, true);
+    }
 }
 
 void tapCleanup(int x, int y) {
@@ -1240,6 +1288,17 @@ void tapCleanup(int x, int y) {
     if (Rect{680, HEADER_H + 120, 560, 88}.hit(x, y) && uploaded > 0 && !cloud::busy() && !logger::sessionOpen()) {
         cleanAsk = CleanAsk::Uploaded;
         dirty = true;
+        return;
+    }
+    if (startupHost && Rect{24, bottomY, 200, 56}.hit(x, y)) {
+        cleanupOpen = false;
+        if (startupFromUpload) {
+            bulkOpen = true;
+            startupFromUpload = false;
+        } else {
+            startupHome = true;
+        }
+        dirty = true;
     }
 }
 
@@ -1254,8 +1313,18 @@ uint32_t signature() {
 
 }  // namespace
 
+void fitCanvas(int h) {
+    if (H == h && cv.width() == W && cv.height() == h) return;
+    cv.deleteSprite();
+    H = h;
+    cv.setColorDepth(16);
+    cv.setPsram(true);
+    cv.createSprite(W, H);
+}
+
 void begin(int x, int y, int w, int h) {
     X0 = x, Y0 = y, W = w, H = h;
+    pageH = h;
     cv.setColorDepth(16);
     cv.setPsram(true);
     cv.createSprite(W, H);
@@ -1340,6 +1409,89 @@ void openCleanup() {
     recordings::scan();
     if (cloud::isSignedIn() && !cloud::busy() && (net::connected() || net::hasStoredNetwork())) cloud::checkSessions();
     dirty = true;
+}
+
+void enterStartup(const Palette& colors, bool uploadFirst) {
+    setColors(colors);
+    recordings::scan();
+    // Startup has no bottom menu, so the shared pages use the rest of the screen.
+    fitCanvas(M5.Display.height() - Y0);
+    startupHost = true;
+    startupHome = false;
+    startupFromUpload = false;
+    bulkStopping = false;
+    pickReady = false;
+    bulkScroll = 0;
+    pendingN = 0;
+    cleaning = false;
+    cleanAsk = CleanAsk::None;
+    cleanupOpen = !uploadFirst;
+    bulkOpen = uploadFirst;
+    if (uploadFirst) cloud::checkSessions();
+    else if (cloud::isSignedIn() && !cloud::busy() && (net::connected() || net::hasStoredNetwork())) cloud::checkSessions();
+    dirty = true;
+}
+
+void leaveStartup() {
+    startupHost = false;
+    startupHome = false;
+    startupFromUpload = false;
+    bulkOpen = false;
+    cleanupOpen = false;
+    cleaning = false;
+    cleanAsk = CleanAsk::None;
+    if (pageH) fitCanvas(pageH);
+}
+
+bool startupOpen() { return startupHost && (bulkOpen || cleanupOpen || cleaning); }
+bool startupScrollable() { return startupHost && bulkOpen; }
+bool startupCleaning() { return startupHost && cleaning; }
+
+void drawStartup(bool force) {
+    if (!startupHost) return;
+    stepCleanup();
+    uint32_t sig = signature();
+    if (!force && !dirty && sig == lastSig) return;
+    if (!force && millis() - lastDraw < FRAME_MS) return;
+    lastDraw = millis();
+    lastSig = sig;
+    dirty = false;
+    drawHeader();
+    if (bulkOpen) drawBulk();
+    else if (cleanupOpen || cleaning) drawCleanup();
+    fb::push(cv, X0, Y0);
+}
+
+void tapStartup(int x, int y) {
+    if (!startupHost) return;
+    if (bulkOpen) tapBulk(x, y);
+    else if (cleanupOpen || cleaning) tapCleanup(x, y);
+}
+
+void dragStartupStart(int x, int y) {
+    dragX0 = x;
+    dragY0 = y;
+    drag = startupScrollable() && y >= HEADER_H ? Drag::Scroll : Drag::None;
+    scrollStart = bulkScroll;
+}
+
+void dragStartupMove(int x, int y) {
+    (void)x;
+    if (drag != Drag::Scroll) return;
+    bulkScroll = std::max(0, std::min(bulkMaxScroll, scrollStart - (y - dragY0)));
+    dirty = true;
+}
+
+void dragStartupEnd(int x, int y) {
+    dragStartupMove(x, y);
+    drag = Drag::None;
+    dirty = true;
+}
+
+bool takeStartupHome() {
+    bool home = startupHome;
+    startupHome = false;
+    return home;
 }
 
 void reload() {

@@ -112,9 +112,15 @@ jobs:
                   "size": len(raw),
                   "sha256": hashlib.sha256(raw).hexdigest(),
               }
+          notes = json.loads((Path("web") / "notes.json").read_text(encoding="utf-8"))
+          notes["version"] = version
+          (Path("web") / "notes.json").write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8")
+          ota["notes"] = {"en": notes["en"], "nl": notes["nl"]}
           (Path("web") / "ota.json").write_text(json.dumps(ota, indent=2) + "\n", encoding="utf-8")
           print(f"Stamped {version}")
           PY
+          python tools/release_notes.py
+          python tools/release_notes.py --github-body "${{ github.ref_type == 'tag' && github.ref_name || github.sha }}" "${{ github.sha }}" "${{ github.repository }}" > web/release-body.md
           python tests/test_installer.py
 
       - uses: actions/upload-artifact@v4
@@ -162,32 +168,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           fail_on_unmatched_files: true
-          body: |
-            ## New in v1.21.4
-
-            - **Status bar:** The clock is large and bold on the left. GPS is an icon on the right with the other status icons; tap it for diagnostics.
-            - **Home:** TRAINING opens Training while idle. During a session the second button is LAP. OARS opens Crew when there is nothing to reset.
-            - **Map:** MAPS and SEGMENTS are on the bottom buttons. SEGMENTS includes a TARGETS tab.
-            - **Crew:** BOAT, SEATS and SENSORS are on the bottom buttons. During a session the side badges show the 500 m split and stroke rate in a large font.
-            - **Sessions:** UPLOAD lets you choose all or specific sessions. CLEANUP removes short recordings or sessions already uploaded. RELOAD refreshes the list.
-
-            Update the tablet from Settings → System, or use the [USB installer](https://fusiscaesar.github.io/Open-Row-Coach/) and leave **Erase device** unchecked to keep your settings. StickS3 sensors do not need an update.
-
-            **Calibration via USB:** Choose **Oar sensor (StickS3 Calibration)** in the [web installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Back up any recordings first. Leave **Erase device** unchecked to retain the stick's link and settings. If you see **CAL PREP**, follow the storage instructions on the installer page.
-
-            **Oar sensors (experimental):** Sticks older than v1.19.0 still broadcast rowing data but need a one-time USB update from the [installer](https://fusiscaesar.github.io/Open-Row-Coach/) to enable management. In Settings → Oar sensors, select the seat and side, then Management to link the stick, change its broadcast rate or confirm power-off.
-
-            Standard sticks can receive newer signed releases from the tablet's SD card. Calibration sticks support remote recording controls but remain USB-only for updates. See the [management guide](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README.md#manage-sticks-from-the-tab5) and [hardware checks](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/oar-bench.md) before use.
-
-            Factory images:
-
-            - `tab5.factory.bin` is the original OpenRowCoach hardware (chip revision below 300), the tested build.
-            - `tab5x.factory.bin` is the newer OpenRowCoach (chip revision 300 and above). It has not been run on hardware.
-            - `sticks3.factory.bin` is the experimental oar sensor for the M5Stack StickS3.
-            - `sticks3_cal.factory.bin` is the optional StickS3 calibration recorder. Flash over USB at `0x0` only. It replaces the second OTA slot and SPIFFS with recording space. Back up recordings before switching builds. Factory flashing clears pairing and settings.
-
-            Built from `${{ github.sha }}`. The installer site at
-            https://fusiscaesar.github.io/Open-Row-Coach/ is deployed from the same build.
+          body_path: web/release-body.md
           files: |
             web/firmware/tab5.factory.bin
             web/firmware/tab5x.factory.bin

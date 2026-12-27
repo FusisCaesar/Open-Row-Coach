@@ -1,0 +1,13 @@
+{
+  "version": "dev",
+  "en": [
+    "The tablet shows what changed before an update and once after restart.",
+    "Startup upload uses the same session, team, boat and rower choices.",
+    "Startup cleanup can remove short sessions or sessions already uploaded."
+  ],
+  "nl": [
+    "De tablet toont wijzigingen voor een update en een keer na de herstart.",
+    "Upload bij opstarten gebruikt dezelfde sessie-, ploeg-, boot- en roeikeuze.",
+    "Opruimen bij opstarten verwijdert korte of al geuploade sessies."
+  ]
+}

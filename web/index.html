@@ -92,6 +92,11 @@
   <body>
     <main>
       <h1>Install OpenRowCoach</h1>
+      <section id="whats-new" hidden>
+        <h2>What changed</h2>
+        <p class="lead" id="whats-new-version"></p>
+        <ul id="whats-new-list"></ul>
+      </section>
       <p class="lead">
         Use Chrome or Edge on a computer, and a USB-C cable that carries data.
         Connect one device at a time. Choose your tablet below or
@@ -168,5 +173,20 @@
         <a href="https://github.com/FusisCaesar/Open-Row-Coach#using-it">project readme</a>.
       </p>
     </main>
+    <script>
+      fetch("notes.json").then((response) => response.ok ? response.json() : null).then((notes) => {
+        if (!notes || !Array.isArray(notes.en) || !notes.en.length) return;
+        const section = document.getElementById("whats-new");
+        const version = document.getElementById("whats-new-version");
+        const list = document.getElementById("whats-new-list");
+        version.textContent = notes.version && notes.version !== "dev" ? "Version " + notes.version : "";
+        for (const line of notes.en) {
+          const item = document.createElement("li");
+          item.textContent = line;
+          list.appendChild(item);
+        }
+        section.hidden = false;
+      }).catch(() => {});
+    </script>
   </body>
 </html>

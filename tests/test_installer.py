@@ -10,6 +10,10 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 class InstallerTest(unittest.TestCase):
     def test_installer_variants(self):
         page = (WEB / "index.html").read_text(encoding="utf-8")
+        notes = json.loads((WEB / "notes.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(notes["en"]), len(notes["nl"]))
+        self.assertTrue(notes["en"])
+        self.assertIn("notes.json", page)
         staged = (WEB / "ota.json").exists()
         if staged:
             version = json.loads((WEB / "ota.json").read_text())["version"]
@@ -33,6 +37,9 @@ class InstallerTest(unittest.TestCase):
                 if not staged:
                     continue
                 self.assertEqual(manifest["version"], version)
+                ota = json.loads((WEB / "ota.json").read_text(encoding="utf-8"))
+                self.assertEqual(ota["notes"]["en"], notes["en"])
+                self.assertEqual(ota["notes"]["nl"], notes["nl"])
                 factory = (WEB / f"{prefix}.factory.bin").read_bytes()
                 for part in build["parts"]:
                     data = (WEB / part["path"]).read_bytes()
