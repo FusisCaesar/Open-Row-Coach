@@ -19,6 +19,9 @@ bool reviewing();
 bool editing();
 // Closes the review or the rename keyboard.
 void back();
+void openUpload();
+void openCleanup();
+void reload();
 
 // Screen coordinates. A tap is a touch without movement; drags scroll the list or pan the map.
 void tap(int x, int y);

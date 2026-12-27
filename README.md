@@ -119,7 +119,7 @@ sensor updates. Do not distribute a development build as the USB bootstrap.
 
 ### Tablet status and firmware recovery
 
-The header shows Bluetooth, Wi-Fi, heart rate, the remote button and battery,
+The header shows GPS, Bluetooth, Wi-Fi, heart rate, the remote button and battery,
 including during setup. **Listen** means the tablet is listening for the saved
 button's broadcasts, not that it has a connection to the button. While Wi-Fi
 owns the radio, the tablet pauses scanning and disconnects heart rate without
@@ -177,12 +177,13 @@ analysis app are kept. Cleanup works offline.
 
 The arrows at the bottom right cycle through the screens in your chosen mode.
 In Standard the order is Home, Map, Sessions, then Home again. In both modes,
-**Settings** and **Training** open only from the swipe-down menu. Tap **BACK** to return.
+**Training** also opens from **TRAINING** on Home while no session is running.
+**Settings** opens from the swipe-down menu. Tap **BACK** to return.
 **Maps** is opened with **MAPS**
-on the Map screen between sessions. **GPS diagnostics** opens from the GPS status in the centre of the top bar, or
-from **OPEN** on Settings → Sensors. **TARGETS** and **SEGMENTS** on the map
-open those lists. **BACK** returns to the screen you came from. Maps, GPS
-diagnostics, the target list, the segment list and the oar seat list are not part of the cycle.
+under the Map screen between sessions. **GPS diagnostics** opens from the GPS icon in the top bar, or
+from **OPEN** on Settings → Sensors. **SEGMENTS** under the map opens the
+course list, with a **TARGETS** tab for the target list. **BACK** returns to the screen you came from. Maps, GPS
+diagnostics, the course list and the oar seat list are not part of the cycle.
 
 | Screen | Content |
 | --- | --- |
@@ -193,7 +194,7 @@ diagnostics, the target list, the segment list and the oar seat list are not par
 | Crew | experimental: oar angle and catch / finish timing of every seat against the stroke seat (only with oar sensors paired) |
 | Plot | last 6 s of surge acceleration with catch, finish and threshold; IMU diagnostics |
 | Settings | **STROKE**, **DISPLAY**, **SENSORS**, **WIFI**, **ACCOUNT** and **SYSTEM** tabs |
-| Sessions | recordings on the card: review, rename, delete |
+| Sessions | recordings on the card: review, rename, delete, upload and cleanup |
 | Training | hands-free programs: lead-in countdown, targets, recovery and a result for every effort (see [Training](#training)) |
 | Maps | download a library water, draw an area, or manage maps on the card |
 
@@ -204,6 +205,14 @@ session, tap **STOP**, then tap the red **CONFIRM** button in the same spot
 within four seconds. **RESET** works the same way, only while stopped. A tap
 elsewhere cancels the pending confirmation and acts on the new tap as usual.
 
+On the Map screen, **MAPS** and **SEGMENTS** take the second and third buttons.
+On Home, the second button is **LAP** during a session and **TRAINING** otherwise.
+The third button is **RESET** after a stop, and **OARS** when there is nothing
+to reset and oar sensors are paired. **OARS** opens the Crew screen.
+On Crew, **BOAT** opens the boat picker, **SEATS** opens seat setup, and
+**SENSORS** opens the advanced sensor list. On Sessions, **UPLOAD** opens the
+upload picker, **CLEANUP** removes short or already uploaded recordings from
+the card, and **RELOAD** refreshes the list. **START** stays on the first button.
 The fourth button is **PIP** on Home and map orientation on Map. On Efficiency
 and Stroke, tap **CLEAR** then **CONFIRM** to clear that screen's reference.
 On Stroke, **CREW** sits beside **CLEAR** and still takes a single tap.
@@ -229,14 +238,16 @@ Laps are stored in `_laps.csv` and become laps in the TCX export.
 
 ### Top bar
 
-- **Left:** `READY`, `REC S####` while recording, `STOPPED`, or `RUNNING (no SD)`.
-- **Centre:** GPS (`not connected` / `GPS on, searching` until it sees satellites,
-  then `searching N sats` / `GPS n Hz n sats HDOP …` once it has a fix), a lap
-  banner, or a short hint (for example after pairing). Tap this status to open
-  GPS diagnostics. Settings → Sensors has the same **OPEN** button.
-- **Right:** heart-rate state (`HR`, `HR...`, `NO HR`), `WIFI` / `WIFI...` on the
-  Maps screen, `SIM` on a simulation build, local clock, battery (`BAT n%`,
-  or `USB` when OpenRowCoach is on USB power with no pack attached).
+- **Left:** local clock in a large bold font, then `READY`, `REC S####` while
+  recording, `STOPPED`, or `RUNNING (no SD)`. `SIM` appears beside the clock on a
+  simulation build.
+- **Centre:** a lap banner, a race notice, or a short hint (for example after
+  pairing). Empty while idle with a GPS fix.
+- **Right:** GPS, Bluetooth, Wi-Fi, heart rate, Shelly button and battery icons.
+  GPS shows `Off` / `Uit`, `Search` / `Zoeken`, or the satellite count once satellites
+  are in view. Tap the GPS icon to open diagnostics. Settings → Sensors has the
+  same **OPEN** button. Battery shows the charge percentage, or `USB` when
+  OpenRowCoach is on USB power with no pack attached.
 
 Dates and times on screen are local (`cfg::TIMEZONE`, Amsterdam by default). Log
 files are UTC. The battery-backed clock is set from internet time whenever Wi-Fi
@@ -245,7 +256,7 @@ is off.
 
 ### GPS
 
-Tap the centre of the top bar, or **OPEN** on the GPS row in Settings → Sensors.
+Tap the GPS icon in the top bar, or **OPEN** on the GPS row in Settings → Sensors.
 The page is the same tile layout as the Home screen.
 
 | Tile | Shows |
@@ -351,8 +362,8 @@ which you can pair another. A hint at the top confirms the name, or that none
 was found.
 
 Heart rate is a tile you can put anywhere (it starts in the bottom row). The
-top bar shows `HR`, `HR...` (connecting) or `NO HR`. The lap banner and session
-review add average and maximum heart rate.
+heart-rate icon in the top bar shows the live bpm, or the pairing / scanning
+state. The lap banner and session review add average and maximum heart rate.
 
 A chest strap reads much more reliably than a watch while rowing: grip tension
 and wrist flexion make optical wrist readings lag or drop out at high rates.
@@ -382,7 +393,8 @@ is already up.
   resumes follow. Opening the target or segment list does not.
 - **Hold** a point on the map to drop a target there. On a named map it is
   saved as `Map name - T1`; otherwise just `T1`. It is selected immediately and
-  drawn with a line from the boat. **TARGETS** opens the list: tap a row to
+  drawn with a line from the boat. **SEGMENTS** under the map opens the course
+  list; the **TARGETS** tab shows the target list. Tap a row to
   select it (tap again to clear), **RENAME** changes the name, **DELETE**
   asks for a second tap before it removes it. The **DTT**, **TTT** and **FINISH** tiles follow the selected target.
 - **SEGMENTS** joins points into a course. **NEW** opens the map: tap to drop
@@ -427,7 +439,7 @@ is already up.
 
 The map follows your GPS fix and automatically switches to whichever uploaded
 map file covers your position (up to 24 `.rmap` files on the card). Between
-sessions, **MAPS** on the map opens the download screen. **ON CARD** there,
+sessions, **MAPS** under the map opens the download screen. **ON CARD** there,
 tap a map to show that one instead: it stays on screen, centred, so you can
 drop targets and build segments on it. The locate button returns to following
 the boat, and to whichever map covers your position.
@@ -527,6 +539,8 @@ one stick paired):
 - **Stern up** is the rower's view, with green starboard on the left and red
   port on the right. Tap it for **Bow up** when steering. The Tab5 remembers
   your view without changing the rig, sensor assignments or map orientation.
+  During a session the port badge shows the current split per 500 m and the
+  starboard badge shows stroke rate in spm, large enough to read from a distance.
 - The hull shows seat numbers, starting at the bow. A dim number means no
   sensor is active at that seat. **No signal** means a paired stick is
   offline. A battery icon warns of low charge.
@@ -543,7 +557,8 @@ one stick paired):
   early, right means late. Rings mark the reference seat on both tracks.
   Dots show the average over the last five strokes: green within 25 ms,
   orange within 50 ms, red beyond. A blank track means no comparison yet.
-- Tap a paired seat or its oar for diagnostics. **SEATS** opens boat and sensor setup.
+- Tap a paired seat or its oar for diagnostics. **BOAT** changes the boat,
+  **SEATS** opens seat setup, and **SENSORS** opens every seat's sensor list.
 
 **LINE UP ARCS** is on by default. After three full strokes OpenRowCoach aligns the
 live arcs on Crew and the large OARS tile, using each stick's last five good
@@ -828,7 +843,7 @@ The saved network, or **No network saved**. **FORGET** drops it. Below that,
 the access points in range (2.4 GHz), strongest first, with signal level and
 `open` or `lock`. Tap a locked network and type the password on the on-screen
 keyboard (**SYM** for symbols). Tap the saved network to join it again without
-retyping. **RESCAN** looks again. The top bar shows `WIFI` once it is connected.
+retyping. **RESCAN** looks again. The Wi-Fi icon in the top bar shows `OK` once it is connected.
 Wi-Fi still turns off when you leave Settings, except while the Maps screen is
 open.
 
@@ -886,6 +901,15 @@ off.
 - The trash can, tapped twice (it turns red after the first tap), removes all
   files of a session, including a training's results; its entry then leaves
   the History tab.
+- **UPLOAD** checks the analysis app and opens a picker. Tap **ALL** or the
+  sessions you want, then **UPLOAD**. Only missing sessions with an IMU file
+  are offered. A name conflict is skipped so an existing upload is not
+  overwritten. **STOP AFTER THIS** finishes the current upload and leaves the
+  rest.
+- **CLEANUP** can delete short sessions under 30 seconds, including any you
+  have not uploaded, or every session already stored in the analysis app.
+  Confirm with **DELETE FROM SD CARD**. Copies in the analysis app stay.
+- **RELOAD** rescans the card and checks uploads and Strava again.
 
 ![Sessions screen](shots/sessions.png)
 ![Session review](shots/session_review.png)
@@ -898,8 +922,9 @@ recoveries and stops the recording by itself. No taps during the piece.
 
 **Flow**
 
-1. **Open it.** Swipe down and tap **Training**. It is in the overview in both
-   modes and is not part of the arrow cycle.
+1. **Open it.** On Home, tap **TRAINING** while no session is running, or swipe
+   down and tap **Training**. It is in the overview in both modes and is not
+   part of the arrow cycle.
 2. **Pick or build.** The screen has four tabs. **Programs** lists
    **My programs** and **Example programs**; tap one to preview it. The copy
    icon saves an example to your own list, and **EDIT** opens one of yours or
@@ -1116,7 +1141,7 @@ needed: the map that contains your GPS position is loaded automatically.
 
 ### Downloading maps on OpenRowCoach
 
-Tap **MAPS** on the Map screen (between sessions). Wi-Fi switches on while this
+Tap **MAPS** under the Map screen (between sessions). Wi-Fi switches on while this
 screen is open and off again when you leave it. 2.4 GHz only.
 
 - **LIBRARY**: well-known rowing waters. Tap the download arrow; for a map

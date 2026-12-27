@@ -417,7 +417,8 @@ static void renderLocked(M5Canvas& c, const View& v) {
     bool haveMap = mapdata::loaded();
     if (!haveMap && !review) {
         drawStatus(c, mapdata::fileCount() == 0
-                          ? i18n::pick("No map yet - tap MAPS to download one", "Nog geen kaart - tik op KAARTEN om er een te downloaden")
+                          ? i18n::pick("No map yet - tap MAPS below to download one",
+                                       "Nog geen kaart - tik onderaan op KAARTEN")
                           : i18n::pick("Loading map...", "Kaart laden..."));
         return;
     }

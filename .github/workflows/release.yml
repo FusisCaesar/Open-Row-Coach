@@ -163,14 +163,15 @@ jobs:
         with:
           fail_on_unmatched_files: true
           body: |
-            ## New in v1.21.3
+            ## New in v1.21.4
 
-            - **Tab5 and Tab5X:** Fixes firmware updates that failed after Wi-Fi connected. The tablet now pauses Bluetooth scanning and heart-rate links before using Wi-Fi, keeps incoming network packets in PSRAM, and leaves enough internal memory for HTTPS downloads.
-            - **Status bar:** Bluetooth, Wi-Fi, heart rate, the remote button and battery stay visible, including during startup.
-            - **System settings:** Reinstall the current firmware, or roll back to the previous firmware still stored on the tablet. Both actions ask for a second tap.
-            - **Updates:** A full firmware download is verified before anything is written to flash.
+            - **Status bar:** The clock is large and bold on the left. GPS is an icon on the right with the other status icons; tap it for diagnostics.
+            - **Home:** TRAINING opens Training while idle. During a session the second button is LAP. OARS opens Crew when there is nothing to reset.
+            - **Map:** MAPS and SEGMENTS are on the bottom buttons. SEGMENTS includes a TARGETS tab.
+            - **Crew:** BOAT, SEATS and SENSORS are on the bottom buttons. During a session the side badges show the 500 m split and stroke rate in a large font.
+            - **Sessions:** UPLOAD lets you choose all or specific sessions. CLEANUP removes short recordings or sessions already uploaded. RELOAD refreshes the list.
 
-            If your tablet still cannot check for updates, use the [USB installer](https://fusiscaesar.github.io/Open-Row-Coach/) and leave **Erase device** unchecked to keep your settings. StickS3 sensors do not need an update.
+            Update the tablet from Settings → System, or use the [USB installer](https://fusiscaesar.github.io/Open-Row-Coach/) and leave **Erase device** unchecked to keep your settings. StickS3 sensors do not need an update.
 
             **Calibration via USB:** Choose **Oar sensor (StickS3 Calibration)** in the [web installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Back up any recordings first. Leave **Erase device** unchecked to retain the stick's link and settings. If you see **CAL PREP**, follow the storage instructions on the installer page.
 

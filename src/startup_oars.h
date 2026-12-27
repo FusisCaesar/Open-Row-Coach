@@ -7,6 +7,8 @@ namespace oarsetup {
 // Crew supplies an editor for a zero-based seat, or -1 for all seats.
 using OpenSeat = void (*)(int);
 void begin(bool automatic, OpenSeat editor = nullptr);
+void chooseBoat();  // open the boat picker from Crew
+bool choosingBoat();
 bool back();  // true when a nested setup page consumed Back
 bool leave();
 bool update(bool pressed);  // true when startup should continue
