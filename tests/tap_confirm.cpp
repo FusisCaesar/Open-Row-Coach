@@ -27,6 +27,7 @@ constexpr bool rightTargetOnly() {
     p.take();  // unrelated tap, e.g. LAP
     if (tap(p, Action::Stop, 70, 48)) return false;
     if (tap(p, Action::Restart, 80) || tap(p, Action::PowerOff, 90)) return false;
+    if (tap(p, Action::Reinstall, 91) || tap(p, Action::Rollback, 92)) return false;
     p = {};  // screen changed
     return !tap(p, Action::PowerOff, 100);
 }
@@ -40,4 +41,5 @@ constexpr bool clockWrap() {
 static_assert(confirmOnce(Action::Stop) && confirmOnce(Action::Reset) && confirmOnce(Action::Zero));
 static_assert(confirmOnce(Action::ClearEfficiency) && confirmOnce(Action::ClearStroke));
 static_assert(confirmOnce(Action::WifiSetup) && confirmOnce(Action::Restart) && confirmOnce(Action::PowerOff));
+static_assert(confirmOnce(Action::Reinstall) && confirmOnce(Action::Rollback));
 static_assert(rightTargetOnly() && clockWrap());

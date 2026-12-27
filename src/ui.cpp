@@ -28,6 +28,7 @@
 #include "net.h"
 #include "oars.h"
 #include "overview.h"
+#include "oar_control.h"
 #include "oar_control_ui.h"
 #include "crew_live.h"
 #include "oar_setup.h"
@@ -61,6 +62,8 @@ namespace {
 constexpr int W = 1280;
 constexpr int H = 720;
 constexpr int BAR_H = 56;
+constexpr int STATUS_W = 80, STATUS_X = W - 5 * STATUS_W;
+constexpr int BAR_MID_X = 228, BAR_MID_END = STATUS_X - 92;  // reserve the clock / SIM column
 constexpr int BIG_W = 640, BIG_H = 232;
 constexpr int SMALL_Y = BAR_H + 2 * BIG_H;
 constexpr int SMALL_W = 320, SMALL_H = 100;
@@ -127,7 +130,7 @@ constexpr int MAPS_BTN_X = 16, MAPS_BTN_Y = 16, MAPS_BTN_W = 170, MAPS_BTN_H = 6
 struct Cache {
     char text[120];
 };
-Cache tileCache[TILE_SLOTS], btnCache[BTN_COUNT], barCache, rowCache[14];
+Cache tileCache[TILE_SLOTS], btnCache[BTN_COUNT], rowCache[14];
 TapConfirm pending;
 
 char hint[48] = "";
@@ -528,8 +531,145 @@ void drawRow(int idx, int y, const char* left, const char* right, uint16_t color
 
 // ---- top bar and buttons ---------------------------------------------------
 
+struct Indicator {
+    const char* text;
+    uint16_t color;
+};
+
+void drawBarMessage(const char* text) {
+    constexpr int width = BAR_MID_END - BAR_MID_X;
+    constexpr int cx = BAR_MID_X + width / 2;
+    barC.setClipRect(BAR_MID_X, 0, width, BAR_H - 1);
+    if (barC.textWidth(text) > width) barC.setFont(&fonts::FreeSansBold9pt7b);
+    if (barC.textWidth(text) <= width) {
+        barC.drawString(text, cx, BAR_H / 2);
+    } else {
+        // Long laps and race notices can use two lines, but never cover the clock.
+        char lines[80];
+        strlcpy(lines, text, sizeof(lines));
+        int len = strlen(lines), split = len / 2;
+        for (int i = 0; i < len / 2; ++i) {
+            if (lines[split - i] == ' ') { split -= i; break; }
+            if (lines[split + i] == ' ') { split += i; break; }
+        }
+        barC.drawString(lines + split + (lines[split] == ' '), cx, 41);
+        lines[split] = '\0';
+        barC.drawString(lines, cx, 15);
+    }
+    barC.clearClipRect();
+}
+
+// The first splash precedes net/HR/remote/metrics initialisation. Show unknown
+// values without touching the radios until the first loop.
+void drawHeader(const metrics::View* v, const char* left = "", const char* mid = "", bool racing = false) {
+    Indicator ble{"--", th->label}, wifi = ble, heart = ble, button = ble, battery = ble;
+    char bpm[8], level[8], clock[8] = "";
+    if (v) {
+        const bool paused = hr::wifiPaused();
+        const bool scanning = hr::diagnostics().scanning;
+        const Indicator pause{i18n::pick("Pause", "Pauze"), th->caution};
+        const Indicator pair{i18n::pick("Pair", "Koppel"), th->accent};
+        if (paused) ble = pause;
+        else if (scanning) ble = {"Scan", th->accent};
+        else if (oarctl::busy() || v->hrConnected || v->hrState == hr::State::Connecting)
+            ble = {i18n::pick("On", "Aan"), th->ok};
+        else ble = {i18n::pick("Idle", "Rust"), th->label};
+
+        switch (net::state()) {
+            case net::State::Connected: wifi = {"OK", th->ok}; break;
+            case net::State::Connecting: wifi = {i18n::pick("Joining", "Zoeken"), th->accent}; break;
+            case net::State::Failed: wifi = {i18n::pick("Failed", "Fout"), th->warn}; break;
+            case net::State::Off:
+                if (net::setupActive()) wifi = {"AP", th->accent};
+                else if (net::scanning()) wifi = {"Scan", th->accent};
+                else if (paused) wifi = {"...", th->accent};
+                else wifi = {i18n::pick("Off", "Uit"), th->label};
+                break;
+        }
+
+        if (paused && (hr::hasSaved() || hr::pairing())) heart = pause;
+        else if (v->hrConnected && v->hr > 0) {
+            snprintf(bpm, sizeof(bpm), "%d", v->hr);
+            heart = {bpm, th->ok};
+        } else if (hr::pairing()) heart = pair;
+        else if (v->hrState == hr::State::Scanning) heart = {"Scan", th->accent};
+        else if (v->hrState == hr::State::Connecting || v->hrConnected) heart = {"...", th->caution};
+        else if (hr::hasSaved()) heart = {i18n::pick("Lost", "Weg"), th->warn};
+
+        // A saved button broadcasts presses; only an active scanner is listening.
+        if (paused && (remote::hasSaved() || remote::pairing())) button = pause;
+        else if (remote::pairing()) button = pair;
+        else if (remote::hasSaved()) {
+            if (scanning) button = {i18n::pick("Listen", "Luistert"), th->accent};
+            else button = {i18n::pick("Saved", "Bekend"), th->label};
+        }
+
+        if (v->battery == -2) battery = {"USB", th->label};
+        else if (v->battery >= 0) {
+            snprintf(level, sizeof(level), "%d%%", v->battery);
+            battery = {level, v->battery <= 10 ? th->warn : v->battery <= 25 ? th->caution : th->fg};
+        }
+    }
+    if (rtclock::valid()) {
+        time_t t = time(nullptr);
+        tm l;
+        localtime_r(&t, &l);
+        strftime(clock, sizeof(clock), "%H:%M", &l);
+    }
+
+    bool running = v && v->state == metrics::State::Running;
+    bool warn = v && !v->gpsFix && millis() >= hintUntil;
+    static char previous[224];
+    char key[sizeof(previous)];
+    snprintf(key, sizeof(key), "%s|%s|%s|%d%d%d%d|%s:%d|%s:%d|%s:%d|%s:%d|%s",
+             left, mid, clock, racing, race.live, running, warn, ble.text, ble.color, wifi.text, wifi.color,
+             heart.text, heart.color, button.text, button.color, battery.text);
+    if (!forceRedraw && !strcmp(previous, key)) return;
+    strlcpy(previous, key, sizeof(previous));
+
+    barC.fillSprite(th->bg);
+    barC.drawFastHLine(0, BAR_H - 1, W, th->dim);
+    barC.setFont(&fonts::FreeSansBold12pt7b);
+    barC.setTextSize(1);
+    if (racing) {
+        barC.fillRoundRect(6, 4, 214, BAR_H - 8, 10, race.live ? th->warn : th->accent);
+        barC.setTextColor(race.live ? TFT_WHITE : th->bg);
+    } else barC.setTextColor(running ? th->warn : th->label);
+    barC.setTextDatum(middle_left);
+    barC.setClipRect(12, 0, BAR_MID_X - 20, BAR_H - 1);
+    if (barC.textWidth(left) > BAR_MID_X - 28) barC.setFont(&fonts::FreeSansBold9pt7b);
+    barC.drawString(left, 20, BAR_H / 2);
+    barC.clearClipRect();
+    barC.setTextDatum(middle_center);
+    barC.setFont(&fonts::FreeSansBold12pt7b);
+    barC.setTextColor(warn ? th->warn : th->fg);
+    drawBarMessage(mid);
+    barC.setTextColor(th->label);
+    barC.setFont(&fonts::FreeSansBold12pt7b);
+#if SIM_MODE
+    barC.drawString(clock, STATUS_X - 46, 17);
+    barC.setFont(&fonts::FreeSansBold9pt7b);
+    barC.drawString("SIM", STATUS_X - 46, 43);
+#else
+    barC.drawString(clock, STATUS_X - 46, BAR_H / 2);
+#endif
+    barC.setFont(&fonts::FreeSansBold9pt7b);
+    constexpr icons::Icon glyphs[] = {icons::Icon::Bluetooth, icons::Icon::Wifi, icons::Icon::Heart, icons::Icon::Fob};
+    const Indicator slots[] = {ble, wifi, heart, button, battery};
+    for (int i = 0; i < 5; ++i) {
+        int x = STATUS_X + i * STATUS_W, cx = x + STATUS_W / 2;
+        barC.setClipRect(x + 2, 0, STATUS_W - 4, BAR_H - 1);
+        if (i < 4) icons::draw(barC, glyphs[i], cx, 17, 30, slots[i].color, th->bg);
+        else icons::drawBattery(barC, cx, 17, 40, v ? v->battery : -1, battery.color, th->bg);
+        barC.setTextColor(slots[i].color);
+        barC.drawString(slots[i].text, cx, 43);
+        barC.clearClipRect();
+    }
+    fb::push(barC, 0, 0);
+}
+
 void drawTopBar(const metrics::View& v) {
-    char left[32], mid[80], right[48];
+    char left[32], mid[80];
     switch (v.state) {
         case metrics::State::Ready: snprintf(left, sizeof(left), "%s", i18n::pick("READY", "KLAAR")); break;
         case metrics::State::Running:
@@ -559,39 +699,6 @@ void drawTopBar(const metrics::View& v) {
         snprintf(mid, sizeof(mid), "GPS %.0f Hz  %d sats  HDOP %.1f", v.gpsHz, v.sats, v.hdop);
     }
 
-#if SIM_MODE
-    const char* sim = "SIM  ";
-#else
-    const char* sim = "";
-#endif
-    const char* wifi = "";
-    switch (net::state()) {
-        case net::State::Connecting: wifi = "WIFI...  "; break;
-        case net::State::Connected: wifi = "WIFI  "; break;
-        case net::State::Failed: wifi = i18n::pick("NO WIFI  ", "GEEN WIFI  "); break;
-        case net::State::Off: break;
-    }
-    const char* hrText = "";
-    if (hr::pairing()) hrText = i18n::pick("HR...  ", "HS...  ");
-    else if (hr::hasSaved()) {
-        switch (v.hrState) {
-            case hr::State::Connected: hrText = v.hr > 0 ? i18n::pick("HR  ", "HS  ") : i18n::pick("HR...  ", "HS...  "); break;
-            case hr::State::Scanning:
-            case hr::State::Connecting: hrText = i18n::pick("HR...  ", "HS...  "); break;
-            default: hrText = i18n::pick("NO HR  ", "GEEN HS  "); break;
-        }
-    }
-    char clock[16] = "";
-    if (rtclock::valid()) {
-        time_t t = time(nullptr);
-        tm l;
-        localtime_r(&t, &l);
-        strftime(clock, sizeof(clock), "%H:%M  ", &l);
-    }
-    if (v.battery >= 0) snprintf(right, sizeof(right), "%s%s%s%sBAT %d%%", hrText, wifi, sim, clock, v.battery);
-    else if (v.battery == -2) snprintf(right, sizeof(right), "%s%s%s%sUSB", hrText, wifi, sim, clock);
-    else snprintf(right, sizeof(right), "%s%s%s%s", hrText, wifi, sim, clock);
-
     const auto* offer = segments::get(raceStart.offered);
     bool racing = offer || raceTiles();
     if (offer) {
@@ -611,34 +718,7 @@ void drawTopBar(const metrics::View& v) {
         }
     }
 
-    char key[160];
-    snprintf(key, sizeof(key), "%s|%s|%s", left, mid, right);
-    if (!changed(barCache, key)) return;
-
-    barC.fillSprite(th->bg);
-    barC.drawFastHLine(0, BAR_H - 1, W, th->dim);
-    barC.setFont(&fonts::FreeSansBold12pt7b);
-    barC.setTextSize(1);
-    barC.setTextDatum(middle_left);
-    if (racing) {
-        barC.fillRoundRect(6, 4, 214, BAR_H - 8, 10, race.live ? th->warn : th->accent);
-        barC.setTextColor(race.live ? TFT_WHITE : th->bg);
-    } else barC.setTextColor(v.state == metrics::State::Running ? th->warn : th->label);
-    barC.drawString(left, 20, BAR_H / 2);
-    barC.setTextDatum(middle_center);
-    barC.setTextColor(v.gpsFix || millis() < hintUntil ? th->fg : th->warn);
-    if (racing) {
-        int w = W - 260 - barC.textWidth(right);
-        if (barC.textWidth(mid) > w) barC.setFont(&fonts::FreeSansBold9pt7b);
-        barC.setClipRect(230, 0, w, BAR_H);
-        barC.drawString(mid, 230 + w / 2, BAR_H / 2);
-        barC.clearClipRect();
-        barC.setFont(&fonts::FreeSansBold12pt7b);
-    } else barC.drawString(mid, W / 2, BAR_H / 2);
-    barC.setTextDatum(middle_right);
-    barC.setTextColor(th->label);
-    barC.drawString(right, W - 20, BAR_H / 2);
-    fb::push(barC, 0, 0);
+    drawHeader(&v, left, mid, racing);
 }
 
 bool separateWifiSetup() {
@@ -2279,6 +2359,34 @@ void onAccountTap(int x, int y) {
 constexpr int FW_BTN_W = 220, FW_BTN_X = W - 20 - FW_BTN_W;
 int fwRowTop() { return BAR_H + SET_TAB_H + SET_ROW_H; }
 
+void drawRecovery(bool busy) {
+    bool previous = ota::hasPrevious();
+    bool reinstall = pending.armed(Action::Reinstall, millis());
+    bool rollback = pending.armed(Action::Rollback, millis());
+    char key[32];
+    snprintf(key, sizeof(key), "recovery%d%d%d%d", busy, previous, reinstall, rollback);
+    if (!changed(setRowCache[2], key)) return;
+    setC.fillSprite(th->bg);
+    setC.setTextSize(1);
+    setC.setTextDatum(middle_center);
+    auto button = [&](int x, const char* text, bool enabled, bool armed) {
+        constexpr int width = W / 2 - 32;
+        uint16_t bg = !enabled ? th->dim : armed ? th->warn : th->btn;
+        setC.fillSmoothRoundRect(x, 8, width, SET_ICON, 16, bg);
+        setC.setFont(&fonts::FreeSansBold18pt7b);
+        if (setC.textWidth(text) > width - 28) setC.setFont(&fonts::FreeSansBold12pt7b);
+        setC.setTextColor(!enabled ? th->label : armed ? TFT_WHITE : th->btnText);
+        setC.drawString(text, x + width / 2, SET_ROW_H / 2);
+        if (enabled) press::outline(setC, x, 8, width, SET_ICON, 16);
+    };
+    button(20, reinstall ? i18n::pick("Confirm reinstall", "Opnieuw installeren bevestigen")
+                         : i18n::pick("Reinstall current", "Huidige opnieuw installeren"), !busy, reinstall);
+    button(W / 2 + 12, !previous ? i18n::pick("No previous firmware", "Geen vorige firmware")
+                       : rollback ? i18n::pick("Confirm rollback", "Terugzetten bevestigen")
+                                  : i18n::pick("Roll back to previous", "Vorige terugzetten"), previous && !busy, rollback);
+    fb::push(setC, 0, fwRowTop() + SET_ROW_H);
+}
+
 void drawSettings() {
     if (settingsTab == TAB_WIFI) {
         drawWifi();
@@ -2306,14 +2414,28 @@ void drawSettings() {
     uint16_t fwCol = th->fg;
     bool otaBusy = ota::busy();
     bool otaAvail = ota::updateAvailable();
+    char status[96];
+    bool error = false;
+    ota::status(status, sizeof(status), error);
     if (ota::installing()) {
-        snprintf(fwLine, sizeof(fwLine), i18n::pick("Installing update... %d%%", "Update installeren... %d%%"), ota::progressPct());
+        strlcpy(fwLine, status, sizeof(fwLine));
         snprintf(fwBtn, sizeof(fwBtn), "%d%%", ota::progressPct());
         fwCol = th->accent;
     } else if (otaBusy) {
-        snprintf(fwLine, sizeof(fwLine), "%s", i18n::pick("Checking for updates...", "Updates zoeken..."));
+        snprintf(fwLine, sizeof(fwLine), "%s", status);
         snprintf(fwBtn, sizeof(fwBtn), "%s", i18n::pick("CHECKING", "ZOEKEN"));
         fwCol = th->label;
+    } else if (pending.armed(Action::Reinstall, millis()) || pending.armed(Action::Rollback, millis())) {
+        const char* prompt = pending.armed(Action::Reinstall, millis())
+            ? i18n::pick("Reinstall v%s? This overwrites the previous slot.", "v%s opnieuw installeren? Vorige versie wordt gewist.")
+            : i18n::pick("Leave v%s and restart with the previous firmware?", "v%s verlaten en herstarten met de vorige firmware?");
+        snprintf(fwLine, sizeof(fwLine), prompt, ota::currentVersion());
+        strlcpy(fwBtn, otaAvail ? "UPDATE" : i18n::pick("CHECK", "CONTROLEER"), sizeof(fwBtn));
+        fwCol = th->warn;
+    } else if (error) {
+        snprintf(fwLine, sizeof(fwLine), "v%s: %s", ota::currentVersion(), status);
+        strlcpy(fwBtn, otaAvail ? i18n::pick("RETRY", "OPNIEUW") : i18n::pick("CHECK", "CONTROLEER"), sizeof(fwBtn));
+        fwCol = th->warn;
     } else if (otaAvail) {
         char ver[24];
         ota::availableVersion(ver, sizeof(ver));
@@ -2322,12 +2444,9 @@ void drawSettings() {
         snprintf(fwBtn, sizeof(fwBtn), "UPDATE");
         fwCol = th->accent;
     } else {
-        char st[80];
-        bool err = false;
-        ota::status(st, sizeof(st), err);
-        if (st[0]) {
-            snprintf(fwLine, sizeof(fwLine), "v%s (%s)   -   %s", ota::currentVersion(), FW_BUILD, st);
-            fwCol = err ? th->warn : th->ok;
+        if (status[0]) {
+            snprintf(fwLine, sizeof(fwLine), "v%s (%s)   -   %s", ota::currentVersion(), FW_BUILD, status);
+            fwCol = th->ok;
         } else {
             snprintf(fwLine, sizeof(fwLine), "v%s (%s)", ota::currentVersion(), FW_BUILD);
             fwCol = th->fg;
@@ -2348,7 +2467,9 @@ void drawSettings() {
         c.setFont(&fonts::FreeSansBold18pt7b);
         if (c.textWidth(fwLine) > FW_BTN_X - 48) c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextColor(fwCol);
+        c.setClipRect(20, 40, FW_BTN_X - 40, SET_ROW_H - 41);
         c.drawString(fwLine, 24, 60);
+        c.clearClipRect();
 
         int by = (SET_ROW_H - SET_ICON) / 2;
         uint16_t bg = otaBusy ? th->dim : (otaAvail ? th->accent : th->btn);
@@ -2361,9 +2482,9 @@ void drawSettings() {
         fb::push(c, 0, fwRowTop());
     }
 
-    // System diagnostics: 4 compact rows with breathing room below the Firmware row (rowCache slots 8..11).
+    drawRecovery(otaBusy);
     sysinfo::Info si = sysinfo::get();
-    int y = fwRowTop() + SET_ROW_H + 12;
+    int y = fwRowTop() + 2 * SET_ROW_H + 8;
 
     char cpu[64];
     uint16_t cpuColor = th->fg;
@@ -2388,8 +2509,6 @@ void drawSettings() {
     snprintf(sdLine, sizeof(sdLine), i18n::pick("%s     log drops: %lu", "%s     gemiste metingen: %lu"),
              sd ? "OK" : i18n::pick("not found", "niet gevonden"),
              (unsigned long)logger::dropped());
-    drawRow(10, y + 2 * ROW_H, i18n::pick("SD card", "SD-kaart"), sdLine, sd ? th->ok : th->warn, true);
-
     char upLine[96], up[24];
     uint32_t h = si.uptimeS / 3600, m = si.uptimeS / 60 % 60;
     if (h) snprintf(up, sizeof(up), "%lu h %02lu min", (unsigned long)h, (unsigned long)m);
@@ -2401,7 +2520,10 @@ void drawSettings() {
              "%s     start: %s",
 #endif
              up, sysinfo::resetReason());
-    drawRow(11, y + 3 * ROW_H, i18n::pick("Uptime", "Aan sinds"), upLine, th->fg, true);
+    char storage[74], uptime[112];
+    snprintf(storage, sizeof(storage), "SD: %s", sdLine);
+    snprintf(uptime, sizeof(uptime), "%s: %s", i18n::pick("Uptime", "Aan sinds"), upLine);
+    drawRow(10, y + 2 * ROW_H, storage, uptime, sd ? th->fg : th->warn, true);
 }
 
 // A full-screen note, then the device goes down. A running session is stopped first and its files closed on the
@@ -2411,7 +2533,7 @@ void shutdownDevice(bool powerOff) {
     bool saved = logger::flushAll(3000);
     if (!saved) Serial.println("[system] the log was not flushed in time");
 
-    M5.Display.fillScreen(th->bg);
+    M5.Display.fillRect(0, BAR_H, W, H - BAR_H, th->bg);
     M5.Display.setFont(&fonts::FreeSansBold24pt7b);
     M5.Display.setTextSize(1);
     M5.Display.setTextDatum(middle_center);
@@ -2446,7 +2568,10 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
         int tab = min(SET_TAB_COUNT - 1, x / (W / SET_TAB_COUNT));
         stravaPage = StravaPage::Closed;
         if (tab != settingsTab) {
-            if (settingsTab == TAB_WIFI) leaveWifiTab();
+            if (settingsTab == TAB_WIFI) {
+                leaveWifiTab();
+                net::disconnect();
+            }
             settingsTab = tab;
             if (settingsTab == TAB_WIFI) enterWifiTab();
             M5.Display.fillRect(0, BAR_H, W, BTN_Y - BAR_H, th->bg);
@@ -2477,6 +2602,13 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
                     }
                 } else {
                     ota::check();
+                }
+                forceRedraw = true;
+            } else if (y >= fwY + SET_ROW_H + 8 && y < fwY + 2 * SET_ROW_H - 8 && !ota::busy()) {
+                if (x >= 20 && x < W / 2 - 12) {
+                    if (pending.confirm(previous, Action::Reinstall, millis())) ota::reinstall();
+                } else if (x >= W / 2 + 12 && x < W - 20 && ota::hasPrevious()) {
+                    if (pending.confirm(previous, Action::Rollback, millis())) ota::rollback();
                 }
                 forceRedraw = true;
             }
@@ -3338,7 +3470,7 @@ void drawGps() {
 
 void clearScreen() {
     press::touch.cancel();
-    M5.Display.fillScreen(th->bg);
+    M5.Display.fillRect(0, BAR_H, W, H - BAR_H, th->bg);
     forceRedraw = true;
 }
 
@@ -3357,15 +3489,14 @@ void setScreen(Screen next) {
     if (segPlacing && next != Screen::Map) cancelPlaceSegment();
     if (screen == Screen::Maps) {
         mapsui::leave();
-        // Wi-Fi is only for downloading maps or cloud uploads; keep it while busy or setup page runs.
-        if (!mapjob::busy() && !cloud::busy() && !net::setupActive()) net::disconnect();
+        net::disconnect();  // deferred while a transfer drains
     }
     if (screen == Screen::Sessions) sessionsui::leave();
     if (screen == Screen::Training) trainingui::leave();
     if (screen == Screen::Settings) {
         stravaPage = StravaPage::Closed;
         leaveWifiTab();
-        if (next != Screen::Maps && !mapjob::busy() && !cloud::busy() && !net::setupActive()) net::disconnect();
+        if (next != Screen::Maps) net::disconnect();
     }
     screen = next;
     if (screen == Screen::OarSeats && oarBack == Screen::Crew) enterSeatSetup();
@@ -5713,6 +5844,7 @@ void cycleLang() {
 }
 
 void onTap(int x, int y) {
+    if (ota::installing()) return;
     if (startup::active()) {
         if (startup::wifi()) onWifiTap(x, y);
         else startup::tap(x, y - BAR_H);
@@ -5735,7 +5867,7 @@ void onTap(int x, int y) {
         return;
     }
     // Centre of the top bar is the GPS status. Tap it for diagnostics.
-    if (y < BAR_H && x >= 220 && x < 1000) {
+    if (y < BAR_H && x >= BAR_MID_X && x < BAR_MID_END) {
         if (screen == Screen::Gps) closeGps();
         else openGps();
         return;
@@ -6162,20 +6294,23 @@ void splash() {
     wifiC.setColorDepth(16);
     wifiC.setPsram(true);
     wifiC.createSprite(W, BTN_Y - BAR_H);
+    barC.setColorDepth(16);
+    barC.setPsram(true);
+    barC.createSprite(W, BAR_H);
     startup::splash(wifiC, {th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok});
+    drawHeader(nullptr);
 }
 
 void begin() {
     Serial.printf("[ui] display %d x %d\n", M5.Display.width(), M5.Display.height());
     M5.Touch.setHoldThresh(cfg::TOUCH_HOLD_MS);
 
-    for (M5Canvas* c : {&bigC, &smallC, &barC, &rowC, &plotC, &btnC, &setC, &setTabC, &mapC, &mapPipC, &effC, &effP}) {
+    for (M5Canvas* c : {&bigC, &smallC, &rowC, &plotC, &btnC, &setC, &setTabC, &mapC, &mapPipC, &effC, &effP}) {
         c->setColorDepth(16);
         c->setPsram(true);
     }
     bigC.createSprite(BIG_W, BIG_H);
     smallC.createSprite(SMALL_W, SMALL_H);
-    barC.createSprite(W, BAR_H);
     rowC.createSprite(W, ROW_H);
     plotC.createSprite(W, PLOT_H);
     btnC.createSprite(BTN_W, BTN_H);
@@ -6275,7 +6410,8 @@ void loop() {
     if (ota::writing()) {
         if (!otaWriteScreen) {
             otaWriteScreen = true;
-            M5.Display.fillScreen(th->bg);
+            // Retain the last header frame without redrawing or polling during flash writes.
+            M5.Display.fillRect(0, BAR_H, W, H - BAR_H, th->bg);
             M5.Display.setFont(&fonts::FreeSansBold24pt7b);
             M5.Display.setTextSize(1);
             M5.Display.setTextDatum(middle_center);
@@ -6289,9 +6425,54 @@ void loop() {
     }
     if (otaWriteScreen) {
         otaWriteScreen = false;
-        M5.Display.fillScreen(th->bg);
+        M5.Display.fillRect(0, BAR_H, W, H - BAR_H, th->bg);
         forceRedraw = true;
     }
+
+    // The header and OTA battery check also need samples during startup.
+    static bool batteryKnown = false;
+    if (millis() - lastBattery > (batteryKnown ? 5000 : 500) || lastBattery == 0) {
+        lastBattery = millis();
+        // OpenRowCoach uses a 2S pack, so this is the pack voltage in millivolts. With no
+        // pack on USB the node collapses near 0 V and also sits on the charger
+        // rail, and the percentage clamps to 0 and 100 in turn.
+        int packMv;
+        {
+            board::I2CLock lock;
+            packMv = M5.Power.getBatteryVoltage();
+        }
+        static int presentRun = 0;
+        static bool usbOnly = false;
+        if (packMv < 5500) {
+            presentRun = 0;
+            usbOnly = true;
+        } else if (packMv >= 6000 && packMv <= 8800) {
+            presentRun++;
+            // A missing pack also rests on the 8.4 V rail between collapses.
+            // A mid-range voltage is a pack; the rail has to hold.
+            int need = (usbOnly && packMv >= 8100) ? 6 : 2;
+            if (presentRun >= need) usbOnly = false;
+        } else {
+            presentRun = 0;
+        }
+        if (usbOnly) {
+            metrics::setBattery(-2);
+        } else if (presentRun >= 2) {
+            int cell = packMv / 2;
+            int level = (int)lroundf((cell - 3300) * 100.0f / (4150 - 3350));
+            if (level < 0) level = 0;
+            if (level > 100) level = 100;
+            metrics::setBattery(level);
+        }
+        static int batMode = 0;
+        int mode = usbOnly ? 1 : (presentRun >= 2 ? 2 : 0);
+        batteryKnown = mode != 0;
+        if (mode && mode != batMode) {
+            Serial.printf("[bat] %s (%d mV)\n", mode == 1 ? "USB" : "pack", packMv);
+            batMode = mode;
+        }
+    }
+
     static bool starting = true, pickingWifi = false;
     if (starting) {
         if (startup::active()) {
@@ -6317,6 +6498,11 @@ void loop() {
             forceRedraw = true;
         }
         if (startup::active()) {
+            if (forceRedraw || millis() - lastFrame >= cfg::UI_FRAME_MS) {
+                lastFrame = millis();
+                const auto v = metrics::view();
+                drawHeader(&v);
+            }
             if (pickingWifi) drawWifi();
             else startup::draw(forceRedraw);
             forceRedraw = false;
@@ -6377,47 +6563,6 @@ void loop() {
         mapdata::begin();
         mapdata::show(path);
         forceRedraw = true;
-    }
-
-    if (millis() - lastBattery > 5000 || lastBattery == 0) {
-        lastBattery = millis();
-        // OpenRowCoach uses a 2S pack, so this is the pack voltage in millivolts. With no
-        // pack on USB the node collapses near 0 V and also sits on the charger
-        // rail, and the percentage clamps to 0 and 100 in turn.
-        int packMv;
-        {
-            board::I2CLock lock;
-            packMv = M5.Power.getBatteryVoltage();
-        }
-        static int presentRun = 0;
-        static bool usbOnly = false;
-        if (packMv < 5500) {
-            presentRun = 0;
-            usbOnly = true;
-        } else if (packMv >= 6000 && packMv <= 8800) {
-            presentRun++;
-            // A missing pack also rests on the 8.4 V rail between collapses.
-            // A mid-range voltage is a pack; the rail has to hold.
-            int need = (usbOnly && packMv >= 8100) ? 6 : 2;
-            if (presentRun >= need) usbOnly = false;
-        } else {
-            presentRun = 0;
-        }
-        if (usbOnly) {
-            metrics::setBattery(-2);
-        } else if (presentRun >= 2) {
-            int cell = packMv / 2;
-            int level = (int)lroundf((cell - 3300) * 100.0f / (4150 - 3350));
-            if (level < 0) level = 0;
-            if (level > 100) level = 100;
-            metrics::setBattery(level);
-        }
-        static int batMode = 0;
-        int mode = usbOnly ? 1 : (presentRun >= 2 ? 2 : 0);
-        if (mode && mode != batMode) {
-            Serial.printf("[bat] %s (%d mV)\n", mode == 1 ? "USB" : "pack", packMv);
-            batMode = mode;
-        }
     }
 
     // Keep the loaded map area in sync with position, and record the track.

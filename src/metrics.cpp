@@ -14,6 +14,7 @@
 #include "logger.h"
 #include "oar_control.h"
 #include "oars.h"
+#include "ota.h"
 #include "rtclock.h"
 #include "settings.h"
 #include "training_session.h"
@@ -417,7 +418,7 @@ void note(const char* key, const char* value) {
 }
 
 void start() {
-    if (v.state == State::Running || oarctl::blocksRecording() || training::session::blocksStart()) return;
+    if (v.state == State::Running || ota::installing() || oarctl::blocksRecording() || training::session::blocksStart()) return;
     clearSession();
     startUs = board::nowUs();
     startDistance = gps::get().distance;

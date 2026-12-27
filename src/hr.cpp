@@ -33,7 +33,6 @@ std::atomic<uint32_t> lastMs{0};
 std::atomic<bool> saved{false};
 std::atomic<bool> pairingNow{false};
 std::atomic<bool> found{false};
-enum class Pause { Running, ScanRequested, ExclusiveRequested, Stopped, Failed };
 std::atomic<Pause> pauseState{Pause::Running};
 bool blePaused() { return pauseState != Pause::Running; }
 std::atomic<bool> scanning{false};
@@ -397,23 +396,24 @@ void task(void*) {
         if (blePaused()) {
             watchdog.suspend(millis());
             Pause request = pauseState.load();
-            if (request == Pause::ScanRequested || request == Pause::ExclusiveRequested) {
+            if (request == Pause::Requested) {
                 bool stopped = !bleUp || (remoteScanStop() && !ble_gap_conn_active());
                 // A pending GAP connect and an established strap link are different.
                 // Only the BLE owner may disconnect the latter. Keep its saved pairing.
-                if (stopped && request == Pause::ExclusiveRequested && client && client->isConnected()) {
+                if (stopped && client && client->isConnected()) {
                     client->disconnect();
                     uint32_t start = millis();
                     while (client->isConnected() && pauseState == request && millis() - start < 2500)
                         vTaskDelay(pdMS_TO_TICKS(25));
                     stopped = !client->isConnected();
-                    if (stopped) {
-                        linkUp = false;
-                        bpm = rrMs = 0;
-                        st = saved ? State::Lost : State::Off;
-                        nextTry = millis();
-                        retryMs = RETRY_MIN_MS;
-                    }
+                }
+                if (stopped) {
+                    linkUp = false;
+                    bpm = rrMs = 0;
+                    hrHeardMs = 0;
+                    st = saved ? State::Lost : State::Off;
+                    nextTry = millis();
+                    retryMs = RETRY_MIN_MS;
                 }
                 pauseState.compare_exchange_strong(request, stopped ? Pause::Stopped : Pause::Failed);
             }
@@ -587,24 +587,25 @@ bool pairing() { return pairingNow; }
 
 bool pairFound() { return found; }
 
-bool pauseForWifi(bool exclusive) {
-#if !SIM_MODE
-    if (oarctl::busy()) return false;
-    const Pause request = exclusive ? Pause::ExclusiveRequested : Pause::ScanRequested;
-    pauseState = request;
-    uint32_t start = millis();
-    while (pauseState == request && millis() - start < REMOTE_PAIR_MS + 2000) {
-        vTaskDelay(pdMS_TO_TICKS(25));
-    }
-    if (pauseState != Pause::Stopped) {
-        Serial.printf("[radio] BLE pause %s\n", pauseState == Pause::Failed ? "failed" : "timed out");
-        resumeAfterWifi();
-        return false;
+Pause pauseForWifi() {
+#if SIM_MODE
+    pauseState = Pause::Stopped;
+#else
+    static uint32_t requestedAt;
+    if (pauseState == Pause::Running) {
+        if (oarctl::busy() || pairing() || remote::pairing() || oars::pairingSeat() >= 0)
+            return Pause::Failed;
+        requestedAt = millis();
+        pauseState = Pause::Requested;
+    } else if (pauseState == Pause::Requested && millis() - requestedAt >= 17000) {
+        Pause pending = Pause::Requested;
+        pauseState.compare_exchange_strong(pending, Pause::Failed);
     }
 #endif
-    return true;
+    return pauseState.load();
 }
 
+bool wifiPaused() { return blePaused(); }
 void resumeAfterWifi() { pauseState = Pause::Running; }
 
 Diagnostics diagnostics() {

@@ -19,6 +19,7 @@ namespace net {
 namespace {
 
 constexpr uint32_t CONNECT_TIMEOUT_MS = 20000;
+constexpr uint32_t SCAN_TIMEOUT_MS = 10000;
 constexpr uint32_t SCAN_INTERVAL_MS = 15000;
 constexpr int MAX_SAVED = 8;
 
@@ -29,8 +30,18 @@ struct SavedNet {
 
 std::atomic<State> st{State::Off};
 SemaphoreHandle_t radio = nullptr;
-std::atomic<bool> active{false}, joinRequested{false}, leaveRequested{false};
+enum class Lease { Idle, Requested, Granted, Denied, Releasing };
+std::atomic<Lease> lease{Lease::Idle};
+std::atomic<bool> joinRequested{false};
+// Only loop() starts Wi-Fi. An interactive page (maps, network picker or
+// setup) can keep the station between requests, but must also keep BLE paused.
+enum class Request { None, Join, Scan, Setup };
+Request pending = Request::None;
+bool useSavedPassword = false;
+bool interactive = false;
 bool disconnectPending = false;
+uint32_t bootReservation = 0;
+bool packetMemory = false;
 SavedNet savedNets[MAX_SAVED];
 int savedN = 0;
 
@@ -338,14 +349,30 @@ bool startNextAutoJoin(Print& out) {
     return beginJoin(savedNets[idx].ssid, savedNets[idx].pass, out);
 }
 
-// Main loop only, either under Control or on behalf of the transfer owner.
+// Main loop only. Never let BLE restart on a failed Wi-Fi shutdown.
 void stopStation() {
-    disconnectPending = false;
+    bootReservation = 0;
+    pending = Request::None;
+    scanWanted = false;
+    interactive = false;
     autoJoining = false;
     autoJoinScanning = false;
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-    st = State::Off;
+    if (WiFi.getMode() != WIFI_OFF) {
+        WiFi.scanDelete();
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_OFF);
+    }
+    disconnectPending = WiFi.getMode() != WIFI_OFF;
+    if (disconnectPending) return;
+    if (packetMemory) {
+        heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
+        packetMemory = false;
+    }
+    if (st != State::Failed) st = State::Off;
+    if (hr::wifiPaused()) {
+        hr::resumeAfterWifi();
+        Serial.println("[radio] Wi-Fi off; BLE resume requested");
+    }
 }
 
 bool startConnection(const char* ssid, const char* pass, Print& out) {
@@ -398,6 +425,13 @@ void begin() {
     loadSaved();
 }
 
+void reserveBootCheck() {
+    // Start the BLE owner paused, before it can launch a blocking watch
+    // connection. Give the splash and sensor cache scan time to finish.
+    if (hasStoredNetwork() && hr::pauseForWifi() != hr::Pause::Failed)
+        bootReservation = millis();
+}
+
 void logMemory(const char* stage) {
     constexpr uint32_t dmaInternal = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
     Serial.printf("[radio] %s heap=%u largest=%u dma=%u dmaLargest=%u stackMin=%u sdioPsram=%u\n", stage,
@@ -408,49 +442,39 @@ void logMemory(const char* stage) {
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), hostedPsramAllocs.load());
 }
 
-Transfer::Transfer(const char* label, Mode policy) : name(label), mode(policy) {
+Transfer::Transfer(const char* label) : name(label) {
     if (!radio || xSemaphoreTake(radio, pdMS_TO_TICKS(15000)) != pdTRUE) {
         Serial.printf("[radio] %s: busy\n", name);
         return;
     }
-    // Setup owns its own scans. Let an existing settings scan finish first.
-    active = true;
     uint32_t start = millis();
-    while (scanWanted && millis() - start < 8000) vTaskDelay(pdMS_TO_TICKS(50));
-    if (server || scanWanted || !hr::pauseForWifi(mode == Mode::Exclusive)) {
+    lease = Lease::Requested;
+    while (lease == Lease::Requested) vTaskDelay(pdMS_TO_TICKS(10));
+    if (lease != Lease::Granted) {
         Serial.printf("[radio] %s: radio unavailable\n", name);
-        active = false;
+        lease = Lease::Idle;
         xSemaphoreGive(radio);
         return;
     }
     acquired = true;
-    Serial.printf("[radio] %s: %s paused after %lu ms\n", name,
-                  mode == Mode::Exclusive ? "BLE scan and links" : "BLE scan", (unsigned long)(millis() - start));
+    Serial.printf("[radio] %s: BLE scan and links paused after %lu ms\n", name, (unsigned long)(millis() - start));
     logMemory(name);
 }
 
 Transfer::~Transfer() {
     if (!acquired) return;
-    if (mode == Mode::Exclusive && joinedHere) {
-        // Keep the radio and BLE pause until the main loop has shut the
-        // temporary station down, including after a failed or timed-out join.
-        leaveRequested = true;
-        while (leaveRequested) vTaskDelay(pdMS_TO_TICKS(10));
-    }
     logMemory(name);
-    hr::resumeAfterWifi();
-    Serial.printf("[radio] %s: BLE resume requested\n", name);
-    active = false;
+    lease = Lease::Releasing;
+    while (lease == Lease::Releasing) vTaskDelay(pdMS_TO_TICKS(10));
     xSemaphoreGive(radio);
 }
 
 bool Transfer::ensureConnected(const std::atomic<bool>* cancelled) {
     if (!acquired || (cancelled && *cancelled)) return false;
     if (connected()) return true;
-    if (state() != State::Connecting) joinedHere = true;
     joinRequested = true;
     uint32_t start = millis();
-    uint32_t limit = savedN > 1 ? CONNECT_TIMEOUT_MS + 10000 : CONNECT_TIMEOUT_MS + 3000;
+    uint32_t limit = CONNECT_TIMEOUT_MS * max(1, savedN) + 12000;
     while (millis() - start < limit) {
         if (cancelled && *cancelled) break;
         if (!joinRequested && state() != State::Connecting) return connected();
@@ -460,27 +484,81 @@ bool Transfer::ensureConnected(const std::atomic<bool>* cancelled) {
     return false;
 }
 
-bool transferring() { return active; }
+bool transferring() { return lease != Lease::Idle; }
 
 bool connect(const char* ssid, const char* pass, Print& out) {
     Control control;
     if (!control.locked) return false;
     disconnectPending = false;
-    return startConnection(ssid, pass, out);
+    if (server) return startConnection(ssid, pass, out);  // AP already owns the radio
+    pendingSsid = ssid ? ssid : "";
+    currentSsid = pendingSsid;
+    pendingPass = pass ? pass : "";
+    useSavedPassword = !pass;
+    pending = Request::Join;
+    st = State::Connecting;
+    return true;
 }
 
+static void startAccessPoint(Print& out);
+
 void loop(Print& out) {
-    if (leaveRequested) {
-        stopStation();
-        leaveRequested = false;
+    if (bootReservation) {
+        if (lease == Lease::Idle && pending == Request::None && millis() - bootReservation < 6000) return;
+        bootReservation = 0;
+    }
+    if (lease == Lease::Releasing) {
+        joinRequested = false;
+        if (disconnectPending || (!interactive && !scanWatch) || st == State::Failed) stopStation();
+        lease = Lease::Idle;
         return;
     }
     if (disconnectPending) disconnect();
+    if (pending != Request::None || lease == Lease::Requested) {
+        // An in-flight settings scan must still be drained below. Never
+        // block the UI loop waiting for the Bluetooth task or a worker.
+        if (server) {
+            if (lease == Lease::Requested) lease = Lease::Denied;
+        } else if (!scanWanted) {
+            hr::Pause pause = hr::pauseForWifi();
+            if (pause == hr::Pause::Requested) return;
+            if (pause == hr::Pause::Failed) {
+                out.println("[radio] BLE handoff failed; Wi-Fi not started");
+                st = State::Failed;
+                stopStation();
+                if (lease == Lease::Requested) lease = Lease::Denied;
+                return;
+            }
+            // The 64 KiB TCP receive window can fill with ~1500-byte packets.
+            // The default 4096-byte cutoff puts those in internal RAM, starving
+            // AES despite PSRAM-backed TLS and SDIO. Restore it on shutdown.
+            if (!packetMemory && ESP.getPsramSize()) {
+                heap_caps_malloc_extmem_enable(256);
+                packetMemory = true;
+            }
+            Request next = pending;
+            pending = Request::None;
+            if (next == Request::Join) {
+                interactive = true;
+                startConnection(pendingSsid.c_str(), useSavedPassword ? nullptr : pendingPass.c_str(), out);
+            } else if (next == Request::Scan) {
+                if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
+                if (st == State::Failed) st = State::Off;
+                lastAutoScan = millis();
+                scanWanted = true;
+                WiFi.scanNetworks(true);
+            } else if (next == Request::Setup) {
+                startAccessPoint(out);
+            }
+            if (lease == Lease::Requested && !scanWanted)
+                lease = server ? Lease::Denied : Lease::Granted;
+        }
+    }
     if (joinRequested) {
         if (st != State::Connecting && !connected()) startConnection(nullptr, nullptr, out);
         joinRequested = false;
     }
-    if (st == State::Connecting) {
+    if (st == State::Connecting && pending != Request::Join) {
         if (autoJoinScanning) {
             int n = WiFi.scanComplete();
             if (n >= 0) {
@@ -492,7 +570,7 @@ void loop(Print& out) {
                     if (!server) WiFi.mode(WIFI_OFF);
                     st = State::Failed;
                 }
-            } else if (n == WIFI_SCAN_FAILED || millis() - connectStartMs > 10000) {
+            } else if (n == WIFI_SCAN_FAILED || millis() - connectStartMs > SCAN_TIMEOUT_MS) {
                 autoJoinScanning = false;
                 buildAutoQueue();
                 if (!startNextAutoJoin(out)) {
@@ -548,11 +626,19 @@ void loop(Print& out) {
         } else if (n == WIFI_SCAN_FAILED) {
             scanWanted = false;
             scanGen++;
+        } else if (millis() - lastAutoScan > SCAN_TIMEOUT_MS) {
+            out.println("[wifi] scan timed out");
+            scanGen++;
+            st = State::Failed;
+            stopStation();
+            if (lease == Lease::Requested) lease = Lease::Denied;
         }
-    } else if (scanWatch && !server && st != State::Connecting &&
+    } else if (scanWatch && !server && !transferring() && st != State::Connecting &&
                WiFi.scanComplete() != WIFI_SCAN_RUNNING && millis() - lastAutoScan > SCAN_INTERVAL_MS) {
         beginScan();
     }
+    if (!transferring() && !server && !scanWatch && !scanWanted && pending == Request::None &&
+        hr::wifiPaused() && (!interactive || st == State::Failed)) stopStation();
 }
 
 void disconnect() {
@@ -560,6 +646,7 @@ void disconnect() {
     Control control;
     disconnectPending = !control.locked;
     if (disconnectPending) return;
+    st = State::Off;
     stopStation();
 }
 
@@ -578,20 +665,18 @@ void forget() {
 
 void beginScan() {
     Control control;
-    if (!control.locked || st == State::Connecting) return;
+    if (!control.locked || server || st == State::Connecting || pending != Request::None) return;
     if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return;
-    if (!server && WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
-    lastAutoScan = millis();
-    scanWanted = true;
-    WiFi.scanNetworks(true);
+    pending = Request::Scan;
 }
 
 void watchScan(bool on) {
     scanWatch = on;
     if (on) beginScan();
+    else if (pending == Request::Scan) pending = Request::None;
 }
 
-bool scanning() { return scanWanted || WiFi.scanComplete() == WIFI_SCAN_RUNNING; }
+bool scanning() { return pending == Request::Scan || scanWanted || WiFi.scanComplete() == WIFI_SCAN_RUNNING; }
 
 uint32_t scanGeneration() { return scanGen; }
 
@@ -618,10 +703,14 @@ const char* ssid() {
     return currentSsid.isEmpty() ? storedSsid() : currentSsid.c_str();
 }
 
-void startSetup(Print& out) {
+void startSetup(Print&) {
     Control control;
-    if (!control.locked || server) return;
+    if (!control.locked || server || st == State::Connecting) return;
     disconnectPending = false;
+    pending = Request::Setup;
+}
+
+static void startAccessPoint(Print& out) {
     WiFi.mode(WIFI_AP_STA);
     if (!WiFi.softAP(apName)) {
         out.println("[wifi] ERR could not start the setup network");
@@ -643,6 +732,7 @@ void startSetup(Print& out) {
 }
 
 void stopSetup() {
+    if (pending == Request::Setup) pending = Request::None;
     Control control;
     if (!control.locked || !server) return;
     server->stop();
@@ -658,7 +748,7 @@ void stopSetup() {
     Serial.println("[wifi] setup network closed");
 }
 
-bool setupActive() { return server != nullptr; }
+bool setupActive() { return server != nullptr || pending == Request::Setup; }
 
 bool setupClosing() { return server && connectedInSetupMs; }
 

@@ -1,4 +1,6 @@
 #include <Arduino.h>
+#include <esp_heap_caps.h>
+#include <new>
 #include <time.h>
 
 #include <string.h>
@@ -50,8 +52,16 @@ public:
 };
 
 DevicePlatform platform;
-// Holds every result of a program (about 30 kB), so it stays in static storage.
-Session instance(platform);
+// This ~30 KiB result store used to occupy internal DMA RAM even while idle.
+// It is never used from an ISR. Construct it once after PSRAM is available,
+// leaving internal RAM for the radio and hardware AES during HTTPS transfers.
+Session& instance() {
+    static Session* const session = [] {
+        void* mem = heap_caps_malloc(sizeof(Session), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        return mem ? new (mem) Session(platform) : new Session(platform);
+    }();
+    return *session;
+}
 
 // The results of a finished training go to the SD card as one more file of its recording.
 struct Pending {
@@ -65,13 +75,13 @@ void saveResults() {
     if (!pending.tracking) return;
     pending.tracking = false;
     if (pending.session < 0) return;
-    if (!training_history::save(instance.controller(), pending.name, pending.session, pending.when))
+    if (!training_history::save(instance().controller(), pending.name, pending.session, pending.when))
         Serial.printf("[training] results of S%04d not saved\n", pending.session);
 }
 
 // Called when the controller is done: wait for the recording's files to close first.
 void saveWhenClosed(bool force) {
-    if (!pending.tracking || !instance.finished()) return;
+    if (!pending.tracking || !instance().finished()) return;
     if (force) logger::flushAll(3000);
     else if (logger::sessionOpen() || logger::closing()) return;
     saveResults();
@@ -85,7 +95,7 @@ ArmResult arm(const Program& program) {
     saveWhenClosed(true);  // results still waiting from the previous training
     pending.tracking = false;
     strlcpy(platform.name, program.name, sizeof(platform.name));
-    ArmResult r = instance.arm(program);
+    ArmResult r = instance().arm(program);
     if (r.ok()) {
         pending.tracking = true;
         pending.session = logger::sessionOpen() ? logger::sessionNumber() : -1;
@@ -94,25 +104,25 @@ ArmResult arm(const Program& program) {
     }
     return r;
 }
-void cancel() { instance.cancel(); }
-bool active() { return instance.active(); }
-bool ownsSession() { return instance.ownsSession(); }
-bool finished() { return instance.finished(); }
+void cancel() { instance().cancel(); }
+bool active() { return instance().active(); }
+bool ownsSession() { return instance().ownsSession(); }
+bool finished() { return instance().finished(); }
 void dismiss() {
     saveWhenClosed(true);
-    instance.dismiss();
+    instance().dismiss();
 }
-View view() { return instance.view(); }
-const Controller& controller() { return instance.controller(); }
+View view() { return instance().view(); }
+const Controller& controller() { return instance().controller(); }
 
 void update() {
-    instance.update();
+    instance().update();
     saveWhenClosed(false);
 }
-void onCatch(int64_t catchUs) { instance.onCatch(catchUs); }
-void beforeStop(int64_t nowUs) { instance.beforeStop(nowUs); }
-bool blocksStart() { return instance.blocksStart(); }
-bool blocksLap() { return instance.blocksLap(); }
+void onCatch(int64_t catchUs) { instance().onCatch(catchUs); }
+void beforeStop(int64_t nowUs) { instance().beforeStop(nowUs); }
+bool blocksStart() { return instance().blocksStart(); }
+bool blocksLap() { return instance().blocksLap(); }
 
 }  // namespace session
 

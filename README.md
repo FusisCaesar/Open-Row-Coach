@@ -117,6 +117,23 @@ sensor updates. Do not distribute a development build as the USB bootstrap.
 
 ## Using it
 
+### Tablet status and firmware recovery
+
+The header shows Bluetooth, Wi-Fi, heart rate, the remote button and battery,
+including during setup. **Listen** means the tablet is listening for the saved
+button's broadcasts, not that it has a connection to the button. While Wi-Fi
+owns the radio, the tablet pauses scanning and disconnects heart rate without
+forgetting the sensor. Close the Wi-Fi or map download screen to resume BLE;
+background transfers release Wi-Fi automatically. Do downloads before rowing.
+
+Under **Settings → System**, **Check** looks for newer firmware. **Reinstall
+current** checks the running image and copies that exact build to the other
+slot offline. This overwrites the old rollback image. **Roll back to previous**
+boots the other slot if it contains a different, valid OpenRowCoach image.
+This is the firmware on the tablet, not necessarily the preceding GitHub tag.
+Tap the same recovery button twice within four seconds. Stop recording first
+and keep the tablet powered until it restarts.
+
 ### First start
 
 After the OpenRowCoach splash, tap **Sign up or sign in**. OpenRowCoach tries
@@ -1071,6 +1088,7 @@ The scripts in `tools/` do this.
 
 ```powershell
 python tools\serial_log.py COM10 60                       # print status every 5 s and every stroke
+python tools\serial_log.py COM10 120 --send "1:J"        # OTA download and checksum only; no flash write
 python tools\serial_log.py COM10 60 log.txt --send "3:G,40:L,70:X"   # start, lap, stop at those seconds
 python tools\send.py COM10 N
 python tools\send.py COM10 C

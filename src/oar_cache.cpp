@@ -192,7 +192,7 @@ const char* save() {
 void worker(void*) {
     const char* result;
     {
-        net::Transfer transfer("oar-update", net::Transfer::Mode::Exclusive);
+        net::Transfer transfer("oar-update");
         if (!transfer || oarctl::busy() || ota::busy()) result = i18n::pick("Radio busy - try again", "Radio bezet - probeer opnieuw");
         else if (recording()) result = stopRecording();
         else if (!transfer.ensureConnected()) result = i18n::pick("Could not connect to Wi-Fi", "Wi-Fi-verbinding mislukt");
