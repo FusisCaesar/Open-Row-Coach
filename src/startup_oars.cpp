@@ -375,6 +375,14 @@ void begin(bool automatic, OpenSeat editor) {
     else overview();
 }
 
+void chooseBoat() {
+    const auto v = oars::view();
+    scullTab = !v.boat || oars::BOATS[v.boat].sculling;
+    show(Step::Boats);
+}
+
+bool choosingBoat() { return step == Step::Boats || step == Step::Arrange; }
+
 bool back() {
     switch (step) {
         case Step::Overview: return false;

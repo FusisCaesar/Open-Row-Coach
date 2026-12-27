@@ -4,8 +4,10 @@
 #include <math.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include "cloud.h"
+#include "logger.h"
 #include "display_fb.h"
 #include "i18n.h"
 #include "icons.h"
@@ -47,6 +49,18 @@ int editNumber = 0;
 
 bool bulkOpen = false;
 bool bulkStopping = false;
+bool cleanupOpen = false;
+bool cleaning = false;
+int cleanMode = 0;  // 0 = short sessions, 1 = already uploaded
+int cleanNums[recordings::MAX_SESSIONS];
+int cleanN = 0, cleanAt = 0, cleaned = 0, cleanFailed = 0;
+enum class CleanAsk { None, Short, Uploaded } cleanAsk = CleanAsk::None;
+int pendingNums[recordings::MAX_SESSIONS];
+int pendingN = 0;
+uint8_t pickedBits[(recordings::MAX_SESSIONS + 7) / 8];
+bool pickReady = false;
+int bulkScroll = 0;
+int bulkMaxScroll = 0;
 
 using session_sync::StravaState;
 bool stravaOpen = false;
@@ -71,7 +85,6 @@ struct Rect {
 
 int bodyH() { return H - HEADER_H; }
 
-Rect refreshBtn() { return {W - 388, 6, 162, HEADER_H - 12}; }
 Rect stravaBack() { return {24, H - 84, 204, 62}; }
 Rect stravaCheck() { return {244, H - 84, 316, 62}; }
 Rect stravaSend() { return {W - 384, H - 84, 360, 62}; }
@@ -133,7 +146,8 @@ void drawHeader() {
     char title[32];
     if (stravaOpen) snprintf(title, sizeof(title), "Strava");
     else if (editingName) snprintf(title, sizeof(title), "%s", i18n::pick("RENAME RECORDING", "OPNAME HERNOEMEN"));
-    else if (bulkOpen) snprintf(title, sizeof(title), "%s", i18n::pick("BULK UPLOAD", "ALLES UPLOADEN"));
+    else if (bulkOpen) snprintf(title, sizeof(title), "%s", i18n::pick("UPLOAD", "UPLOAD"));
+    else if (cleanupOpen) snprintf(title, sizeof(title), "%s", i18n::pick("CLEANUP", "OPRUIMEN"));
     else if (reviewNumber >= 0) snprintf(title, sizeof(title), "%s", i18n::pick("SESSION", "SESSIE"));
     else snprintf(title, sizeof(title), i18n::pick("RECORDINGS (%d)", "OPNAMES (%d)"), recordings::count());
     cv.drawString(title, 20, HEADER_H / 2);
@@ -154,29 +168,19 @@ void drawHeader() {
         char cmsg[96];
         bool cerr = false;
         cloud::status(cmsg, sizeof(cmsg), cerr);
-        if (cmsg[0] && reviewNumber < 0 && !editingName && !bulkOpen) {
-            cv.setClipRect(244, 0, W - 648, HEADER_H);
+        if (cmsg[0] && reviewNumber < 0 && !editingName && !bulkOpen && !cleanupOpen) {
+            cv.setClipRect(280, 0, W - 560, HEADER_H);
             cv.setTextDatum(middle_center);
             cv.setTextColor(cerr ? c.warn : c.ok);
-            cv.drawString(cmsg, (W - 160) / 2, HEADER_H / 2);
+            cv.drawString(cmsg, W / 2, HEADER_H / 2);
             cv.clearClipRect();
         }
     }
-    if (reviewNumber < 0 && !editingName && !bulkOpen) {
-        if (cloud::isSignedIn()) {
-            drawBulkBtn(refreshBtn(), i18n::tr(i18n::StravaRefresh), false, !cloud::busy());
-            Rect b = {W - 210, 6, 194, HEADER_H - 12};
-            cv.fillRoundRect(b.x, b.y, b.w, b.h, 10, c.accent);
-            cv.setFont(&fonts::FreeSansBold12pt7b);
-            cv.setTextDatum(middle_center);
-            cv.setTextColor(c.bg);
-            cv.drawString(i18n::pick("UPLOAD ALL", "UPLOAD ALLES"), b.x + b.w / 2, b.y + b.h / 2);
-        } else {
-            cv.setFont(&fonts::FreeSans12pt7b);
-            cv.setTextDatum(middle_right);
-            cv.setTextColor(c.label);
-            cv.drawString(i18n::pick("Sign in: Settings -> ACCOUNT", "Inloggen: Instellingen -> ACCOUNT"), W - 20, HEADER_H / 2);
-        }
+    if (reviewNumber < 0 && !editingName && !bulkOpen && !cleanupOpen && !cloud::isSignedIn()) {
+        cv.setFont(&fonts::FreeSans12pt7b);
+        cv.setTextDatum(middle_right);
+        cv.setTextColor(c.label);
+        cv.drawString(i18n::pick("Sign in: Settings -> ACCOUNT", "Inloggen: Instellingen -> ACCOUNT"), W - 20, HEADER_H / 2);
     }
 }
 
@@ -293,23 +297,7 @@ void drawList() {
 void openReview(int number);
 
 void tapList(int x, int y) {
-    if (y < HEADER_H) {
-        Rect b = {W - 210, 6, 194, HEADER_H - 12};
-        if (cloud::isSignedIn() && refreshBtn().hit(x, y) && !cloud::busy()) refreshHistory();
-        if (cloud::isSignedIn() && b.hit(x, y)) {
-            if (cloud::busy()) message(i18n::pick("Wait for the current transfer to finish", "Wacht tot de huidige overdracht klaar is"));
-            else if (!net::connected() && !net::hasStoredNetwork()) {
-                message(i18n::pick("Set up Wi-Fi under Settings -> WI-FI first",
-                                   "Stel eerst Wi-Fi in onder Instellingen -> WI-FI"));
-            } else {
-                bulkOpen = true;
-                bulkStopping = false;
-                if (!cloud::busy()) cloud::checkSessions();
-                dirty = true;
-            }
-        }
-        return;
-    }
+    if (y < HEADER_H) return;
     for (int r = 0; r < recordings::count(); r++) {
         int ry = HEADER_H + r * ROW_H - scroll;
         if (y < ry || y >= ry + ROW_H) continue;
@@ -710,13 +698,135 @@ void tapKeyboard(int x, int y) {
 
 struct ChipHit {
     Rect r;
-    int kind;  // 0 = team, 1 = boat, 2 = member
+    int kind;  // 0 = team, 1 = boat, 2 = member, 3 = session, 4 = all sessions
     int id;
     int clubId;
 };
-constexpr int MAX_CHIPS = 64;
+constexpr int MAX_CHIPS = 256;
 ChipHit chips[MAX_CHIPS];
 int chipCount = 0;
+
+bool pickedAt(int i) { return i >= 0 && i < pendingN && (pickedBits[i / 8] & (1 << (i % 8))); }
+
+void setPicked(int i, bool on) {
+    if (i < 0 || i >= pendingN) return;
+    if (on) pickedBits[i / 8] |= (uint8_t)(1 << (i % 8));
+    else pickedBits[i / 8] &= (uint8_t)~(1 << (i % 8));
+}
+
+int pickedCount() {
+    int n = 0;
+    for (int i = 0; i < pendingN; ++i)
+        if (pickedAt(i)) ++n;
+    return n;
+}
+
+int pickIndex(int number) {
+    for (int i = 0; i < pendingN; ++i)
+        if (pendingNums[i] == number) return i;
+    return -1;
+}
+
+void syncPicks() {
+    if (cloud::busy()) return;
+    int nums[recordings::MAX_SESSIONS];
+    int n = cloud::pendingList(nums, recordings::MAX_SESSIONS);
+    bool same = pickReady && n == pendingN;
+    if (same) {
+        for (int i = 0; i < n; ++i)
+            if (nums[i] != pendingNums[i]) {
+                same = false;
+                break;
+            }
+    }
+    if (same) return;
+    pendingN = n;
+    memset(pickedBits, 0, sizeof(pickedBits));
+    for (int i = 0; i < n; ++i) {
+        pendingNums[i] = nums[i];
+        setPicked(i, true);
+    }
+    pickReady = true;
+}
+
+const char* sessionChip(int number, char* out, size_t len) {
+    recordings::Info ri;
+    for (int i = 0; recordings::get(i, ri); ++i) {
+        if (ri.number != number) continue;
+        if (ri.label[0]) snprintf(out, len, "%s", ri.label);
+        else snprintf(out, len, "S%04d", number);
+        return out;
+    }
+    snprintf(out, len, "S%04d", number);
+    return out;
+}
+
+void countCleanup(int& shorts, int& uploaded) {
+    shorts = uploaded = 0;
+    recordings::Info ri;
+    for (int i = 0; recordings::get(i, ri); ++i) {
+        if (ri.shortSession()) ++shorts;
+        if (cloud::isUploaded(ri.number)) ++uploaded;
+    }
+}
+
+void finishCleanup() {
+    recordings::scan();
+    cleaning = false;
+    cleanAsk = CleanAsk::None;
+    if (cleanFailed) {
+        snprintf(msg, sizeof(msg),
+                 i18n::pick("Removed %d. Couldn't fully remove %d. Check the SD card.",
+                            "%d verwijderd. Kon %d niet volledig verwijderen. Controleer de SD-kaart."),
+                 cleaned, cleanFailed);
+    } else {
+        snprintf(msg, sizeof(msg),
+                 i18n::pick("Removed %d from the SD card.", "%d verwijderd van de SD-kaart."), cleaned);
+    }
+    msgUntil = millis() + 4000;
+    dirty = true;
+}
+
+void startCleanup(int mode) {
+    if (logger::sessionOpen() || cloud::busy() || cleaning) return;
+    cleanMode = mode;
+    cleanN = cleanAt = cleaned = cleanFailed = 0;
+    recordings::Info ri;
+    for (int i = 0; recordings::get(i, ri) && cleanN < recordings::MAX_SESSIONS; ++i) {
+        if (mode == 0 ? ri.shortSession() : cloud::isUploaded(ri.number)) cleanNums[cleanN++] = ri.number;
+    }
+    if (!cleanN) return;
+    cleaning = true;
+    cleanAsk = CleanAsk::None;
+    dirty = true;
+}
+
+void stepCleanup() {
+    if (!cleaning) return;
+    if (cleanAt >= cleanN) {
+        finishCleanup();
+        return;
+    }
+    int number = cleanNums[cleanAt++];
+    bool ok = false;
+    if (cleanMode == 0) {
+        for (int i = 0; i < recordings::count(); ++i) {
+            recordings::Info ri;
+            if (!recordings::get(i, ri) || ri.number != number) continue;
+            ok = recordings::removeShort(i);
+            break;
+        }
+    } else {
+        ok = recordings::remove(number);
+    }
+    if (ok) {
+        cloud::forgetSession(number);
+        ++cleaned;
+    } else {
+        ++cleanFailed;
+    }
+    dirty = true;
+}
 
 bool crewHas(const cloud::UploadMeta& m, int id) {
     for (int i = 0; i < m.crewCount; ++i)
@@ -738,14 +848,23 @@ void drawBulkBtn(Rect r, const char* text, bool primary, bool enabled) {
 void drawBulk() {
     cv.fillRect(0, HEADER_H, W, bodyH(), c.bg);
     chipCount = 0;
+    syncPicks();
 
     bool busy = cloud::busy();
     int upNum = cloud::uploadingNumber();
     int pending = cloud::pendingUploads();
     int conflicts = cloud::uploadConflicts();
+    int chosen = pickReady ? pickedCount() : 0;
     if (!busy) bulkStopping = false;
 
-    int y = HEADER_H + 18;
+    const int bottomY = H - 78;
+    const int viewTop = HEADER_H;
+    const int viewBot = bottomY - 10;
+    if (bulkScroll > bulkMaxScroll) bulkScroll = bulkMaxScroll;
+    if (bulkScroll < 0) bulkScroll = 0;
+
+    cv.setClipRect(0, viewTop, W, viewBot - viewTop);
+    int y = HEADER_H + 18 - bulkScroll;
     cv.setFont(&fonts::FreeSansBold12pt7b);
     cv.setTextDatum(top_left);
     char line[96];
@@ -758,9 +877,11 @@ void drawBulk() {
         cv.setTextColor(c.label);
     } else if (pending > 0) {
         snprintf(line, sizeof(line),
-                 pending == 1 ? i18n::pick("%d session ready to upload", "%d sessie klaar om te uploaden")
-                              : i18n::pick("%d sessions ready to upload", "%d sessies klaar om te uploaden"),
-                 pending);
+                 chosen == pending
+                     ? (pending == 1 ? i18n::pick("%d session ready to upload", "%d sessie klaar om te uploaden")
+                                     : i18n::pick("%d sessions ready to upload", "%d sessies klaar om te uploaden"))
+                     : i18n::pick("%d of %d sessions selected", "%d van %d sessies gekozen"),
+                 chosen == pending ? pending : chosen, pending);
         cv.setTextColor(c.ok);
     } else if (conflicts > 0) {
         snprintf(line, sizeof(line),
@@ -787,7 +908,7 @@ void drawBulk() {
     cloud::UploadMeta meta = cloud::uploadMeta();
     const auto* picker = cloud::teamPicker(meta);
 
-    auto drawChip = [&](int& cx, int& cy, int maxY, const char* text, bool selected, int kind, int id, int clubId) {
+    auto drawChip = [&](int& cx, int& cy, const char* text, bool selected, int kind, int id, int clubId) {
         cv.setFont(&fonts::FreeSans12pt7b);
         int tw = cv.textWidth(text);
         int cw = std::min(320, std::max(88, tw + 28));
@@ -796,19 +917,35 @@ void drawBulk() {
             cx = 24;
             cy += CH + GAP;
         }
-        if (cy + CH > maxY) return;
-        cv.fillRoundRect(cx, cy, cw, CH, 10, selected ? c.accent : c.btn);
-        cv.drawRoundRect(cx, cy, cw, CH, 10, selected ? c.accent : c.dim);
-        cv.setTextDatum(middle_center);
-        cv.setTextColor(selected ? c.bg : c.fg);
-        cv.setClipRect(cx + 6, cy, cw - 12, CH);
-        cv.drawString(text, cx + cw / 2, cy + CH / 2);
-        cv.clearClipRect();
-        if (chipCount < MAX_CHIPS) chips[chipCount++] = {{cx, cy, cw, CH}, kind, id, clubId};
+        bool visible = cy + CH > viewTop && cy < viewBot;
+        if (visible) {
+            cv.fillRoundRect(cx, cy, cw, CH, 10, selected ? c.accent : c.btn);
+            cv.drawRoundRect(cx, cy, cw, CH, 10, selected ? c.accent : c.dim);
+            cv.setTextDatum(middle_center);
+            cv.setTextColor(selected ? c.bg : c.fg);
+            cv.setClipRect(cx + 6, cy, cw - 12, CH);
+            cv.drawString(text, cx + cw / 2, cy + CH / 2);
+            cv.setClipRect(0, viewTop, W, viewBot - viewTop);
+        }
+        if (visible && chipCount < MAX_CHIPS) chips[chipCount++] = {{cx, cy, cw, CH}, kind, id, clubId};
         cx += cw + GAP;
     };
 
-    const int bottomY = H - 78;
+    int cx = 24;
+    if (!busy && pendingN > 0) {
+        cv.setFont(&fonts::FreeSansBold9pt7b);
+        cv.setTextDatum(top_left);
+        cv.setTextColor(c.label);
+        cv.drawString(i18n::pick("SESSIONS (TAP TO SELECT)", "SESSIES (TIK OM TE KIEZEN)"), 24, y);
+        y += 22;
+        cx = 24;
+        drawChip(cx, y, i18n::pick("ALL", "ALLES"), chosen == pendingN && pendingN > 0, 4, 0, 0);
+        for (int i = 0; i < pendingN; ++i) {
+            char label[40];
+            drawChip(cx, y, sessionChip(pendingNums[i], label, sizeof(label)), pickedAt(i), 3, pendingNums[i], 0);
+        }
+        y += 54;
+    }
 
     // 1. Team selector
     cv.setFont(&fonts::FreeSansBold9pt7b);
@@ -816,7 +953,7 @@ void drawBulk() {
     cv.setTextColor(c.label);
     cv.drawString(i18n::pick("TEAM", "PLOEG"), 24, y);
     y += 22;
-    int cx = 24;
+    cx = 24;
     if (!picker) {
         cv.setFont(&fonts::FreeSans12pt7b);
         cv.setTextColor(c.label);
@@ -827,11 +964,11 @@ void drawBulk() {
                       24, y + 6);
         y += 50;
     } else {
-        drawChip(cx, y, bottomY - 120, i18n::pick("Personal", "Persoonlijk"), meta.teamId == 0, 0, 0, 0);
+        drawChip(cx, y, i18n::pick("Personal", "Persoonlijk"), meta.teamId == 0, 0, 0, 0);
         for (int i = 0; i < picker->count; ++i) {
             const auto& t = picker->options[i];
             bool sel = (meta.teamId == t.id && meta.clubId == t.clubId);
-            drawChip(cx, y, bottomY - 120, t.name, sel, 0, t.id, t.clubId);
+            drawChip(cx, y, t.name, sel, 0, t.id, t.clubId);
         }
         y += 54;
     }
@@ -845,14 +982,14 @@ void drawBulk() {
         cv.drawString(i18n::pick("BOAT", "BOOT"), 24, y);
         y += 22;
         cx = 24;
-        drawChip(cx, y, bottomY - 70, i18n::pick("None", "Geen"), meta.boatId == 0, 1, 0, activeTeam.clubId);
+        drawChip(cx, y, i18n::pick("None", "Geen"), meta.boatId == 0, 1, 0, activeTeam.clubId);
         for (int i = 0; i < activeTeam.boatCount; ++i) {
             char bname[60];
             if (activeTeam.boats[i].extra[0])
                 snprintf(bname, sizeof(bname), "%s (%s)", activeTeam.boats[i].name, activeTeam.boats[i].extra);
             else
                 strlcpy(bname, activeTeam.boats[i].name, sizeof(bname));
-            drawChip(cx, y, bottomY - 70, bname, meta.boatId == activeTeam.boats[i].id, 1, activeTeam.boats[i].id,
+            drawChip(cx, y, bname, meta.boatId == activeTeam.boats[i].id, 1, activeTeam.boats[i].id,
                      activeTeam.clubId);
         }
         y += 54;
@@ -866,12 +1003,18 @@ void drawBulk() {
         cx = 24;
         for (int i = 0; i < activeTeam.memberCount; ++i) {
             bool sel = crewHas(meta, activeTeam.members[i].id);
-            drawChip(cx, y, bottomY - 10, activeTeam.members[i].name, sel, 2, activeTeam.members[i].id,
+            drawChip(cx, y, activeTeam.members[i].name, sel, 2, activeTeam.members[i].id,
                      activeTeam.clubId);
         }
+        y += 54;
     }
 
+    int contentH = (y + bulkScroll) - HEADER_H + 16;
+    bulkMaxScroll = std::max(0, contentH - (viewBot - viewTop));
+    cv.clearClipRect();
+
     // Bottom action bar
+    cv.fillRect(0, bottomY - 10, W, H - (bottomY - 10), c.bg);
     cv.drawFastHLine(0, bottomY - 10, W, c.dim);
     drawBulkBtn({24, bottomY, 160, 56}, i18n::pick("BACK", "TERUG"), false, true);
     drawBulkBtn({200, bottomY, 180, 56}, i18n::pick("REFRESH", "VERVERS"), false, !busy);
@@ -882,9 +1025,9 @@ void drawBulk() {
                     false, !bulkStopping);
     } else {
         char upLbl[32];
-        if (pending > 0) snprintf(upLbl, sizeof(upLbl), i18n::pick("UPLOAD ALL (%d)", "UPLOAD ALLES (%d)"), pending);
-        else snprintf(upLbl, sizeof(upLbl), "%s", i18n::pick("UPLOAD ALL", "UPLOAD ALLES"));
-        drawBulkBtn({W - 304, bottomY, 280, 56}, upLbl, true, !busy && pending > 0);
+        if (chosen > 0) snprintf(upLbl, sizeof(upLbl), i18n::pick("UPLOAD (%d)", "UPLOAD (%d)"), chosen);
+        else snprintf(upLbl, sizeof(upLbl), "%s", i18n::pick("UPLOAD", "UPLOAD"));
+        drawBulkBtn({W - 304, bottomY, 280, 56}, upLbl, true, !busy && chosen > 0);
     }
 }
 
@@ -914,9 +1057,13 @@ void tapBulk(int x, int y) {
                 cloud::stopAfterCurrent();
                 dirty = true;
             }
-        } else if (!cloud::busy() && cloud::pendingUploads() > 0) {
+        } else if (!cloud::busy() && pickedCount() > 0) {
+            int sel[recordings::MAX_SESSIONS];
+            int n = 0;
+            for (int i = 0; i < pendingN; ++i)
+                if (pickedAt(i)) sel[n++] = pendingNums[i];
             bulkStopping = false;
-            cloud::uploadPending();
+            cloud::uploadSelected(sel, n);
             dirty = true;
         }
         return;
@@ -925,6 +1072,18 @@ void tapBulk(int x, int y) {
     if (cloud::uploadingNumber() >= 0) return;  // lock selections while actively uploading
     for (int i = 0; i < chipCount; ++i) {
         if (!chips[i].r.hit(x, y)) continue;
+        if (chips[i].kind == 4) {
+            bool all = pickedCount() == pendingN && pendingN > 0;
+            for (int k = 0; k < pendingN; ++k) setPicked(k, !all);
+            dirty = true;
+            return;
+        }
+        if (chips[i].kind == 3) {
+            int at = pickIndex(chips[i].id);
+            if (at >= 0) setPicked(at, !pickedAt(at));
+            dirty = true;
+            return;
+        }
         cloud::UploadMeta meta = cloud::uploadMeta();
         if (chips[i].kind == 0) {
             if (meta.teamId != chips[i].id || meta.clubId != chips[i].clubId) {
@@ -953,9 +1112,141 @@ void tapBulk(int x, int y) {
     }
 }
 
+void drawCleanup() {
+    cv.fillRect(0, HEADER_H, W, bodyH(), c.bg);
+    int shorts = 0, uploaded = 0;
+    countCleanup(shorts, uploaded);
+    const int bottomY = H - 78;
+    cv.setTextDatum(top_left);
+
+    if (cleaning) {
+        cv.setFont(&fonts::FreeSansBold18pt7b);
+        cv.setTextColor(c.fg);
+        cv.drawString(cleanMode == 0 ? i18n::pick("Cleaning up short sessions", "Korte sessies opruimen")
+                                     : i18n::pick("Cleaning up uploaded sessions", "Geuploade sessies opruimen"),
+                      40, HEADER_H + 48);
+        char line[48];
+        snprintf(line, sizeof(line), i18n::pick("%d of %d", "%d van %d"), cleaned + cleanFailed, cleanN);
+        cv.setFont(&fonts::FreeSansBold12pt7b);
+        cv.setTextColor(c.accent);
+        cv.drawString(line, 40, HEADER_H + 120);
+        cv.setTextColor(c.label);
+        cv.drawString(i18n::pick("Keep OpenRowCoach on and leave the SD card in place.",
+                                 "Laat OpenRowCoach aan en haal de SD-kaart er niet uit."),
+                      40, HEADER_H + 170);
+        return;
+    }
+
+    if (cleanAsk != CleanAsk::None) {
+        bool shortsAsk = cleanAsk == CleanAsk::Short;
+        int n = shortsAsk ? shorts : uploaded;
+        char title[80];
+        if (shortsAsk)
+            snprintf(title, sizeof(title),
+                     n == 1 ? i18n::pick("Delete %d short session?", "%d korte sessie verwijderen?")
+                            : i18n::pick("Delete %d short sessions?", "%d korte sessies verwijderen?"),
+                     n);
+        else
+            snprintf(title, sizeof(title),
+                     n == 1 ? i18n::pick("Delete %d uploaded session?", "%d geuploade sessie verwijderen?")
+                            : i18n::pick("Delete %d uploaded sessions?", "%d geuploade sessies verwijderen?"),
+                     n);
+        cv.setFont(&fonts::FreeSansBold18pt7b);
+        cv.setTextColor(c.fg);
+        cv.drawString(title, 40, HEADER_H + 36);
+        cv.setFont(&fonts::FreeSans12pt7b);
+        cv.setTextColor(c.label);
+        if (shortsAsk) {
+            cv.drawString(i18n::pick("This permanently removes recordings under 30 seconds from this SD card.",
+                                     "Dit verwijdert opnames onder 30 seconden definitief van deze SD-kaart."),
+                          40, HEADER_H + 110);
+            cv.setTextColor(c.warn);
+            cv.drawString(i18n::pick("This includes sessions you haven't uploaded.",
+                                     "Dit geldt ook voor sessies die nog niet zijn geupload."),
+                          40, HEADER_H + 150);
+        } else {
+            cv.drawString(i18n::pick("This permanently removes sessions already in the analysis app from this SD card.",
+                                     "Dit verwijdert sessies die al in de analyse-app staan definitief van deze SD-kaart."),
+                          40, HEADER_H + 110);
+        }
+        cv.setTextColor(c.label);
+        cv.drawString(i18n::pick("Copies in the analysis app will stay there.",
+                                 "Kopieen in de analyse-app blijven bewaard."),
+                      40, HEADER_H + 190);
+        drawBulkBtn({40, bottomY, 280, 56}, i18n::pick("CANCEL", "ANNULEER"), false, true);
+        drawBulkBtn({W - 420, bottomY, 380, 56}, i18n::pick("DELETE FROM SD CARD", "VERWIJDER VAN SD-KAART"), true,
+                    !cloud::busy() && !logger::sessionOpen() && n > 0);
+        return;
+    }
+
+    cv.setFont(&fonts::FreeSans12pt7b);
+    cv.setTextColor(c.label);
+    cv.drawString(i18n::pick("Remove recordings from this SD card. Copies in the analysis app stay.",
+                             "Verwijder opnames van deze SD-kaart. Kopieen in de analyse-app blijven."),
+                  40, HEADER_H + 28);
+    if (cloud::busy()) {
+        cv.setTextColor(c.label);
+        cv.drawString(i18n::pick("Checking sessions...", "Sessies controleren..."), 40, HEADER_H + 68);
+    } else if (millis() < msgUntil) {
+        cv.setTextColor(c.warn);
+        cv.drawString(msg, 40, HEADER_H + 68);
+    }
+
+    char shortLbl[48], upLbl[56];
+    snprintf(shortLbl, sizeof(shortLbl), i18n::pick("SHORT SESSIONS (%d)", "KORTE SESSIES (%d)"), shorts);
+    snprintf(upLbl, sizeof(upLbl), i18n::pick("ALREADY UPLOADED (%d)", "AL GEUPLOAD (%d)"), uploaded);
+    bool ready = !cloud::busy() && !logger::sessionOpen();
+    drawBulkBtn({40, HEADER_H + 120, 560, 88}, shortLbl, false, ready && shorts > 0);
+    drawBulkBtn({680, HEADER_H + 120, 560, 88}, upLbl, false, ready && uploaded > 0);
+    cv.setFont(&fonts::FreeSans12pt7b);
+    cv.setTextDatum(top_left);
+    cv.setTextColor(c.label);
+    cv.drawString(i18n::pick("Under 30 seconds, including sessions not uploaded yet.",
+                             "Onder 30 seconden, ook sessies die nog niet zijn geupload."),
+                  40, HEADER_H + 230);
+    cv.drawString(i18n::pick("Every session already stored in the analysis app.",
+                             "Elke sessie die al in de analyse-app staat."),
+                  680, HEADER_H + 230);
+    if (logger::sessionOpen()) {
+        cv.setTextColor(c.warn);
+        cv.drawString(i18n::pick("Stop the recording before cleaning up.",
+                                 "Stop de opname voordat je opruimt."),
+                      40, HEADER_H + 290);
+    }
+}
+
+void tapCleanup(int x, int y) {
+    if (cleaning) return;
+    const int bottomY = H - 78;
+    int shorts = 0, uploaded = 0;
+    countCleanup(shorts, uploaded);
+    if (cleanAsk != CleanAsk::None) {
+        if (Rect{40, bottomY, 280, 56}.hit(x, y)) {
+            cleanAsk = CleanAsk::None;
+            dirty = true;
+            return;
+        }
+        if (Rect{W - 420, bottomY, 380, 56}.hit(x, y)) {
+            startCleanup(cleanAsk == CleanAsk::Short ? 0 : 1);
+            dirty = true;
+        }
+        return;
+    }
+    if (Rect{40, HEADER_H + 120, 560, 88}.hit(x, y) && shorts > 0 && !cloud::busy() && !logger::sessionOpen()) {
+        cleanAsk = CleanAsk::Short;
+        dirty = true;
+        return;
+    }
+    if (Rect{680, HEADER_H + 120, 560, 88}.hit(x, y) && uploaded > 0 && !cloud::busy() && !logger::sessionOpen()) {
+        cleanAsk = CleanAsk::Uploaded;
+        dirty = true;
+    }
+}
+
 uint32_t signature() {
     uint32_t s = recordings::count() * 7907 ^ (uint32_t)editingName << 28 ^ (uint32_t)bulkOpen << 27 ^
-                 (uint32_t)(reviewNumber + 1) * 92821u;
+                 (uint32_t)(reviewNumber + 1) * 92821u ^ (uint32_t)cleanupOpen << 26 ^ (uint32_t)cleaning << 25 ^
+                 (uint32_t)cleanAsk << 23 ^ (uint32_t)bulkScroll << 8 ^ (uint32_t)pickedCount();
     s ^= (millis() < msgUntil) << 20 ^ (confirmIdx + 1) << 22;
     s ^= cloud::generation() * 2654435761u;
     return s;
@@ -984,6 +1275,11 @@ void enter() {
     confirmIdx = -1;
     editingName = false;
     bulkOpen = false;
+    cleanupOpen = false;
+    cleaning = false;
+    cleanAsk = CleanAsk::None;
+    pickReady = false;
+    bulkScroll = 0;
     drag = Drag::None;
     dirty = true;
 }
@@ -992,24 +1288,89 @@ void leave() {
     stravaOpen = false;
     editingName = false;
     bulkOpen = false;
+    cleanupOpen = false;
+    cleaning = false;
+    cleanAsk = CleanAsk::None;
     if (reviewNumber >= 0) closeReview();
 }
 
-bool reviewing() { return reviewNumber >= 0 || bulkOpen || stravaOpen; }
+bool reviewing() { return reviewNumber >= 0 || bulkOpen || stravaOpen || cleanupOpen; }
 bool editing() { return editingName; }
 
 void back() {
     if (stravaOpen) stravaOpen = false;
     else if (editingName) editingName = false;
     else if (bulkOpen) bulkOpen = false;
-    else if (reviewNumber >= 0) closeReview();
+    else if (cleanupOpen) {
+        if (cleaning) return;
+        if (cleanAsk != CleanAsk::None) cleanAsk = CleanAsk::None;
+        else cleanupOpen = false;
+    } else if (reviewNumber >= 0) closeReview();
+    dirty = true;
+}
+
+void openUpload() {
+    if (!cloud::isSignedIn()) {
+        message(i18n::pick("Sign in under Settings -> ACCOUNT first", "Log eerst in onder Instellingen -> ACCOUNT"));
+        return;
+    }
+    if (cloud::busy()) {
+        message(i18n::pick("Wait for the current transfer to finish", "Wacht tot de huidige overdracht klaar is"));
+        return;
+    }
+    if (!net::connected() && !net::hasStoredNetwork()) {
+        message(i18n::pick("Set up Wi-Fi under Settings -> WI-FI first",
+                           "Stel eerst Wi-Fi in onder Instellingen -> WI-FI"));
+        return;
+    }
+    bulkOpen = true;
+    cleanupOpen = false;
+    bulkStopping = false;
+    pickReady = false;
+    bulkScroll = 0;
+    pendingN = 0;
+    cloud::checkSessions();
+    dirty = true;
+}
+
+void openCleanup() {
+    cleanupOpen = true;
+    bulkOpen = false;
+    cleanAsk = CleanAsk::None;
+    recordings::scan();
+    if (cloud::isSignedIn() && !cloud::busy() && (net::connected() || net::hasStoredNetwork())) cloud::checkSessions();
+    dirty = true;
+}
+
+void reload() {
+    recordings::scan();
+    confirmIdx = -1;
+    if (!cloud::isSignedIn()) {
+        message(i18n::pick("Sign in under Settings -> ACCOUNT first", "Log eerst in onder Instellingen -> ACCOUNT"));
+        dirty = true;
+        return;
+    }
+    if (cloud::busy()) {
+        message(i18n::pick("Wait for the current transfer to finish", "Wacht tot de huidige overdracht klaar is"));
+        dirty = true;
+        return;
+    }
+    if (!net::connected() && !net::hasStoredNetwork()) {
+        message(i18n::pick("Set up Wi-Fi under Settings -> WI-FI first",
+                           "Stel eerst Wi-Fi in onder Instellingen -> WI-FI"));
+        dirty = true;
+        return;
+    }
+    cloud::checkSessions();
+    refreshOnEntry = true;
     dirty = true;
 }
 
 void draw(bool force) {
     // Keep the athlete stable while waiting for explicit confirmation. Poll
     // accepted jobs only while Sessions is visible, even with auto-upload off.
-    if (!editingName && !bulkOpen && reviewNumber < 0 && !(stravaOpen && confirmGeneration) &&
+    stepCleanup();
+    if (!editingName && !bulkOpen && !cleanupOpen && reviewNumber < 0 && !(stravaOpen && confirmGeneration) &&
         (refreshOnEntry || millis() - lastHistory >= 8000) && !cloud::busy()) {
         lastHistory = millis();
         if (refreshOnEntry || cloud::stravaHistoryPending()) refreshHistory();
@@ -1025,6 +1386,7 @@ void draw(bool force) {
     if (stravaOpen) drawStrava();
     else if (editingName) osk::draw(cv, HEADER_H, c);
     else if (bulkOpen) drawBulk();
+    else if (cleanupOpen) drawCleanup();
     else if (reviewNumber >= 0) drawReview();
     else drawList();
     fb::push(cv, X0, Y0);
@@ -1035,6 +1397,7 @@ void tap(int x, int y) {
     if (stravaOpen) tapStrava(x, y);
     else if (editingName) tapKeyboard(x, y);
     else if (bulkOpen) tapBulk(x, y);
+    else if (cleanupOpen) tapCleanup(x, y);
     else if (reviewNumber >= 0) tapReview(x, y);
     else tapList(x, y);
 }
@@ -1042,8 +1405,11 @@ void tap(int x, int y) {
 void dragStart(int x, int y) {
     x -= X0, y -= Y0;
     dragX0 = x, dragY0 = y;
-    if (editingName || bulkOpen || stravaOpen || y < HEADER_H) {
+    if (editingName || cleanupOpen || stravaOpen || y < HEADER_H) {
         drag = Drag::None;
+    } else if (bulkOpen) {
+        drag = Drag::Scroll;
+        scrollStart = bulkScroll;
     } else if (reviewNumber >= 0) {
         bool map = !revError && review::summary().hasGps && x < REV_MAP_W;
         drag = map ? Drag::Pan : Drag::None;
@@ -1058,7 +1424,10 @@ void dragStart(int x, int y) {
 void dragMove(int x, int y) {
     x -= X0, y -= Y0;
     switch (drag) {
-        case Drag::Scroll: scroll = std::max(0, std::min(maxScroll(), scrollStart - (y - dragY0))); break;
+        case Drag::Scroll:
+            if (bulkOpen) bulkScroll = std::max(0, std::min(bulkMaxScroll, scrollStart - (y - dragY0)));
+            else scroll = std::max(0, std::min(maxScroll(), scrollStart - (y - dragY0)));
+            break;
         case Drag::Pan:
             revLat = dragLat0 + (y - dragY0) * revMpp / 111320.0;
             revLon = dragLon0 - (x - dragX0) * revMpp / (111320.0 * cos(revLat * M_PI / 180.0));

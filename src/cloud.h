@@ -94,7 +94,9 @@ bool sessionCheckInterrupted();  // previous boot reset during the radio operati
 // Only a completed, successful check can supply a batch.
 int pendingUploads();
 int uploadConflicts();
+int pendingList(int* out, int cap);
 bool uploadPending();
+bool uploadSelected(const int* numbers, int count);
 void stopAfterCurrent();
 void forgetSession(int number);
 

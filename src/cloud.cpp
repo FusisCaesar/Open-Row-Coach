@@ -989,10 +989,20 @@ bool doUpload(int number, net::Transfer& transfer, session_sync::Pending* stagin
     return false;
 }
 
+int16_t batchPick[MAX_UPLOADED];
+int batchPickN = 0;
+
+bool inBatch(int number) {
+    if (batchPickN <= 0) return true;
+    for (int i = 0; i < batchPickN; ++i)
+        if (batchPick[i] == number) return true;
+    return false;
+}
+
 void doBatch(net::Transfer& transfer) {
     for (int i = 0; i < checkCount; ++i) {
         auto& item = checks[i];
-        if (item.number < 0 || item.match != session_sync::Match::Missing) continue;
+        if (item.number < 0 || item.match != session_sync::Match::Missing || !inBatch(item.number)) continue;
         if (stopping) {
             setStatus(i18n::pick("Upload stopped", "Upload gestopt"));
             return;
@@ -1684,14 +1694,37 @@ static int countMatches(session_sync::Match match) {
 int pendingUploads() { return countMatches(session_sync::Match::Missing); }
 int uploadConflicts() { return countMatches(session_sync::Match::Conflict); }
 
-bool uploadPending() {
+int pendingList(int* out, int cap) {
+    int count = 0;
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (job == JobKind::None && verified && out && cap > 0) {
+        for (int i = 0; i < checkCount && count < cap; ++i)
+            if (checks[i].number >= 0 && checks[i].match == session_sync::Match::Missing) out[count++] = checks[i].number;
+    }
+    xSemaphoreGive(mtx);
+    return count;
+}
+
+bool startBatch(const int* numbers, int count) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     if (job != JobKind::None || !verified || logger::sessionOpen()) {
         xSemaphoreGive(mtx);
         return false;
     }
+    batchPickN = 0;
+    if (numbers && count > 0) {
+        if (count > MAX_UPLOADED) count = MAX_UPLOADED;
+        for (int i = 0; i < count; ++i) batchPick[batchPickN++] = (int16_t)numbers[i];
+    }
     stopping = false;
     return startWorker(JobKind::Batch);
+}
+
+bool uploadPending() { return startBatch(nullptr, 0); }
+
+bool uploadSelected(const int* numbers, int count) {
+    if (!numbers || count <= 0) return false;
+    return startBatch(numbers, count);
 }
 
 void stopAfterCurrent() { stopping = true; }

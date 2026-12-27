@@ -62,8 +62,10 @@ namespace {
 constexpr int W = 1280;
 constexpr int H = 720;
 constexpr int BAR_H = 56;
-constexpr int STATUS_W = 80, STATUS_X = W - 5 * STATUS_W;
-constexpr int BAR_MID_X = 228, BAR_MID_END = STATUS_X - 92;  // reserve the clock / SIM column
+constexpr int CLOCK_X = 16, CLOCK_W = 112;
+constexpr int STATUS_W = 74, STATUS_COUNT = 6, STATUS_X = W - STATUS_COUNT * STATUS_W;
+constexpr int BAR_LEFT_END = 360;
+constexpr int BAR_MID_X = BAR_LEFT_END, BAR_MID_END = STATUS_X - 8;
 constexpr int BIG_W = 640, BIG_H = 232;
 constexpr int SMALL_Y = BAR_H + 2 * BIG_H;
 constexpr int SMALL_W = 320, SMALL_H = 100;
@@ -111,6 +113,9 @@ M5Canvas effP(&M5.Display);     // efficiency score and technique panel
 bool crewAvailable();
 void cancelOarPairing();
 void enterSeatSetup();
+void openSegments();
+void openCrewBoats();
+void openCrewSensors();
 
 Screen screen = Screen::Home;
 Screen oarBack = Screen::Settings;
@@ -124,7 +129,7 @@ camera::Status camShown = camera::Status::Off;
 uint32_t lastMap = 0;
 uint32_t lastMapScan = 0;
 bool dragging = false;
-// On-map button that opens the Maps screen (Map screen, no session running).
+// On-map edit / place controls, top-left of the full map.
 constexpr int MAPS_BTN_X = 16, MAPS_BTN_Y = 16, MAPS_BTN_W = 170, MAPS_BTN_H = 64;
 
 struct Cache {
@@ -562,9 +567,20 @@ void drawBarMessage(const char* text) {
 // The first splash precedes net/HR/remote/metrics initialisation. Show unknown
 // values without touching the radios until the first loop.
 void drawHeader(const metrics::View* v, const char* left = "", const char* mid = "", bool racing = false) {
-    Indicator ble{"--", th->label}, wifi = ble, heart = ble, button = ble, battery = ble;
-    char bpm[8], level[8], clock[8] = "";
+    Indicator gps{"--", th->label}, ble = gps, wifi = gps, heart = gps, button = gps, battery = gps;
+    char sats[8], bpm[8], level[8], clock[8] = "--:--";
     if (v) {
+        if (!v->gpsConnected) gps = {i18n::pick("Off", "Uit"), th->warn};
+        else if (!v->gpsFix) {
+            if (v->sats > 0) {
+                snprintf(sats, sizeof(sats), "%d", v->sats);
+                gps = {sats, th->caution};
+            } else gps = {i18n::pick("Search", "Zoeken"), th->accent};
+        } else {
+            snprintf(sats, sizeof(sats), "%d", v->sats);
+            gps = {sats, th->ok};
+        }
+
         const bool paused = hr::wifiPaused();
         const bool scanning = hr::diagnostics().scanning;
         const Indicator pause{i18n::pick("Pause", "Pauze"), th->caution};
@@ -618,48 +634,53 @@ void drawHeader(const metrics::View* v, const char* left = "", const char* mid =
     }
 
     bool running = v && v->state == metrics::State::Running;
-    bool warn = v && !v->gpsFix && millis() >= hintUntil;
-    static char previous[224];
+    static char previous[256];
     char key[sizeof(previous)];
-    snprintf(key, sizeof(key), "%s|%s|%s|%d%d%d%d|%s:%d|%s:%d|%s:%d|%s:%d|%s",
-             left, mid, clock, racing, race.live, running, warn, ble.text, ble.color, wifi.text, wifi.color,
-             heart.text, heart.color, button.text, button.color, battery.text);
+    snprintf(key, sizeof(key), "%s|%s|%s|%d%d%d|%s:%d|%s:%d|%s:%d|%s:%d|%s:%d|%s",
+             left, mid, clock, racing, race.live, running, gps.text, gps.color, ble.text, ble.color, wifi.text,
+             wifi.color, heart.text, heart.color, button.text, button.color, battery.text);
     if (!forceRedraw && !strcmp(previous, key)) return;
     strlcpy(previous, key, sizeof(previous));
 
     barC.fillSprite(th->bg);
     barC.drawFastHLine(0, BAR_H - 1, W, th->dim);
-    barC.setFont(&fonts::FreeSansBold12pt7b);
     barC.setTextSize(1);
+    barC.setFont(&fonts::FreeSansBold18pt7b);
+    barC.setTextColor(th->fg);
+    barC.setTextDatum(middle_left);
+    barC.setClipRect(CLOCK_X, 0, CLOCK_W, BAR_H - 1);
+    barC.drawString(clock, CLOCK_X, BAR_H / 2);
+    int leftX = CLOCK_X + barC.textWidth(clock) + 16;
+    barC.clearClipRect();
+#if SIM_MODE
+    barC.setFont(&fonts::FreeSansBold9pt7b);
+    barC.setTextColor(th->caution);
+    barC.drawString("SIM", leftX, BAR_H / 2);
+    leftX += barC.textWidth("SIM") + 12;
+#endif
+    int leftW = BAR_LEFT_END - leftX - 8;
+    barC.setFont(&fonts::FreeSansBold12pt7b);
     if (racing) {
-        barC.fillRoundRect(6, 4, 214, BAR_H - 8, 10, race.live ? th->warn : th->accent);
+        barC.fillRoundRect(leftX - 6, 6, leftW + 4, BAR_H - 12, 10, race.live ? th->warn : th->accent);
         barC.setTextColor(race.live ? TFT_WHITE : th->bg);
     } else barC.setTextColor(running ? th->warn : th->label);
     barC.setTextDatum(middle_left);
-    barC.setClipRect(12, 0, BAR_MID_X - 20, BAR_H - 1);
-    if (barC.textWidth(left) > BAR_MID_X - 28) barC.setFont(&fonts::FreeSansBold9pt7b);
-    barC.drawString(left, 20, BAR_H / 2);
+    barC.setClipRect(leftX, 0, leftW, BAR_H - 1);
+    if (barC.textWidth(left) > leftW) barC.setFont(&fonts::FreeSansBold9pt7b);
+    barC.drawString(left, leftX, BAR_H / 2);
     barC.clearClipRect();
     barC.setTextDatum(middle_center);
     barC.setFont(&fonts::FreeSansBold12pt7b);
-    barC.setTextColor(warn ? th->warn : th->fg);
+    barC.setTextColor(th->fg);
     drawBarMessage(mid);
-    barC.setTextColor(th->label);
-    barC.setFont(&fonts::FreeSansBold12pt7b);
-#if SIM_MODE
-    barC.drawString(clock, STATUS_X - 46, 17);
     barC.setFont(&fonts::FreeSansBold9pt7b);
-    barC.drawString("SIM", STATUS_X - 46, 43);
-#else
-    barC.drawString(clock, STATUS_X - 46, BAR_H / 2);
-#endif
-    barC.setFont(&fonts::FreeSansBold9pt7b);
-    constexpr icons::Icon glyphs[] = {icons::Icon::Bluetooth, icons::Icon::Wifi, icons::Icon::Heart, icons::Icon::Fob};
-    const Indicator slots[] = {ble, wifi, heart, button, battery};
-    for (int i = 0; i < 5; ++i) {
+    constexpr icons::Icon glyphs[] = {icons::Icon::Locate, icons::Icon::Bluetooth, icons::Icon::Wifi,
+                                      icons::Icon::Heart, icons::Icon::Fob};
+    const Indicator slots[] = {gps, ble, wifi, heart, button, battery};
+    for (int i = 0; i < STATUS_COUNT; ++i) {
         int x = STATUS_X + i * STATUS_W, cx = x + STATUS_W / 2;
         barC.setClipRect(x + 2, 0, STATUS_W - 4, BAR_H - 1);
-        if (i < 4) icons::draw(barC, glyphs[i], cx, 17, 30, slots[i].color, th->bg);
+        if (i < STATUS_COUNT - 1) icons::draw(barC, glyphs[i], cx, 17, 30, slots[i].color, th->bg);
         else icons::drawBattery(barC, cx, 17, 40, v ? v->battery : -1, battery.color, th->bg);
         barC.setTextColor(slots[i].color);
         barC.drawString(slots[i].text, cx, 43);
@@ -690,13 +711,8 @@ void drawTopBar(const metrics::View& v) {
                          v.lastLap.number, t, v.lastLap.distance, split, v.lastLap.avgRate);
         if (v.lastLap.avgHr > 0 && n > 0 && n < (int)sizeof(mid))
             snprintf(mid + n, sizeof(mid) - n, "  %.0f bpm", v.lastLap.avgHr);
-    } else if (!v.gpsConnected) {
-        snprintf(mid, sizeof(mid), "%s", i18n::pick("GPS not connected", "GPS niet verbonden"));
-    } else if (!v.gpsFix) {
-        if (v.sats > 0) snprintf(mid, sizeof(mid), i18n::pick("GPS searching  %d sats", "GPS zoeken  %d sats"), v.sats);
-        else snprintf(mid, sizeof(mid), "%s", i18n::pick("GPS on, searching", "GPS aan, zoeken"));
     } else {
-        snprintf(mid, sizeof(mid), "GPS %.0f Hz  %d sats  HDOP %.1f", v.gpsHz, v.sats, v.hdop);
+        mid[0] = '\0';
     }
 
     const auto* offer = segments::get(raceStart.offered);
@@ -784,6 +800,22 @@ void drawButtons(const metrics::View& v) {
     if (raceStart.offered >= 0) {
         drawButton(1, i18n::pick("ARM RACE", "RACE KLAARZETTEN"), true, true);
         drawButton(2, i18n::pick("SKIP", "SLA OVER"), true);
+    } else if (screen == Screen::Map) {
+        drawButton(1, i18n::pick("MAPS", "KAARTEN"), !running);
+        drawButton(2, i18n::pick("SEGMENTS", "TRAJECTEN"), !race.live && !armed, segments::selected() >= 0);
+    } else if (screen == Screen::Crew) {
+        drawButton(1, i18n::pick("BOAT", "BOOT"), true);
+        drawButton(2, i18n::tr(i18n::CrewSeats), true);
+    } else if (screen == Screen::Sessions) {
+        bool inner = sessionsui::reviewing() || sessionsui::editing();
+        drawButton(1, i18n::pick("UPLOAD", "UPLOAD"), !inner && cloud::isSignedIn());
+        drawButton(2, i18n::pick("CLEANUP", "OPRUIMEN"), !inner);
+    } else if (screen == Screen::Home) {
+        drawButton(1, running ? i18n::pick("LAP", "RONDE") : i18n::pick("TRAINING", "TRAINING"), true);
+        if (stopped && !armed)
+            drawButton(2, i18n::pick("RESET", "WISSEN"), true, false, pending.armed(Action::Reset, millis()));
+        else
+            drawButton(2, i18n::pick("OARS", "RIEMEN"), settings::get().advanced && crewAvailable());
     } else {
         drawButton(1, i18n::pick("LAP", "RONDE"), running);
         drawButton(2, i18n::pick("RESET", "WISSEN"), stopped && !armed, false, stopped && !armed && pending.armed(Action::Reset, millis()));
@@ -806,10 +838,10 @@ void drawButtons(const metrics::View& v) {
         snprintf(crew, sizeof(crew), i18n::tr(i18n::CrewButton), settings::get().crew);
         drawSplitButton(crew, false, i18n::pick("CLEAR", "WIS"), Action::ClearStroke);
     } else if (screen == Screen::Crew) {
-        drawButton(3, i18n::tr(i18n::CrewSeats), true);
+        drawButton(3, i18n::pick("SENSORS", "SENSOREN"), true);
     } else if (screen == Screen::Sessions) {
         bool inner = sessionsui::reviewing() || sessionsui::editing();
-        drawButton(3, inner ? i18n::pick("BACK", "TERUG") : "", inner);
+        drawButton(3, inner ? i18n::pick("BACK", "TERUG") : i18n::pick("RELOAD", "VERVERS"), true);
     } else {
         drawButton(3, "", false);
     }
@@ -2757,9 +2789,6 @@ M5Canvas* mapCanvasFor(int& sx, int& sy, bool& full) {
 
 bool mapFullShown() { return screen == Screen::Map || (mapOnMain() && settings::get().camFull); }
 
-// Downloads are refused while recording, so the Maps screen is only offered between sessions.
-bool mapsButtonShown() { return screen == Screen::Map && metrics::view().state != metrics::State::Running; }
-
 // A full map frame takes longer than a UI frame, so it is drawn by its own task on the other
 // core and only pushed from here; the timer and metrics keep updating meanwhile.
 enum class MapJob : uint8_t { Idle, Drawing, Done };
@@ -2861,30 +2890,11 @@ void startMapTask() {
     xTaskCreatePinnedToCore(mapTaskRun, "map", 8192, nullptr, 1, &mapTask, 0);
 }
 
-// Canvas coordinates. The pair sits under MAPS between sessions, and in that corner while recording.
-void targetsButtonRect(int& x, int& y, int& w, int& h) {
-    x = MAPS_BTN_X;
-    y = mapsButtonShown() ? MAPS_BTN_Y + MAPS_BTN_H + 12 : MAPS_BTN_Y;
-    w = 190;
-    h = MAPS_BTN_H;
-}
-
-void segmentsButtonRect(int& x, int& y, int& w, int& h) {
-    int tx, ty, tw, th;
-    targetsButtonRect(tx, ty, tw, th);
-    x = tx + tw + 12;
-    y = ty;
-    w = 210;
-    h = th;
-}
-
 void editButtonRect(int& x, int& y, int& w, int& h) {
-    int sx, sy, sw, sh;
-    segmentsButtonRect(sx, sy, sw, sh);
-    x = sx + sw + 12;
-    y = sy;
+    x = MAPS_BTN_X;
+    y = MAPS_BTN_Y;
     w = 150;
-    h = sh;
+    h = MAPS_BTN_H;
 }
 
 bool mapCornerHit(int px, int py, void (*rect)(int&, int&, int&, int&)) {
@@ -2894,18 +2904,14 @@ bool mapCornerHit(int px, int py, void (*rect)(int&, int&, int&, int&)) {
     return px >= x && px < x + w && py >= FULL_CAM_Y + y && py < FULL_CAM_Y + y + h;
 }
 
-bool targetsButtonHit(int px, int py) { return mapCornerHit(px, py, targetsButtonRect); }
-bool segmentsButtonHit(int px, int py) { return mapCornerHit(px, py, segmentsButtonRect); }
 bool editButtonHit(int px, int py) {
     if (segPlacing || segments::selected() < 0) return false;
     return mapCornerHit(px, py, editButtonRect);
 }
 
 void placeUndoRect(int& x, int& y, int& w, int& h) {
-    int sx, sy, sw, sh;
-    segmentsButtonRect(sx, sy, sw, sh);
     x = MAPS_BTN_X;
-    y = sy + sh + 12;
+    y = MAPS_BTN_Y;
     w = 150;
     h = MAPS_BTN_H;
 }
@@ -2941,29 +2947,8 @@ void pushMap(M5Canvas* cv, int sx, int sy) {
     cv->setFont(&fonts::FreeSansBold12pt7b);
     cv->setTextSize(1);
     cv->setTextDatum(middle_center);
-    if (mapsButtonShown()) {
-        cv->fillRoundRect(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H, 10, th->btn);
-        cv->drawRoundRect(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H, 10, th->dim);
-        cv->setTextColor(th->btnText);
-        cv->drawString(i18n::pick("MAPS", "KAARTEN"), MAPS_BTN_X + MAPS_BTN_W / 2, MAPS_BTN_Y + MAPS_BTN_H / 2);
-        highlight(MAPS_BTN_X, MAPS_BTN_Y, MAPS_BTN_W, MAPS_BTN_H);
-    }
     if (screen == Screen::Map) {
         int x, y, w, h;
-        targetsButtonRect(x, y, w, h);
-        bool lit = targets::selected() >= 0;
-        cv->fillRoundRect(x, y, w, h, 10, lit ? th->accent : th->btn);
-        cv->drawRoundRect(x, y, w, h, 10, th->dim);
-        cv->setTextColor(lit ? th->bg : th->btnText);
-        cv->drawString(i18n::pick("TARGETS", "DOELEN"), x + w / 2, y + h / 2);
-        highlight(x, y, w, h);
-        segmentsButtonRect(x, y, w, h);
-        lit = segments::selected() >= 0 || segPlacing;
-        cv->fillRoundRect(x, y, w, h, 10, lit ? th->accent : th->btn);
-        cv->drawRoundRect(x, y, w, h, 10, th->dim);
-        cv->setTextColor(lit ? th->bg : th->btnText);
-        cv->drawString(i18n::pick("SEGMENTS", "TRAJECTEN"), x + w / 2, y + h / 2);
-        highlight(x, y, w, h);
         const char* segName = segments::selectedName();
         if (segName[0] && !segPlacing) {
             editButtonRect(x, y, w, h);
@@ -3313,11 +3298,6 @@ bool mapControlHit(int px, int py) {
     if (mapview::zoomOutRect(mapC, bx, by, bw, bh, large) && hit(bx, by, bw, bh)) return true;
     if (mapview::orientationRect(mapC, bx, by, bw, bh, large) && hit(bx, by, bw, bh)) return true;
     if (!mapFollow && mapview::recenterRect(mapC, bx, by, bw, bh, large) && hit(bx, by, bw, bh)) return true;
-    if (mapsButtonShown() && px >= MAPS_BTN_X && px < MAPS_BTN_X + MAPS_BTN_W &&
-        py >= FULL_CAM_Y + MAPS_BTN_Y && py < FULL_CAM_Y + MAPS_BTN_Y + MAPS_BTN_H)
-        return true;
-    if (targetsButtonHit(px, py)) return true;
-    if (segmentsButtonHit(px, py)) return true;
     if (editButtonHit(px, py)) return true;
     if (placeButtonHit(px, py, false) || placeButtonHit(px, py, true)) return true;
     return false;
@@ -3543,11 +3523,37 @@ int tgtMaxScroll() {
     return extra > 0 ? extra : 0;
 }
 
+constexpr int COURSE_TAB_X = 16, COURSE_TAB_W = 280, COURSE_TAB_GAP = 12, COURSE_TAB_Y = 12, COURSE_TAB_H = 56;
+
+int courseTabAt(int x, int cy) {
+    if (cy < COURSE_TAB_Y || cy >= COURSE_TAB_Y + COURSE_TAB_H) return -1;
+    if (x >= COURSE_TAB_X && x < COURSE_TAB_X + COURSE_TAB_W) return 0;
+    int targetsX = COURSE_TAB_X + COURSE_TAB_W + COURSE_TAB_GAP;
+    if (x >= targetsX && x < targetsX + COURSE_TAB_W) return 1;
+    return -1;
+}
+
+void drawCourseTabs(M5Canvas& c, bool targetsOn) {
+    auto tab = [&](int i, const char* label, bool on) {
+        int x = COURSE_TAB_X + i * (COURSE_TAB_W + COURSE_TAB_GAP);
+        c.fillRoundRect(x, COURSE_TAB_Y, COURSE_TAB_W, COURSE_TAB_H, 14, on ? th->accent : th->btn);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextDatum(middle_center);
+        c.setTextColor(on ? th->bg : th->btnText);
+        c.drawString(label, x + COURSE_TAB_W / 2, COURSE_TAB_Y + COURSE_TAB_H / 2);
+        press::outline(c, x, COURSE_TAB_Y, COURSE_TAB_W, COURSE_TAB_H, 14);
+    };
+    tab(0, i18n::pick("SEGMENTS", "TRAJECTEN"), !targetsOn);
+    tab(1, i18n::pick("TARGETS", "DOELEN"), targetsOn);
+}
+
 void openTargets() {
     if (race.live) return showHint(i18n::pick("Stop the race to edit targets", "Stop de race om doelen te wijzigen"));
     if (screen == Screen::Targets) return;
-    tgtBack = screen;
+    tgtBack = screen == Screen::Segments ? segBack : screen;
     tgtScroll = 0;
+    tgtConfirm = -1;
+    tgtEdit = -1;
     setScreen(Screen::Targets);
 }
 
@@ -3603,15 +3609,13 @@ void drawTargets() {
 
     M5Canvas& c = wifiC;
     c.fillSprite(th->bg);
-    c.setFont(&fonts::FreeSansBold18pt7b);
     c.setTextSize(1);
-    c.setTextDatum(middle_left);
-    c.setTextColor(th->fg);
-    c.drawString(i18n::pick("TARGETS", "DOELEN"), 24, 36);
+    drawCourseTabs(c, true);
     c.setFont(&fonts::FreeSansBold12pt7b);
     c.setTextDatum(middle_right);
     c.setTextColor(th->label);
-    c.drawString(i18n::pick("Hold the map to add", "Houd de kaart ingedrukt om toe te voegen"), W - 24, 36);
+    c.drawString(i18n::pick("Hold the map to add", "Houd de kaart ingedrukt om toe te voegen"), W - 24,
+                 COURSE_TAB_Y + COURSE_TAB_H / 2);
     c.drawFastHLine(0, TGT_HEAD - 1, W, th->dim);
 
     int n = targets::count();
@@ -3672,7 +3676,10 @@ void onTargetsTap(int x, int y) {
         forceRedraw = true;
         return;
     }
-    if (cy < TGT_HEAD) return;
+    if (cy < TGT_HEAD) {
+        if (courseTabAt(x, cy) == 0) openSegments();
+        return;
+    }
     int i = (cy - TGT_HEAD + tgtScroll) / TGT_ROW;
     if (!targets::get(i)) return;
     if (x >= tgtDeleteX()) {
@@ -3739,12 +3746,14 @@ void openSegments() {
     if (race.live) return showHint(i18n::pick("Stop the race to change course", "Stop de race om van traject te wisselen"));
     if (screen == Screen::Segments) return;
     raceStart.skipped = -1;  // the list can change segment indexes
-    segBack = screen;
-    segScroll = 0;
-    segBuilding = false;
-    segRename = -1;
-    segConfirm = -1;
-    segCopy = -1;
+    segBack = screen == Screen::Targets ? tgtBack : screen;
+    if (screen != Screen::Targets) {
+        segScroll = 0;
+        segBuilding = false;
+        segRename = -1;
+        segConfirm = -1;
+        segCopy = -1;
+    }
     setScreen(Screen::Segments);
 }
 
@@ -4120,10 +4129,7 @@ void drawSegments() {
         c.drawString(i18n::pick("SAVE", "OPSLAAN"), ax + 75, 38);
         if (ready) press::outline(c, ax, 12, 150, 52, 12);
     } else {
-        c.setFont(&fonts::FreeSansBold18pt7b);
-        c.setTextDatum(middle_left);
-        c.setTextColor(th->fg);
-        c.drawString(i18n::pick("SEGMENTS", "TRAJECTEN"), 24, 36);
+        drawCourseTabs(c, false);
         c.fillSmoothRoundRect(ax, 10, 150, 52, 12, th->btn);
         c.setFont(&fonts::FreeSansBold12pt7b);
         c.setTextDatum(middle_center);
@@ -4294,7 +4300,10 @@ void onSegmentsTap(int x, int y) {
         beginPlaceSegment();
         return;
     }
-    if (cy < SEG_HEAD) return;
+    if (cy < SEG_HEAD) {
+        if (courseTabAt(x, cy) == 1) openTargets();
+        return;
+    }
     int i = (cy - SEG_HEAD + segScroll) / SEG_ROW;
     if (!segments::get(i)) return;
     if (x >= segDeleteX()) {
@@ -4545,12 +4554,30 @@ bool crewAvailable() {
 #endif
 }
 
+enum class CrewEntry : uint8_t { Setup, Boats, Sensors };
+CrewEntry crewEntry = CrewEntry::Setup;
+
 void openOarSeats() {
     if (screen == Screen::OarSeats) return;
     oarDetail = -1;
     allSeats = false;
+    crewEntry = CrewEntry::Setup;
     oarBack = screen;
     setScreen(Screen::OarSeats);
+}
+
+void openCrewBoats() {
+    openOarSeats();
+    crewEntry = CrewEntry::Boats;
+    oarsetup::chooseBoat();
+    forceRedraw = true;
+}
+
+void openCrewSensors() {
+    openOarSeats();
+    crewEntry = CrewEntry::Sensors;
+    allSeats = true;
+    forceRedraw = true;
 }
 
 void closeOarSeats() {
@@ -4570,6 +4597,24 @@ void closeOarSeats() {
         oarDetail = -1;
         pending = {};
         forceRedraw = true;
+        return;
+    }
+    if (oarBack == Screen::Crew && crewEntry == CrewEntry::Boats) {
+        if (oarsetup::choosingBoat()) {
+            setScreen(Screen::Crew);
+            return;
+        }
+        if (oarsetup::back()) {
+            press::touch.cancel();
+            forceRedraw = true;
+            return;
+        }
+        setScreen(Screen::Crew);
+        return;
+    }
+    if (oarBack == Screen::Crew && crewEntry == CrewEntry::Sensors && allSeats) {
+        allSeats = false;
+        setScreen(Screen::Crew);
         return;
     }
     if (oarBack == Screen::Crew && (allSeats || oarsetup::back())) {
@@ -5043,17 +5088,64 @@ void drawGraphSlot(int slot, int x, int y, bool big, TileMetric m, const metrics
 void drawCrewControls(M5Canvas& c, const crewlive::Layout& rig, bool align, uint16_t ink) {
     using namespace crewlive;
     constexpr int y = BUTTON_Y + BUTTON_H / 2;
+    const metrics::View live = metrics::view();
+    const bool session = live.state == metrics::State::Running;
     c.setFont(&fonts::FreeSansBold12pt7b);
     for (auto side : {oars::Side::Port, oars::Side::Starboard}) {
         int x = CX + rig.direction(side) * (rig.timing ? 317 : 430);
-        c.fillSmoothRoundRect(x-80, 18, 160, 40, 12, oarsetup::sideColor(side, ink));
         c.setTextColor(TFT_WHITE);
-        c.drawString(i18n::tr(side == oars::Side::Port ? i18n::CrewPort : i18n::CrewStarboard), x, 38);
+        if (!session) {
+            c.fillSmoothRoundRect(x - 88, 14, 176, 48, 12, oarsetup::sideColor(side, ink));
+            c.setFont(&fonts::FreeSansBold12pt7b);
+            c.drawString(i18n::tr(side == oars::Side::Port ? i18n::CrewPort : i18n::CrewStarboard), x, 38);
+            continue;
+        }
+        char value[16];
+        const char* unit;
+        if (side == oars::Side::Port) {
+            fmtSplit(value, sizeof(value), live.split);
+            unit = "/500";
+        } else if (live.rate > 0) {
+            snprintf(value, sizeof(value), "%d", (int)lroundf(live.rate));
+            unit = "spm";
+        } else {
+            snprintf(value, sizeof(value), "--");
+            unit = "spm";
+        }
+        // 18 pt bold at 1.7x is 70% larger, for reading the live values from a distance.
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextSize(1.7f);
+        int vw = c.textWidth(value);
+        c.setTextSize(1);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        int uw = c.textWidth(unit);
+        int bw = vw + uw + 28;
+        if (bw < 210) bw = 210;
+        int left = x - bw / 2;
+        if (rig.timing) {
+            if (left < 236) left = 236;
+            if (left + bw > 1044) left = 1044 - bw;
+        } else {
+            if (left < 8) left = 8;
+            if (left + bw > 1272) left = 1272 - bw;
+        }
+        c.fillSmoothRoundRect(left, 4, bw, 78, 14, oarsetup::sideColor(side, ink));
+        int textLeft = left + (bw - vw - 8 - uw) / 2;
+        c.setTextColor(TFT_WHITE);
+        c.setFont(&fonts::FreeSansBold18pt7b);
+        c.setTextSize(1.7f);
+        c.setTextDatum(middle_left);
+        c.drawString(value, textLeft, 44);
+        c.setTextSize(1);
+        c.drawString(unit, textLeft + vw + 8, 48);
+        c.setTextDatum(middle_center);
     }
     for (int x : {FLIP_X, ALIGN_X}) {
         c.fillSmoothRoundRect(x, BUTTON_Y, BUTTON_W, BUTTON_H, 14, th->btn);
         press::outline(c, x, BUTTON_Y, BUTTON_W, BUTTON_H, 14);
     }
+    c.setFont(&fonts::FreeSansBold12pt7b);
+    c.setTextSize(1);
     c.setTextColor(th->fg);
     c.drawString(i18n::tr(rig.stern > 0 ? i18n::CrewBowUp : i18n::CrewSternUp), FLIP_X+126, y);
     for (int sign : {-1, 1}) {
@@ -5192,7 +5284,11 @@ void drawCrew() {
     using namespace crewlive;
     const auto v = oars::view();
     bool bowUp = settings::get().crewBowUp;
+    const metrics::View live = metrics::view();
     uint32_t h = oarDisplayKey(v, true) * 16777619u ^ (v.boat*8 + v.custom*4 + v.mirrored*2 + bowUp);
+    h = h * 16777619u ^ (uint32_t)live.state;
+    h = h * 16777619u ^ (uint32_t)lroundf(live.split * 10);
+    h = h * 16777619u ^ (uint32_t)lroundf(live.rate);
     static uint32_t shown = 0;
     if (!forceRedraw && shown == h) return;
     shown = h;
@@ -5866,8 +5962,8 @@ void onTap(int x, int y) {
         if (y >= BTN_Y && x / BTN_W == 4) closeOarSeats();
         return;
     }
-    // Centre of the top bar is the GPS status. Tap it for diagnostics.
-    if (y < BAR_H && x >= BAR_MID_X && x < BAR_MID_END) {
+    // GPS status is the first header icon. Tap it for diagnostics.
+    if (y < BAR_H && x >= STATUS_X && x < STATUS_X + STATUS_W) {
         if (screen == Screen::Gps) closeGps();
         else openGps();
         return;
@@ -5942,20 +6038,6 @@ void onTap(int x, int y) {
         return;
     }
     metrics::View v = metrics::view();
-    if (screen == Screen::Map && mapsButtonShown() && x >= MAPS_BTN_X && x < MAPS_BTN_X + MAPS_BTN_W &&
-        y >= FULL_CAM_Y + MAPS_BTN_Y && y < FULL_CAM_Y + MAPS_BTN_Y + MAPS_BTN_H) {
-        setScreen(Screen::Maps);
-        return;
-    }
-    if (targetsButtonHit(x, y)) {
-        openTargets();
-        return;
-    }
-    if (segmentsButtonHit(x, y)) {
-        if (segPlacing) cancelPlaceSegment();
-        openSegments();
-        return;
-    }
     if (editButtonHit(x, y)) {
         if (race.live) return showHint(i18n::pick("Stop the race to edit the course", "Stop de race om het traject te wijzigen"));
         segMapEdit = !segMapEdit;
@@ -5994,16 +6076,42 @@ void onTap(int x, int y) {
                 else if (pending.confirm(previous, Action::Stop, millis(), v.session)) metrics::stop();
                 break;
             case 1:
-                if (training::session::ownsSession()) showHint(i18n::pick("Training sets the laps itself", "Training zet de rondes zelf"));
-                else metrics::lap();
+                if (screen == Screen::Map) {
+                    if (v.state != State::Running) setScreen(Screen::Maps);
+                } else if (screen == Screen::Crew) {
+                    openCrewBoats();
+                } else if (screen == Screen::Sessions) {
+                    sessionsui::openUpload();
+                    forceRedraw = true;
+                } else if (screen == Screen::Home && v.state != State::Running) {
+                    goToScreen(Screen::Training);
+                } else if (training::session::ownsSession()) {
+                    showHint(i18n::pick("Training sets the laps itself", "Training zet de rondes zelf"));
+                } else metrics::lap();
                 break;
             case 2:
-                if (v.state == State::Stopped && pending.confirm(previous, Action::Reset, millis()))
+                if (screen == Screen::Map) {
+                    if (segPlacing) cancelPlaceSegment();
+                    openSegments();
+                } else if (screen == Screen::Crew) {
+                    openOarSeats();
+                } else if (screen == Screen::Sessions) {
+                    sessionsui::openCleanup();
+                    forceRedraw = true;
+                } else if (screen == Screen::Home && v.state != State::Stopped) {
+                    if (settings::get().advanced && crewAvailable()) goToScreen(Screen::Crew);
+                } else if (v.state == State::Stopped && pending.confirm(previous, Action::Reset, millis())) {
                     metrics::reset();
+                }
                 break;
             case 3:
                 if (screen == Screen::Home) cyclePip();
                 else if (screen == Screen::Map) cycleOrientation();
+                else if (screen == Screen::Sessions) {
+                    if (sessionsui::reviewing() || sessionsui::editing()) sessionsui::back();
+                    else sessionsui::reload();
+                    forceRedraw = true;
+                }
                 else if (screen == Screen::Efficiency) {
                     if (efficiency::strokeCount() > 0 && pending.confirm(previous, Action::ClearEfficiency, millis())) {
                         efficiency::reset();
@@ -6025,8 +6133,8 @@ void onTap(int x, int y) {
                     showHint(msg);
                     forceRedraw = true;
                 } else if (screen == Screen::Crew) {
-                    openOarSeats();
-                } else if (screen == Screen::Sessions) {
+                    openCrewSensors();
+                } else if (screen == Screen::Sessions && (sessionsui::reviewing() || sessionsui::editing())) {
                     sessionsui::back();
                     forceRedraw = true;
                 }
