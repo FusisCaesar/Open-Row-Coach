@@ -8,6 +8,7 @@
 #include <WiFiClientSecure.h>
 #include <cJSON.h>
 #include <esp_heap_caps.h>
+#include <esp_image_format.h>
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
@@ -18,10 +19,13 @@
 #include <atomic>
 #include <cstring>
 
+#include "cloud.h"
 #include "logger.h"
+#include "map_job.h"
 #include "metrics.h"
 #include "net.h"
 #include "oar_cache.h"
+#include "oar_control.h"
 #include "ota_version.h"
 
 #ifndef FW_VERSION
@@ -35,15 +39,15 @@ namespace ota {
 namespace {
 
 constexpr const char* MANIFEST_URL = "https://fusiscaesar.github.io/Open-Row-Coach/ota.json";
-constexpr int MIN_BATTERY_PCT = 20;
+constexpr const char* APP_URL = "https://fusiscaesar.github.io/Open-Row-Coach/firmware/" FW_VARIANT ".firmware.bin";
 
-enum class JobKind : uint8_t { None, Check, Install };
+enum class JobKind : uint8_t { None, Check, Verify, Install, Reinstall, Rollback };
+std::atomic<bool> previous{false};
 
 SemaphoreHandle_t mtx = nullptr;
 JobKind job = JobKind::None;
 bool available = false;
 char remoteVer[24] = "";
-char remoteUrl[192] = "";
 char remoteSha[65] = "";
 size_t remoteSize = 0;
 
@@ -76,7 +80,21 @@ const char* jsonStr(const cJSON* obj, const char* key) {
     return cJSON_IsString(it) && it->valuestring ? it->valuestring : "";
 }
 
+// On the P4 we saw AES descriptor allocation fail with 4.4 KiB of
+// DMA-capable internal RAM left, despite >40 KiB total internal free.
+// Don't start another handshake in this state (even for a tiny manifest).
+bool tlsHeadroom(bool quiet) {
+    constexpr uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+    if (heap_caps_get_free_size(caps) >= 8192 && heap_caps_get_largest_free_block(caps) >= 2048)
+        return true;
+    net::logMemory("OTA low DMA");
+    if (!quiet) setStatus(i18n::pick("Low internal memory - restart and retry",
+                                     "Te weinig intern geheugen - herstart en probeer opnieuw"), true);
+    return false;
+}
+
 bool fetchManifest(bool quiet) {
+    if (!tlsHeadroom(quiet)) return false;
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
@@ -108,22 +126,27 @@ bool fetchManifest(bool quiet) {
     const char* url = var ? jsonStr(var, "url") : "";
     const char* sha = var ? jsonStr(var, "sha256") : "";
     const cJSON* jsize = var ? cJSON_GetObjectItemCaseSensitive(var, "size") : nullptr;
-    size_t sz = cJSON_IsNumber(jsize) && jsize->valuedouble > 0 ? (size_t)jsize->valuedouble : 0;
+    const auto* slot = esp_ota_get_next_update_partition(nullptr);
+    if (!slot || strcmp(url, APP_URL) || !cJSON_IsNumber(jsize) ||
+        !validManifest(ver, sha, jsize->valuedouble, slot->size)) {
+        cJSON_Delete(root);
+        if (!quiet) setStatus(i18n::pick("Invalid update manifest", "Ongeldige updategegevens"), true);
+        return false;
+    }
 
-    bool newer = *ver && *url && strlen(sha) == 64 && sz > 0 && isNewer(ver, FW_VERSION);
+    bool newer = isNewer(ver, FW_VERSION);
     xSemaphoreTake(mtx, portMAX_DELAY);
     available = newer;
     strlcpy(remoteVer, ver, sizeof(remoteVer));
-    strlcpy(remoteUrl, url, sizeof(remoteUrl));
     strlcpy(remoteSha, sha, sizeof(remoteSha));
-    remoteSize = sz;
+    remoteSize = (size_t)jsize->valuedouble;
     bump();
     xSemaphoreGive(mtx);
     cJSON_Delete(root);
 
     if (newer) {
         char msg[64];
-        snprintf(msg, sizeof(msg), i18n::pick("Update v%s available", "Update v%s beschikbaar"), ver);
+        snprintf(msg, sizeof(msg), i18n::pick("Update v%s available", "Update v%s beschikbaar"), remoteVer);
         setStatus(msg);
     } else if (!quiet) {
         char msg[64];
@@ -133,42 +156,31 @@ bool fetchManifest(bool quiet) {
     return true;
 }
 
-// Downloads the whole image into PSRAM, checks its SHA-256, and only then erases and writes the OTA slot.
-// Erasing a 2.6 MB slot takes seconds; doing that in the middle of the download left the connection idle.
-// A bad or interrupted download therefore never touches the running firmware's flash.
-void doInstall() {
-    if (metrics::view().state == metrics::State::Running) {
+bool safeToWrite() {
+    const auto v = metrics::view();
+    bool recording = v.state == metrics::State::Running || logger::sessionOpen() || logger::closing();
+    if (canWrite(recording, v.battery)) return true;
+    if (recording) {
         setStatus(i18n::pick("Stop recording before updating", "Stop de opname voor de update"), true);
-        return;
-    }
-    int bat = metrics::view().battery;
-    if (bat >= 0 && bat < MIN_BATTERY_PCT) {
+    } else {
         setStatus(i18n::pick("Charge battery above 20% to update", "Laad de accu op tot boven 20% voor de update"), true);
-        return;
     }
+    return false;
+}
 
-    char url[192], expectSha[65], ver[24];
-    size_t expectSize = 0;
+// The transfer (including TLS and Wi-Fi) ends before we erase any flash.
+void download(uint8_t*& verified, size_t& length, bool testOnly) {
+    if (testOnly && !fetchManifest(false)) return;
+    char expectSha[65], ver[24];
     xSemaphoreTake(mtx, portMAX_DELAY);
-    strlcpy(url, remoteUrl, sizeof(url));
     strlcpy(expectSha, remoteSha, sizeof(expectSha));
     strlcpy(ver, remoteVer, sizeof(ver));
-    expectSize = remoteSize;
+    size_t total = remoteSize;
+    bool allowed = available || testOnly;
     curPct = 0;
     bump();
     xSemaphoreGive(mtx);
-
-    if (!url[0] || !expectSize) {
-        if (!fetchManifest(false)) return;
-        xSemaphoreTake(mtx, portMAX_DELAY);
-        bool ok = available;
-        strlcpy(url, remoteUrl, sizeof(url));
-        strlcpy(expectSha, remoteSha, sizeof(expectSha));
-        strlcpy(ver, remoteVer, sizeof(ver));
-        expectSize = remoteSize;
-        xSemaphoreGive(mtx);
-        if (!ok) return;
-    }
+    if (!allowed || !total) return;
 
     char msg[64];
     snprintf(msg, sizeof(msg), i18n::pick("Downloading v%s...", "v%s downloaden..."), ver);
@@ -176,7 +188,7 @@ void doInstall() {
 
     WiFiClientSecure client;
     client.setInsecure();
-    client.setHandshakeTimeout(30000);
+    client.setHandshakeTimeout(20);
     HTTPClient http;
     http.setTimeout(30000);
     http.setConnectTimeout(20000);
@@ -186,7 +198,6 @@ void doInstall() {
     // part way. Try the whole download more than once before reporting a failure.
     uint32_t t0 = millis();
     uint8_t* image = nullptr;
-    size_t total = 0;
     size_t written = 0;
     int code = -1;
     for (int attempt = 1; attempt <= 3; ++attempt) {
@@ -196,10 +207,14 @@ void doInstall() {
             heap_caps_free(image);
             image = nullptr;
             written = 0;
+            setPct(0);
             vTaskDelay(pdMS_TO_TICKS(1500));
             setStatus(i18n::pick("Download interrupted - retrying...", "Download onderbroken - opnieuw proberen..."));
         }
-        if (!http.begin(client, url)) continue;
+        code = -1;
+        if (!tlsHeadroom(false)) return;
+        if (!http.begin(client, APP_URL)) continue;
+        net::logMemory("ota HTTPS");
         Serial.printf("[ota] connect attempt %d, wifi %d, rssi %d dBm, largest block %u\n", attempt,
                       (int)WiFi.status(), WiFi.RSSI(),
                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
@@ -209,15 +224,9 @@ void doInstall() {
             continue;
         }
         int contentLen = http.getSize();
-        total = contentLen > 0 ? (size_t)contentLen : expectSize;
-        if (expectSize > 0 && contentLen > 0 && (size_t)contentLen != expectSize) {
+        if (contentLen != (int)total) {
             http.end();
             setStatus(i18n::pick("Firmware size mismatch", "Onjuiste firmwaregrootte"), true);
-            return;
-        }
-        if (total == 0) {
-            http.end();
-            setStatus(i18n::pick("Empty firmware download", "Lege firmwaredownload"), true);
             return;
         }
         image = (uint8_t*)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -230,7 +239,7 @@ void doInstall() {
         auto* stream = http.getStreamPtr();
         uint32_t lastReadMs = millis();
         int lastPct = -1;
-        while (written < total) {
+        while (stream && written < total && millis() - t0 < 180000) {
             if (!http.connected() && !stream->available()) break;
             int avail = stream->available();
             if (avail <= 0) {
@@ -238,7 +247,7 @@ void doInstall() {
                 vTaskDelay(pdMS_TO_TICKS(5));
                 continue;
             }
-            size_t want = min((size_t)avail, total - written);
+            size_t want = min((size_t)4096, min((size_t)avail, total - written));
             int got = stream->readBytes(image + written, want);
             if (got <= 0) break;
             lastReadMs = millis();
@@ -256,7 +265,7 @@ void doInstall() {
         if (written == total && total > 0) break;
         Serial.printf("[ota] stopped at %u of %u bytes\n", (unsigned)written, (unsigned)total);
     }
-    if (written != total) {
+    if (!image || !completeDownload(code, written, total)) {
         heap_caps_free(image);
         if (code < 0) setStatus(i18n::pick("Couldn't connect to the update server. Try again.", "Updateserver onbereikbaar. Probeer het opnieuw."), true);
         else if (code != 200) {
@@ -269,10 +278,15 @@ void doInstall() {
     uint8_t digest[32];
     mbedtls_sha256_context shaCtx;
     mbedtls_sha256_init(&shaCtx);
-    mbedtls_sha256_starts(&shaCtx, 0);
-    mbedtls_sha256_update(&shaCtx, image, total);
-    mbedtls_sha256_finish(&shaCtx, digest);
+    bool ok = mbedtls_sha256_starts(&shaCtx, 0) == 0 &&
+              mbedtls_sha256_update(&shaCtx, image, total) == 0 &&
+              mbedtls_sha256_finish(&shaCtx, digest) == 0;
     mbedtls_sha256_free(&shaCtx);
+    if (!ok) {
+        heap_caps_free(image);
+        setStatus(i18n::pick("Cannot verify firmware", "Firmwarecontrole mislukt"), true);
+        return;
+    }
 
     char hex[65];
     for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
@@ -282,7 +296,19 @@ void doInstall() {
         return;
     }
 
-    // The image is verified. From here on the OTA slot is erased and written.
+    verified = image;
+    length = total;
+}
+
+void restart() {
+    setStatus(i18n::pick("Firmware ready - restarting...", "Firmware klaar - opnieuw starten..."));
+    logger::flushAll(2000);
+    vTaskDelay(pdMS_TO_TICKS(800));
+    ESP.restart();
+}
+
+void writeImage(uint8_t* image, size_t total) {
+    if (!safeToWrite()) return;
     // Erasing and writing about 2.6 MB takes longer than the 5 s task watchdog, which reset the
     // OpenRowCoach mid-write and left the previous firmware running. Stretch the watchdog for this stretch only.
     setStatus(i18n::pick("Writing firmware...", "Firmware schrijven..."));
@@ -299,10 +325,10 @@ void doInstall() {
     if (!Update.begin(total, U_FLASH)) {
         esp_task_wdt_reconfigure(&wdtNormal);
         writingFlash = false;
-        heap_caps_free(image);
         setStatus(i18n::pick("Not enough OTA flash space", "Te weinig flashruimte voor de update"), true);
         return;
     }
+    previous = false;  // A partial write also invalidates the old slot.
     size_t done = 0;
     int flashPct = -1;
     unsigned chunks = 0;
@@ -310,7 +336,6 @@ void doInstall() {
         size_t n = min((size_t)4096, total - done);
         if (Update.write(image + done, n) != n) {
             Update.abort();
-            heap_caps_free(image);
             esp_task_wdt_reconfigure(&wdtNormal);
             writingFlash = false;
             setStatus(i18n::pick("Flash write failed", "Schrijven naar flash mislukt"), true);
@@ -324,19 +349,74 @@ void doInstall() {
             setPct(pct);
         }
     }
-    heap_caps_free(image);
     esp_task_wdt_reconfigure(&wdtNormal);
 
-    if (!Update.end(true)) {
+    if (!Update.end()) {
         writingFlash = false;
         setStatus(i18n::pick("Failed to finalize firmware update", "Firmware-update afronden mislukt"), true);
         return;
     }
 
-    setStatus(i18n::pick("Update installed - restarting...", "Update klaar - opnieuw starten..."));
-    logger::flushAll(2000);
-    vTaskDelay(pdMS_TO_TICKS(800));
-    ESP.restart();
+    restart();
+}
+
+// A double-slot board can reinstall even when the server now advertises a
+// different release. Verify the entire running app, never copy bootloader,
+// partition table, NVS or the unused tail of the partition.
+void reinstallLocal() {
+    const auto* running = esp_ota_get_running_partition();
+    const auto* other = esp_ota_get_next_update_partition(nullptr);
+    if (!running || !other || running == other) {
+        setStatus(i18n::pick("No second firmware slot", "Geen tweede firmwareplek"), true);
+        return;
+    }
+    esp_partition_pos_t pos{running->address, running->size};
+    esp_image_metadata_t info{};
+    if (esp_image_verify(ESP_IMAGE_VERIFY, &pos, &info) != ESP_OK ||
+        !info.image_len || info.image_len > other->size) {
+        setStatus(i18n::pick("Cannot verify current firmware", "Huidige firmware niet te controleren"), true);
+        return;
+    }
+    auto* image = (uint8_t*)heap_caps_malloc(info.image_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!image || esp_partition_read(running, 0, image, info.image_len) != ESP_OK)
+        setStatus(i18n::pick("Cannot copy firmware", "Firmware kopieren mislukt"), true);
+    else writeImage(image, info.image_len);
+    heap_caps_free(image);
+}
+
+// Arduino's project_name/version identify the core, not this application.
+// Reject empty, duplicate and failed slots, and check the app marker used by
+// older OpenRowCoach releases too. Boot selection revalidates the whole image.
+bool previousImage(const esp_partition_t* slot) {
+    auto* running = esp_ota_get_running_partition();
+    esp_app_desc_t here{}, there{};
+    esp_ota_img_states_t state{};
+    if (!running || !slot || slot == running || esp_ota_get_partition_description(running, &here) != ESP_OK ||
+        esp_ota_get_partition_description(slot, &there) != ESP_OK ||
+        !memcmp(here.app_elf_sha256, there.app_elf_sha256, sizeof(here.app_elf_sha256))) return false;
+    if (esp_ota_get_state_partition(slot, &state) == ESP_OK &&
+        (state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED || state == ESP_OTA_IMG_PENDING_VERIFY))
+        return false;
+    esp_partition_pos_t pos{slot->address, slot->size};
+    esp_image_metadata_t info{};
+    if (esp_image_verify(ESP_IMAGE_VERIFY, &pos, &info) != ESP_OK) return false;
+    constexpr std::string_view marker = MANIFEST_URL;
+    char block[2048];
+    for (size_t at = 0; at < info.image_len; at += sizeof(block) - marker.size() + 1) {
+        size_t n = min(sizeof(block), size_t(info.image_len - at));
+        if (esp_partition_read(slot, at, block, n) != ESP_OK) return false;
+        if (std::string_view(block, n).find(marker) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
+void selectPrevious() {
+    const auto* slot = esp_ota_get_next_update_partition(nullptr);
+    if (!previous || !previousImage(slot) || esp_ota_set_boot_partition(slot) != ESP_OK) {
+        setStatus(i18n::pick("No valid previous firmware", "Geen geldige vorige firmware"), true);
+        return;
+    }
+    restart();
 }
 
 void workerTask(void*) {
@@ -346,8 +426,16 @@ void workerTask(void*) {
     bump();
     xSemaphoreGive(mtx);
 
-    {
-        setStatus(k == JobKind::Install ? i18n::pick("Preparing Wi-Fi for update...", "Wi-Fi voorbereiden voor update...") : i18n::pick("Checking for updates...", "Updates zoeken..."));
+    uint8_t* image = nullptr;
+    size_t length = 0;
+    if (k == JobKind::Reinstall || k == JobKind::Rollback) {
+        setStatus(i18n::pick("Verifying firmware...", "Firmware controleren..."));
+        if (safeToWrite()) {
+            if (k == JobKind::Rollback) selectPrevious();
+            else reinstallLocal();
+        }
+    } else {
+        setStatus(k != JobKind::Check ? i18n::pick("Preparing Wi-Fi for update...", "Wi-Fi voorbereiden voor update...") : i18n::pick("Checking for updates...", "Updates zoeken..."));
         net::Transfer transfer("ota");
         if (!transfer) {
             setStatus(i18n::pick("Radio busy - try again", "Radio bezet - probeer opnieuw"), true);
@@ -355,10 +443,15 @@ void workerTask(void*) {
             setStatus(i18n::pick("Couldn't connect to Wi-Fi", "Wi-Fi-verbinding mislukt"), true);
         } else if (k == JobKind::Check) {
             fetchManifest(false);
-            oarcache::checkWhileConnected();  // independent of the Tab5 version and manifest
-        } else if (k == JobKind::Install) {
-            doInstall();
+            if (tlsHeadroom(true)) oarcache::checkWhileConnected();
+        } else {
+            download(image, length, k == JobKind::Verify);
         }
+    }
+    if (image) {
+        if (k == JobKind::Verify) setStatus(i18n::pick("Download verified - no flash write", "Download gecontroleerd - niets geschreven"));
+        else writeImage(image, length);
+        heap_caps_free(image);
     }
 
     xSemaphoreTake(mtx, portMAX_DELAY);
@@ -369,7 +462,13 @@ void workerTask(void*) {
 }
 
 bool startJob(JobKind k) {
-    if (oarcache::view().busy) return false;
+    if (busy()) return false;
+    if (oarcache::view().busy || oarctl::busy() || mapjob::busy() || cloud::busy() || net::setupActive() ||
+        (k != JobKind::Check && net::transferring())) {
+        setStatus(i18n::pick("Radio busy - try again", "Radio bezet - probeer opnieuw"), true);
+        return false;
+    }
+    if (k != JobKind::Check && k != JobKind::Verify && !safeToWrite()) return false;
     xSemaphoreTake(mtx, portMAX_DELAY);
     if (job != JobKind::None) {
         xSemaphoreGive(mtx);
@@ -384,6 +483,7 @@ bool startJob(JobKind k) {
         job = JobKind::None;
         bump();
         xSemaphoreGive(mtx);
+        setStatus(i18n::pick("Not enough memory for the update", "Onvoldoende geheugen voor de update"), true);
         return false;
     }
     return true;
@@ -395,6 +495,8 @@ void begin() {
     mtx = xSemaphoreCreateMutex();
     // Confirm the current OTA slot is healthy so the bootloader won't roll back.
     esp_ota_mark_app_valid_cancel_rollback();
+    previous = previousImage(esp_ota_get_next_update_partition(nullptr));
+    Serial.printf("[ota] %s v%s, previous slot %s\n", FW_VARIANT, FW_VERSION, previous ? "ready" : "unavailable");
     oarcache::begin();
 }
 
@@ -422,11 +524,15 @@ void checkWhileConnected() {
     xSemaphoreGive(mtx);
     if (!running) {
         fetchManifest(true);
-        oarcache::checkWhileConnected();
+        if (tlsHeadroom(true)) oarcache::checkWhileConnected();
     }
 }
 
-bool install() { return startJob(JobKind::Install); }
+bool install() { return updateAvailable() && startJob(JobKind::Install); }
+bool verifyDownload() { return startJob(JobKind::Verify); }
+bool reinstall() { return startJob(JobKind::Reinstall); }
+bool rollback() { return previous && startJob(JobKind::Rollback); }
+bool hasPrevious() { return previous; }
 
 bool busy() {
     if (!mtx) return false;
@@ -439,7 +545,7 @@ bool busy() {
 bool installing() {
     if (!mtx) return false;
     xSemaphoreTake(mtx, portMAX_DELAY);
-    bool r = job == JobKind::Install;
+    bool r = job == JobKind::Install || job == JobKind::Reinstall || job == JobKind::Rollback;
     xSemaphoreGive(mtx);
     return r;
 }

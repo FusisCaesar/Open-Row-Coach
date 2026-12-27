@@ -10,15 +10,13 @@ namespace net {
 enum class State : uint8_t { Off, Connecting, Connected, Failed };
 
 void begin();
+void reserveBootCheck();  // before hr::begin(), only when a network is saved
 
-// Worker tasks only. Serializes heavy transfers and waits for the BLE task
-// to stop scanning. Keep the guard alive until the network clients close.
+// Worker tasks only. Serializes transfers and waits for the BLE owner to stop
+// discovery, connection attempts and HR. Keep alive until clients close.
 class Transfer {
 public:
-    // Exclusive mode also drops the live HR link and closes Wi-Fi on exit
-    // if this transfer brought it up. Other transfers retain their HR stream.
-    enum class Mode { PauseScan, Exclusive };
-    explicit Transfer(const char* name, Mode mode = Mode::PauseScan);
+    explicit Transfer(const char* name);
     ~Transfer();
     Transfer(const Transfer&) = delete;
     Transfer& operator=(const Transfer&) = delete;
@@ -27,9 +25,7 @@ public:
 
 private:
     const char* name;
-    const Mode mode;
     bool acquired = false;
-    bool joinedHere = false;
 };
 
 bool transferring();

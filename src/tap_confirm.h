@@ -4,7 +4,8 @@
 
 namespace ui {
 
-enum class Action { None, Stop, Reset, ClearEfficiency, ClearStroke, Zero, WifiSetup, Restart, PowerOff };
+enum class Action { None, Stop, Reset, ClearEfficiency, ClearStroke, Zero, WifiSetup, Restart, PowerOff,
+                    Reinstall, Rollback };
 
 // One pending button for the whole touchscreen. Each tap consumes the old
 // request, even if it lands on empty space or an unrelated single-tap button.

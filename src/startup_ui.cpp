@@ -6,6 +6,7 @@
 #include "i18n.h"
 #include "keyboard.h"
 #include "net.h"
+#include "oar_cache.h"
 #include "ota.h"
 #include "press_feedback.h"
 #include "recordings.h"
@@ -142,6 +143,8 @@ void show(Page page) {
         case Page::Code: osk::start("", 6, osk::Kind::Code); break;
         case Page::Name: osk::start("", cloud::OWNER_MAX); break;
         case Page::Welcome:
+            // The sign-in picker may have kept a station open across code entry.
+            if (net::connected() && !net::transferring()) net::disconnect();
             flow.since = millis();
             confirmPair = triedPair = false;
             break;
@@ -294,7 +297,10 @@ void drawWelcome() {
     const char* name = sensor.name[0] ? sensor.name : i18n::pick("Heart rate sensor", "Hartslagsensor");
     const char* hint;
     const char* action = nullptr;
-    if (hr::pairing()) {
+    if (hr::wifiPaused()) {
+        strcpy(status, i18n::pick("Bluetooth paused for Wi-Fi", "Bluetooth gepauzeerd voor Wi-Fi"));
+        hint = i18n::pick("Sensor search resumes automatically.", "Zoeken naar sensoren gaat vanzelf verder.");
+    } else if (hr::pairing()) {
         strcpy(status, i18n::pick("Looking for a heart rate sensor...", "Zoeken naar hartslagsensor..."));
         hint = i18n::pick("Keep your strap or watch close to OpenRowCoach.", "Houd je borstband of horloge dicht bij OpenRowCoach.");
     } else if (online) {
@@ -357,7 +363,7 @@ void continueWelcome(bool automatic = false) {
 
 void updateSessions(bool pressed) {
     if (task == Task::Connecting) {
-        if (hr::pairing()) return;
+        if (hr::pairing() || ota::busy()) return;
         // The cloud worker's Transfer waits for BLE startup and pauses scans
         // before requesting Wi-Fi. Never bring up both C6 clients in parallel.
         if (cloud::checkSessions()) task = Task::Checking;
@@ -658,12 +664,9 @@ void tapSessions(int x, int y) {
             return;
         }
         if (row1 && right) {
-            if (!net::connected()) {
+            if (!net::connected() && !net::hasStoredNetwork()) {
                 checked = false;
-                if (net::hasStoredNetwork() && net::state() != net::State::Failed) {
-                    notice[0] = '\0';
-                    task = Task::Connecting;
-                } else openWifi(Page::Sessions);
+                openWifi(Page::Sessions);
             } else if (cloud::uploadPending()) {
                 stopping = false;
                 task = Task::Uploading;
@@ -713,7 +716,7 @@ void tapSessions(int x, int y) {
     if (shortCount && (action ? left : center)) show(Page::ConfirmCleanup);
     else if (action && (shortCount ? right : center)) {
         if (!cloud::isSignedIn()) openWifi(Page::Email);
-        else if (!checked || !net::connected()) {
+        else if (!checked || (!net::connected() && !net::hasStoredNetwork())) {
             checked = false;
             if (net::connected() || (net::hasStoredNetwork() && net::state() != net::State::Failed)) {
                 notice[0] = '\0';
@@ -752,7 +755,7 @@ void updateStrava(bool pressed) {
         return;
     }
     // While a QR code is on screen, poll so the page continues as soon as the phone finishes.
-    if (info.url[0] && !pressed && net::connected() && !cloud::busy() &&
+    if (info.url[0] && !pressed && !stravaNeedsWifi() && !cloud::busy() &&
         millis() - stravaLastPoll >= STRAVA_POLL_MS) {
         stravaLastPoll = millis();
         if (cloud::stravaAction("status")) {
@@ -877,6 +880,7 @@ void dismiss() {
 }
 
 void update(bool pressed) {
+    static bool checkFirmware = false;
     uint32_t now = millis();
     if (flow.page == Page::Splash && now - flow.since >= 1200) {
         recordings::scan();
@@ -884,9 +888,7 @@ void update(bool pressed) {
         cloud::ownerName(owner, sizeof(owner));
         cloud::email(email, sizeof(email));
         flow.begin(now, cloud::isSignedIn(), owner[0]);
-        // Look for a new firmware once per boot, so the Welcome screen can announce it. Needs a saved Wi-Fi
-        // network; the worker waits for the radio if the session check starts at the same time.
-        if (net::hasStoredNetwork()) ota::check();
+        checkFirmware = net::hasStoredNetwork();
         show(flow.page);
     } else if (wifi() && net::connected() && !pressed) {
         flow.connected();
@@ -914,6 +916,13 @@ void update(bool pressed) {
         if (oarsetup::update(pressed)) continueWelcome();
     } else if (flow.page == Page::Sessions) updateSessions(pressed);
     else if (flow.page == Page::Strava) updateStrava(pressed);
+    // The asynchronous SD cache scan can outlast the splash. Don't lose
+    // the boot check or interrupt the user if they have started pairing.
+    if (checkFirmware && !oarcache::view().busy && !hr::pairing() && !cloud::busy() &&
+        (flow.page == Page::Welcome || flow.page == Page::Intro)) {
+        checkFirmware = false;
+        ota::check();
+    }
 }
 
 void draw(bool feedbackChanged) {
@@ -1011,7 +1020,7 @@ void tap(int x, int y) {
             continueWelcome();
             return;
         }
-        if (y < SENSOR_Y || y >= SENSOR_Y + HEIGHT || hr::pairing() ||
+        if (y < SENSOR_Y || y >= SENSOR_Y + HEIGHT || hr::pairing() || hr::wifiPaused() ||
             hr::get().state == hr::State::Connected) return;
         int pairX = confirmPair ? LEFT : MID - WIDTH / 2;
         if (confirmPair && x >= RIGHT && x < RIGHT + WIDTH) confirmPair = false;

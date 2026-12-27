@@ -234,6 +234,25 @@ void power(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
     c.drawWideLine(cx, cy - 0.9f * u, cx, cy - 0.02f * u, 0.22f * u, col);
 }
 
+void bluetooth(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    float w = 0.49f * u, h = 0.9f * u, r = 0.11f * u;
+    c.drawWideLine(cx, cy - h, cx, cy + h, r, col);
+    for (int side : {-1, 1}) {
+        float dy = side * h;
+        c.drawWideLine(cx, cy + dy, cx + w, cy + dy / 2, r, col);
+        c.drawWideLine(cx + w, cy + dy / 2, cx - w, cy - dy / 2, r, col);
+    }
+}
+
+void wifi(M5Canvas& c, float cx, float cy, float u, uint16_t col) {
+    float base = cy + 0.58f * u;
+    for (int i = 0; i < 3; ++i) {
+        float r = (0.53f + i * 0.36f) * u;
+        c.fillArc(cx, base, r, r - 0.19f * u, 218, 322, col);
+    }
+    c.fillSmoothCircle(cx, base, 0.16f * u, col);
+}
+
 }  // namespace
 
 void draw(M5Canvas& c, Icon icon, int cx, int cy, int size, uint16_t color, uint16_t bg) {
@@ -278,6 +297,20 @@ void draw(M5Canvas& c, Icon icon, int cx, int cy, int size, uint16_t color, uint
         case Icon::Heart: heart(c, cx, cy, u, color); break;
         case Icon::Fob: fob(c, cx, cy, u, color, bg); break;
         case Icon::Power: power(c, cx, cy, u, color); break;
+        case Icon::Bluetooth: bluetooth(c, cx, cy, u, color); break;
+        case Icon::Wifi: wifi(c, cx, cy, u, color); break;
+    }
+}
+
+void drawBattery(M5Canvas& c, int cx, int cy, int width, int level, uint16_t color, uint16_t bg) {
+    int x = cx - width / 2, h = width / 2, y = cy - h / 2;
+    int edge = width / 14, body = width - 2 * edge;
+    c.fillRoundRect(x, y, body, h, 2 * edge, color);
+    c.fillRect(x + body, cy - h / 4, 2 * edge, h / 2, color);
+    c.fillRoundRect(x + edge, y + edge, body - 2 * edge, h - 2 * edge, edge, bg);
+    if (level > 0) {
+        int fill = ((body - 4 * edge) * level + 99) / 100;
+        c.fillRect(x + 2 * edge, y + 2 * edge, fill, h - 4 * edge, color);
     }
 }
 

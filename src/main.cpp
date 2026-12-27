@@ -71,6 +71,7 @@ void setup() {
     gps::begin();
     remote::begin();
     oars::begin();
+    net::reserveBootCheck();
     hr::begin();
     metrics::begin();
     ui::begin();
@@ -161,11 +162,16 @@ static constexpr uint32_t BINARY_TX_TIMEOUT_MS = 200;
 // 'T x y' / 'P x y' / 'Z x0 y0 x1 y1' simulate a tap / hold / drag, 'F' then 'Y' within 10 s formats the SD card,
 // 'B path' downloads a file (see tools/fetch.py), 'h' pairs a heart rate sensor;
 // 'K' watches the expander inputs for 10 s while you press the Power button (see powerProbe),
+// 'J' verifies a complete tablet OTA download without writing or rebooting,
 // '1'..'7' simulate the Shelly button (single, double, triple, long, double long, triple long, hold); other keys go to ui::command.
 static void serialCommands() {
     static uint32_t formatArmedMs = 0;
     while (Serial.available()) {
         char c = Serial.read();
+        if (c == 'J') {
+            ota::verifyDownload();
+            continue;
+        }
         if (c == 'h') {
             hr::startPairing();
             continue;

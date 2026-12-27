@@ -8,6 +8,7 @@
 #include <mbedtls/platform_util.h>
 
 #include "ble_receiver.h"
+#include "hr.h"
 #include "logger.h"
 #include "metrics.h"
 #include "net.h"
@@ -91,7 +92,7 @@ bool queue(const uint16_t* ids, int n, Action action, uint8_t hz) {
     return false;
 #else
     if (!ids || n < 1 || n > oars::MAX_SENSORS || busy() || oars::pairingSeat() >= 0 ||
-        ota::busy() || net::transferring() || net::setupActive() || net::scanning()) return false;
+        hr::wifiPaused() || ota::busy() || net::transferring() || net::setupActive() || net::scanning()) return false;
     if (action == Action::Rate && hz != 20 && hz != 30 && hz != 40) return false;
     const auto cache = oarcache::view();
     if (cache.busy || (action == Action::Update && !cache.ready)) return false;

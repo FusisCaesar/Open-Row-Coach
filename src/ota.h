@@ -21,6 +21,10 @@ void checkWhileConnected();
 
 // Queue a background download + SHA-256 verify + flash + restart.
 bool install();
+bool verifyDownload();  // COM diagnostic: download + checksum only, never writes a slot
+bool reinstall();       // verified offline copy of this exact build to the other slot
+bool rollback();        // validate and select the previous local firmware
+bool hasPrevious();
 
 bool busy();
 bool installing();

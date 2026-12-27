@@ -49,7 +49,7 @@ void show(Step s) {
     press::touch.cancel();
 }
 
-bool radioBusy() { return net::transferring() || ota::busy() || hr::pairing(); }
+bool radioBusy() { return hr::wifiPaused() || net::transferring() || ota::busy() || hr::pairing(); }
 bool checking() { return radioBusy() || millis() - started < 3000; }
 
 void listen() {
