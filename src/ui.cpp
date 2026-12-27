@@ -34,6 +34,7 @@
 #include "oar_setup.h"
 #include "oar_test_ui.h"
 #include "ota.h"
+#include "ota_notes_ui.h"
 #include "press_feedback.h"
 #include "remote.h"
 #include "metrics.h"
@@ -164,7 +165,7 @@ bool raceTiles() { return raceStart.armed >= 0 || race.live; }
 
 // The pull-down overview (swipe down from the top bar): screens and a few quick settings on top of the screen.
 bool menuOpen = false;
-bool modalOpen() { return race.open || menuOpen; }
+bool modalOpen() { return race.open || menuOpen || ota_notes_ui::visible(); }
 uint32_t lastFrame = 0;
 uint32_t lastPlot = 0;
 uint32_t lastEff = 0, effVersion = 0;
@@ -2630,7 +2631,7 @@ void onSettingsTap(int x, int y, const TapConfirm& previous) {
                     if (metrics::view().state == metrics::State::Running) {
                         showHint(i18n::pick("Stop recording before updating", "Stop de opname voor de update"));
                     } else {
-                        ota::install();
+                        ota_notes_ui::offer();
                     }
                 } else {
                     ota::check();
@@ -5941,6 +5942,18 @@ void cycleLang() {
 
 void onTap(int x, int y) {
     if (ota::installing()) return;
+    if (ota_notes_ui::visible()) {
+        auto action = ota_notes_ui::tap(x, y - BAR_H);
+        if (action == ota_notes_ui::Action::Install) {
+            if (metrics::view().state == metrics::State::Running) {
+                showHint(i18n::pick("Stop recording before updating", "Stop de opname voor de update"));
+            } else {
+                ota::install();
+            }
+        }
+        forceRedraw = true;
+        return;
+    }
     if (startup::active()) {
         if (startup::wifi()) onWifiTap(x, y);
         else startup::tap(x, y - BAR_H);
@@ -6200,6 +6213,11 @@ bool wifiListShown() {
 void dragStart(int x, int y) {
     pending = {};
     dragKind = DragKind::None;
+    if (startup::active() && startup::scrollable()) {
+        dragKind = DragKind::Lists;
+        startup::dragStart(x, y - BAR_H);
+        return;
+    }
     if (screen == Screen::Maps) {
         dragKind = DragKind::Lists;
         mapsui::dragStart(x, y);
@@ -6275,7 +6293,8 @@ void dragMove(int x, int y) {
         return;
     }
     if (dragKind == DragKind::Lists) {
-        if (screen == Screen::Maps) mapsui::dragMove(x, y);
+        if (startup::active()) startup::dragMove(x, y - BAR_H);
+        else if (screen == Screen::Maps) mapsui::dragMove(x, y);
         else if (screen == Screen::Training) trainingui::dragMove(x, y);
         else sessionsui::dragMove(x, y);
         return;
@@ -6304,7 +6323,8 @@ void dragMove(int x, int y) {
 }
 void dragEnd(int x, int y) {
     if (dragKind == DragKind::Lists) {
-        if (screen == Screen::Maps) mapsui::dragEnd(x, y);
+        if (startup::active()) startup::dragEnd(x, y - BAR_H);
+        else if (screen == Screen::Maps) mapsui::dragEnd(x, y);
         else if (screen == Screen::Training) trainingui::dragEnd(x, y);
         else sessionsui::dragEnd(x, y);
     } else if (dragKind == DragKind::Map) {
@@ -6334,7 +6354,7 @@ bool overviewSwipe(int startY, int dx, int dy) {
 }
 
 void handleDrag(const m5::touch_detail_t& t) {
-    if (race.open || (startup::active() && !wifiListShown())) return;
+    if (race.open || (startup::active() && !wifiListShown() && !startup::scrollable())) return;
     // A swipe down from the top bar opens the overview; a swipe up closes it.
     if (t.isPressed()) {
         if (!menuSwipe && overviewSwipe(t.base_y, t.distanceX(), t.distanceY()))
@@ -6347,8 +6367,9 @@ void handleDrag(const m5::touch_detail_t& t) {
     bool wifiList = wifiListShown();
     bool tgtList = screen == Screen::Targets;
     bool segList = screen == Screen::Segments;
+    bool startupScroll = startup::active() && startup::scrollable();
     if (screen != Screen::Maps && screen != Screen::Sessions && screen != Screen::Training && !mapFullShown() &&
-        !wifiList && !tgtList && !segList)
+        !wifiList && !tgtList && !segList && !startupScroll)
         return;
     if (t.isPressed()) {
         if (!dragging && (abs(t.distanceX()) > 12 || abs(t.distanceY()) > 12)) {
@@ -6451,11 +6472,12 @@ void hold(int x, int y) { if (!startup::active()) onHold(x, y); }
 void drag(int x0, int y0, int x1, int y1) {
     if (overviewSwipe(y0, x1 - x0, y1 - y0) || modalOpen()) return;
     bool wifiList = wifiListShown();
-    if (startup::active() && !wifiList) return;
+    if (startup::active() && !wifiList && !startup::scrollable()) return;
     bool tgtList = screen == Screen::Targets;
     bool segList = screen == Screen::Segments;
+    bool startupScroll = startup::active() && startup::scrollable();
     if (screen != Screen::Maps && screen != Screen::Sessions && screen != Screen::Training && !mapFullShown() &&
-        !wifiList && !tgtList && !segList)
+        !wifiList && !tgtList && !segList && !startupScroll)
         return;
     dragStart(x0, y0);
     for (int i = 1; i <= 8; i++) dragMove(x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8);
@@ -6619,6 +6641,7 @@ void loop() {
         starting = false;
         clearScreen();
         updateCamera();
+        ota_notes_ui::showInstalled();
         return;  // don't replay the last setup tap on the rowing screen
     }
     static bool wasPairing = false;
@@ -6741,6 +6764,12 @@ void loop() {
             case Screen::Targets: drawTargets(); break;
             case Screen::Segments: drawSegments(); break;
         }
+    }
+    if (ota_notes_ui::visible()) {
+        Palette pal{th->bg, th->fg, th->label, th->accent, th->dim, th->btn, th->btnText, th->warn, th->ok};
+        ota_notes_ui::draw(wifiC, pal);
+        fb::push(wifiC, 0, BAR_H);
+        return;
     }
     drawButtons(v);
     if (menuOpen) drawMenu();

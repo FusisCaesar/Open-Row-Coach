@@ -8,8 +8,10 @@
 #include "net.h"
 #include "oar_cache.h"
 #include "ota.h"
+#include "ota_notes_ui.h"
 #include "press_feedback.h"
 #include "recordings.h"
+#include "sessions_ui.h"
 #include "settings.h"
 #include "startup_flow.h"
 #include "startup_oars.h"
@@ -65,6 +67,27 @@ void countSessions() {
         if (info.shortSession()) ++shortCount;
         if (info.uploadable()) ++candidates;
     }
+}
+
+int uploadedCount() {
+    int uploaded = 0;
+    recordings::Info info;
+    for (int i = 0; recordings::get(i, info); ++i)
+        if (cloud::isUploaded(info.number)) ++uploaded;
+    return uploaded;
+}
+
+bool sharedStartupPage() {
+    return checked && task == Task::Idle && cloud::isSignedIn() &&
+           (pending > 0 || shortCount > 0 || uploadedCount() > 0);
+}
+
+void syncSharedPage() {
+    if (!sharedStartupPage()) {
+        if (sessionsui::startupOpen()) sessionsui::leaveStartup();
+        return;
+    }
+    if (!sessionsui::startupOpen()) sessionsui::enterStartup(pal, pending > 0);
 }
 
 bool offerSessions() { return shortCount || (candidates && cloud::isSignedIn()); }
@@ -169,6 +192,7 @@ void show(Page page) {
 
 // Every path out of the sessions step goes through here, so Strava setup is offered once per startup.
 void finishSessions() {
+    sessionsui::leaveStartup();
     if (offerStrava()) show(Page::Strava);
     else dismiss();
 }
@@ -384,8 +408,9 @@ void updateSessions(bool pressed) {
         task = Task::Idle;
         if (initial && checked) {
             notice[0] = '\0';
-            if (!pending && !conflicts && !shortCount && !ota::updateAvailable()) finishSessions();
+            if (!pending && !conflicts && !shortCount && !uploadedCount() && !ota::updateAvailable()) finishSessions();
         }
+        syncSharedPage();
         dirty = true;
     } else if (task == Task::Cleaning) {
         recordings::Info info;
@@ -418,6 +443,17 @@ void updateSessions(bool pressed) {
 void drawSessions() {
     constexpr int center = MID - WIDTH / 2;
     char text[128];
+    syncSharedPage();
+    if (sessionsui::startupOpen()) {
+        if (sessionsui::takeStartupHome()) {
+            sessionsui::leaveStartup();
+            finishSessions();
+            return;
+        }
+        sessionsui::drawStartup(true);
+        dirty = false;
+        return;
+    }
     if (ota::installing()) {
         char st[96];
         bool err = false;
@@ -633,8 +669,22 @@ void drawSessions() {
 
 void tapSessions(int x, int y) {
     if (ota::installing()) return;
+    if (sessionsui::startupOpen()) {
+        if (task == Task::Idle && ota::updateAvailable() && x >= 1030 && x < 1260 && y >= 8 && y < 44) {
+            ota_notes_ui::offer();
+            dirty = true;
+            return;
+        }
+        sessionsui::tapStartup(x, y);
+        if (sessionsui::takeStartupHome()) {
+            sessionsui::leaveStartup();
+            finishSessions();
+        }
+        dirty = true;
+        return;
+    }
     if (task == Task::Idle && ota::updateAvailable() && x >= 970 && x < 1256 && y >= 16 && y < 64) {
-        ota::install();
+        ota_notes_ui::offer();
         dirty = true;
         return;
     }
@@ -870,10 +920,11 @@ bool active() { return flow.page != Page::Done; }
 bool wifi() { return flow.page == Page::Wifi; }
 void dismiss() {
     if (flow.waiting || task == Task::Cleaning || task == Task::Uploading || stravaTask != StravaTask::Idle ||
-        ota::installing())
+        ota::installing() || cloud::busy() || sessionsui::startupCleaning())
         return;
     if (flow.page == Page::Oars && !oarsetup::leave()) return;
     if (wifi()) net::watchScan(false);
+    sessionsui::leaveStartup();
     if (task == Task::Checking) cloud::cancelCheck();
     if (wifi() || net::state() != net::State::Off || net::transferring()) net::disconnect();
     flow.page = Page::Done;
@@ -909,7 +960,8 @@ void update(bool pressed) {
     } else if (flow.page == Page::Welcome) {
         if (pressed) flow.interacted = true;
         bool online = hr::get().state == hr::State::Connected;
-        if (flow.autoStart(settings::get().modeChosen, hr::pairing()) && !flow.secondsLeft(now) && !ota::installing())
+        if (flow.autoStart(settings::get().modeChosen, hr::pairing()) && !flow.secondsLeft(now) && !ota::installing() &&
+            !ota_notes_ui::visible())
             continueWelcome(true);
         if (online) confirmPair = false;
     } else if (flow.page == Page::Oars) {
@@ -932,7 +984,7 @@ void draw(bool feedbackChanged) {
     if (flow.page == Page::Code && resendShown != canResend()) dirty = true;
     bool refresh = flow.page == Page::Welcome || flow.page == Page::Oars || task == Task::Checking ||
                    task == Task::Uploading || task == Task::Cleaning || stravaTask != StravaTask::Idle ||
-                   ota::busy();
+                   ota::busy() || (sessionsui::startupOpen() && (cloud::busy() || sessionsui::startupScrollable()));
     if (refresh && millis() - lastWelcome >= 500) dirty = true;
     if (!dirty && !feedbackChanged) return;
     // The keyboard owns the lower part of this canvas. Reuse the antialiased
@@ -947,6 +999,11 @@ void draw(bool feedbackChanged) {
     if (refresh) lastWelcome = millis();
     dirty = false;
     cv->fillSprite(pal.bg);
+    if (ota_notes_ui::visible() && !ota::installing()) {
+        ota_notes_ui::draw(*cv, pal);
+        fb::push(*cv, 0, Y);
+        return;
+    }
     if (flow.page == Page::Intro) {
         logo(98, 2);
         label(i18n::pick("Welcome to OpenRowCoach", "Welkom bij OpenRowCoach"), MID, 239, pal.fg, 1180, 54);
@@ -963,7 +1020,8 @@ void draw(bool feedbackChanged) {
     else if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) drawSessions();
     else if (flow.page == Page::Strava) drawStrava();
     else drawEditor();
-    fb::push(*cv, 0, Y);
+    // The shared upload and cleanup pages draw on the Sessions canvas.
+    if (!sessionsui::startupOpen()) fb::push(*cv, 0, Y);
     static bool loggedSessions = false;
     if (!loggedSessions && flow.page == Page::Sessions) {
         loggedSessions = true;
@@ -976,6 +1034,11 @@ void draw(bool feedbackChanged) {
 void tap(int x, int y) {
     if (flow.waiting || flow.page == Page::Splash || ota::installing()) return;
     dirty = true;
+    if (ota_notes_ui::visible()) {
+        auto action = ota_notes_ui::tap(x, y);
+        if (action == ota_notes_ui::Action::Install) ota::install();
+        return;
+    }
     if (flow.page == Page::Oars) {
         if (oarsetup::tap(x, y)) continueWelcome();
         return;
@@ -983,7 +1046,7 @@ void tap(int x, int y) {
     if (flow.page == Page::Welcome && !ota::installing() && ota::updateAvailable() && x >= UPDATE_X &&
         x < UPDATE_X + UPDATE_W && y >= UPDATE_Y && y < UPDATE_Y + UPDATE_H) {
         installTapped = true;
-        ota::install();  // leaves the mode countdown running
+        ota_notes_ui::offer();  // show what changed before installing
         return;
     }
     if (wifi()) {
@@ -1071,5 +1134,11 @@ void tap(int x, int y) {
         }
     }
 }
+
+bool scrollable() { return sessionsui::startupScrollable(); }
+
+void dragStart(int x, int y) { sessionsui::dragStartupStart(x, y); }
+void dragMove(int x, int y) { sessionsui::dragStartupMove(x, y); }
+void dragEnd(int x, int y) { sessionsui::dragStartupEnd(x, y); }
 
 }  // namespace startup

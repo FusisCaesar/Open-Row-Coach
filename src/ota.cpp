@@ -2,6 +2,7 @@
 #include "i18n.h"
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <Update.h>
@@ -27,6 +28,8 @@
 #include "oar_cache.h"
 #include "oar_control.h"
 #include "ota_version.h"
+#include "nvs_backup.h"
+#include "release_notes_data.h"
 
 #ifndef FW_VERSION
 #define FW_VERSION "0.0.0-dev"
@@ -50,6 +53,12 @@ bool available = false;
 char remoteVer[24] = "";
 char remoteSha[65] = "";
 size_t remoteSize = 0;
+constexpr int NOTE_MAX = 6;
+constexpr int NOTE_LEN = 92;
+char noteEn[NOTE_MAX][NOTE_LEN];
+char noteNl[NOTE_MAX][NOTE_LEN];
+int noteEnN = 0, noteNlN = 0;
+bool notesPending = false;
 
 int curPct = 0;
 char statusMsg[96] = "";
@@ -78,6 +87,41 @@ void setPct(int pct) {
 const char* jsonStr(const cJSON* obj, const char* key) {
     const cJSON* it = cJSON_GetObjectItemCaseSensitive(obj, key);
     return cJSON_IsString(it) && it->valuestring ? it->valuestring : "";
+}
+
+void loadNotes(const cJSON* arr, char dest[][NOTE_LEN], int& count) {
+    count = 0;
+    if (!cJSON_IsArray(arr)) return;
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, arr) {
+        if (count >= NOTE_MAX) break;
+        if (!cJSON_IsString(item) || !item->valuestring || !item->valuestring[0]) continue;
+        strlcpy(dest[count++], item->valuestring, NOTE_LEN);
+    }
+}
+
+void copyNotes(const cJSON* root) {
+    const cJSON* notes = cJSON_GetObjectItemCaseSensitive(root, "notes");
+    if (!cJSON_IsObject(notes)) {
+        noteEnN = noteNlN = 0;
+        return;
+    }
+    loadNotes(cJSON_GetObjectItemCaseSensitive(notes, "en"), noteEn, noteEnN);
+    loadNotes(cJSON_GetObjectItemCaseSensitive(notes, "nl"), noteNl, noteNlN);
+}
+
+int langNoteCount() {
+    if (i18n::current() == Lang::Nl && noteNlN) return noteNlN;
+    return noteEnN;
+}
+
+void langNote(int index, char* out, size_t len) {
+    if (!out || !len) return;
+    out[0] = '\0';
+    const bool dutch = i18n::current() == Lang::Nl && noteNlN;
+    int count = dutch ? noteNlN : noteEnN;
+    if (index < 0 || index >= count) return;
+    strlcpy(out, dutch ? noteNl[index] : noteEn[index], len);
 }
 
 // On the P4 we saw AES descriptor allocation fail with 4.4 KiB of
@@ -140,6 +184,7 @@ bool fetchManifest(bool quiet) {
     strlcpy(remoteVer, ver, sizeof(remoteVer));
     strlcpy(remoteSha, sha, sizeof(remoteSha));
     remoteSize = (size_t)jsize->valuedouble;
+    copyNotes(root);
     bump();
     xSemaphoreGive(mtx);
     cJSON_Delete(root);
@@ -497,6 +542,14 @@ void begin() {
     esp_ota_mark_app_valid_cancel_rollback();
     previous = previousImage(esp_ota_get_next_update_partition(nullptr));
     Serial.printf("[ota] %s v%s, previous slot %s\n", FW_VARIANT, FW_VERSION, previous ? "ready" : "unavailable");
+    if (strcmp(FW_VERSION, "0.0.0-dev") != 0) {
+        Preferences prefs;
+        prefs.begin("ota", true);
+        char seen[24] = "";
+        prefs.getString("seen", seen, sizeof(seen));
+        prefs.end();
+        notesPending = strcmp(seen, FW_VERSION) != 0;
+    }
     oarcache::begin();
 }
 
@@ -513,6 +566,40 @@ void availableVersion(char* out, size_t len) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     strlcpy(out, remoteVer, len);
     xSemaphoreGive(mtx);
+}
+
+int noteCount() {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    int count = langNoteCount();
+    xSemaphoreGive(mtx);
+    return count;
+}
+
+void note(int index, char* out, size_t len) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    langNote(index, out, len);
+    xSemaphoreGive(mtx);
+}
+
+int installedNoteCount() { return RELEASE_NOTE_COUNT; }
+
+void installedNote(int index, char* out, size_t len) {
+    if (!out || !len) return;
+    out[0] = '\0';
+    if (index < 0 || index >= RELEASE_NOTE_COUNT) return;
+    const char* const* lines = i18n::current() == Lang::Nl ? RELEASE_NOTES_NL : RELEASE_NOTES_EN;
+    strlcpy(out, lines[index], len);
+}
+
+bool installedNotesPending() { return notesPending; }
+
+void markNotesSeen() {
+    notesPending = false;
+    Preferences prefs;
+    prefs.begin("ota", false);
+    prefs.putString("seen", FW_VERSION);
+    prefs.end();
+    nvs_backup::markDirty();
 }
 
 bool check() { return startJob(JobKind::Check); }

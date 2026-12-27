@@ -15,5 +15,9 @@ void update(bool pressed);
 void draw(bool feedbackChanged);
 void tap(int x, int y);
 void dismiss();
+bool scrollable();
+void dragStart(int x, int y);
+void dragMove(int x, int y);
+void dragEnd(int x, int y);
 
 }  // namespace startup

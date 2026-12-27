@@ -13,6 +13,12 @@ void begin();
 const char* currentVersion();
 bool updateAvailable();
 void availableVersion(char* out, size_t len);
+int noteCount();
+void note(int index, char* out, size_t len);
+int installedNoteCount();
+void installedNote(int index, char* out, size_t len);
+bool installedNotesPending();
+void markNotesSeen();
 
 // Queue a background check (connects Wi-Fi if needed via net::Transfer).
 bool check();

@@ -95,6 +95,10 @@ attaches them to tagged GitHub releases. The browser installer offers all four
 as split images so users can retain settings. Only the standard `sticks3` gets
 a signed sensor OTA package.
 
+Write the user-facing changes for that release in `web/notes.json`, in English
+and Dutch. The tablet shows that list before an update and once after it
+restarts. The installer page and the GitHub release use the same English list.
+
 Both the tag and the site need the same build, and the GitHub Pages environment
 only accepts deployments from refs it allows: `main` and `v*` tags. If that
 policy is ever narrowed to `main` alone, the tag run builds the release but its
@@ -126,7 +130,9 @@ owns the radio, the tablet pauses scanning and disconnects heart rate without
 forgetting the sensor. Close the Wi-Fi or map download screen to resume BLE;
 background transfers release Wi-Fi automatically. Do downloads before rowing.
 
-Under **Settings → System**, **Check** looks for newer firmware. **Reinstall
+Under **Settings → System**, **Check** looks for newer firmware. When an update
+is available, the tablet lists what changed in that release before **INSTALL**.
+After the restart it shows the same list once. **Reinstall
 current** checks the running image and copies that exact build to the other
 slot offline. This overwrites the old rollback image. **Roll back to previous**
 boots the other slot if it contains a different, valid OpenRowCoach image.
@@ -162,16 +168,17 @@ your last mode after 10 seconds. Tap either mode to start sooner or switch.
 ### Startup session check
 
 When signed in, OpenRowCoach checks your SD recordings against your own uploads
-in the analysis app over Wi-Fi. **Upload all** sends only missing sessions
-with an IMU file. If an existing session has the same number but its start
-time can't be matched, OpenRowCoach skips it to avoid overwriting it. **Stop
-after this session** finishes the current upload and leaves the rest for
-later. Tap **Go to Home** to skip the check or the offer and row offline.
+in the analysis app over Wi-Fi. The upload page uses the same choices as
+Sessions: tap **ALL** or the sessions you want, pick the team, boat and rowers,
+then **UPLOAD**. **REFRESH** checks again. **STOP AFTER THIS** finishes the
+current upload and leaves the rest for later. Tap **Go to Home** to skip the
+check or the offer and row offline.
 
-**Clean up** shows how many recordings are shorter than 30 seconds. Only
-**Delete from SD card** removes them, including any you haven't uploaded.
-Sessions lasting 30 seconds or more, unknown durations and copies in the
-analysis app are kept. Cleanup works offline.
+**CLEANUP** opens the same cleanup page as Sessions. **SHORT SESSIONS** removes
+recordings under 30 seconds, including any you have not uploaded. **ALREADY
+UPLOADED** removes sessions already stored in the analysis app. Confirm with
+**DELETE FROM SD CARD**. Copies in the analysis app stay. Cleanup works offline
+for short sessions.
 
 ### Navigation
 
