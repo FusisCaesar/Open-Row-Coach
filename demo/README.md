@@ -14,7 +14,7 @@ PATH; built with 7.0.5) and Node 18+ for the smoke test.
 
 ```sh
 cd demo
-make deps     # once: clones M5GFX, M5Unified and TinyGPSPlus into build/deps
+make deps     # once: fetches M5GFX, M5Unified and TinyGPSPlus into build/deps, at the commits pinned in the Makefile
 make          # build/dist/{index.html,demo.js,openrowcoach_demo.js,openrowcoach_demo.wasm}
 make test     # runs the build in Node: Home draws, taps, language and theme, the recording matches its card files, and the message protocol
 make serve    # http://localhost:8000/
@@ -150,4 +150,25 @@ Strings are UTF-8 pointers in the wasm heap; `demo.ccall(name, "number", [...typ
 The bundled recording is `data/S0063_60s_*.csv` and is loaded by `demo_init()`, so the demo runs standalone. The
 recording belongs to the analysis site; this is a copy for the standalone player.
 
-Not done yet: scripted tours and CI.
+## CI and publishing
+
+- **Every pull request** (`.github/workflows/demo.yml`, using `.github/actions/build-demo`): builds the demo with
+  Emscripten 7.0.5 and the pinned libraries, runs `make test`, then `tour.mjs` in headless Chrome. The tour visits
+  Home, Map, Training (the list, a program, a running lead-in and first effort) and Oars, and fails when a screen
+  draws blank or the same as the screen before, when a tap does not change the screen, when the map shows no
+  water, when a training does not start, when the four sticks are not online, when the tablet's clock stops, or
+  when the page logs an error or a request fails. The screenshots are the `demo-tour-screenshots` artifact, the
+  results go to the job summary and a pull request comment.
+- **Every device release** (`.github/workflows/release.yml`, job `demo`): the same build from the release commit
+  with `FW_VERSION` taken from the tag (`v1.2.3` shows as `v1.2.3 (abc1234)`), the same tour with
+  `--expect-version`, and then the publish job runs `tools/stage_pages.py`, which puts the player in the Pages
+  site at `/demo/` beside the installer: https://fusiscaesar.github.io/Open-Row-Coach/demo/. A demo that does not
+  build or tour fails the release before anything is published, because Pages replaces the whole site and a release
+  without `/demo/` would break the pages that embed it.
+- **Pinned libraries.** `M5GFX_REF`, `M5UNIFIED_REF` and `TINYGPS_REF` in the Makefile. `platformio.ini` does not
+  pin them, so the firmware takes whatever is current when it builds; move the pins when the firmware needs a newer
+  M5GFX, or when the demo fails on a new one. `M5GFX_SRC` and the like still win, and the Makefile still prefers
+  PlatformIO's own copies under `.pio/libdeps/` when they exist.
+
+Run the tour yourself: `npm ci && make && node tour.mjs` (needs Chrome; `CHROME_PATH` picks the binary). The
+screenshots and `summary.md` go to `build/tour/`.

@@ -130,8 +130,52 @@ jobs:
           include-hidden-files: true
           retention-days: 1
 
+  # The browser demo is built from the same commit as the firmware and published with the installer, so the
+  # player at /demo/ always matches the release that visitors can install.
+  demo:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Take the player's firmware version from the release
+        id: version
+        run: |
+          # The same rule as the manifest stamp: the tag without its v, or dev-<sha> for a manual run.
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: ./.github/actions/build-demo
+        with:
+          version: ${{ steps.version.outputs.version }}
+
+      - name: Install the tour's browser driver
+        working-directory: demo
+        run: npm ci --no-audit --no-fund
+
+      - name: Tour Home, Map, Training and Oars
+        working-directory: demo
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node tour.mjs --dist build/dist --out build/tour --expect-version "$VERSION"
+
+      - name: Add the tour to the job summary
+        if: always()
+        run: |
+          if [[ -f demo/build/tour/summary.md ]]; then cat demo/build/tour/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-demo
+          path: demo/build/dist
+          retention-days: 1
+
   publish:
-    needs: build
+    needs: [build, demo]
     runs-on: ubuntu-latest
     # Keep the signing secret off the runner that executes PlatformIO dependencies.
     environment: ${{ needs.build.outputs.sign == 'true' && 'oar-signing' || 'installer' }}
@@ -145,6 +189,10 @@ jobs:
         with:
           name: staged-installer
           path: web
+      - uses: actions/download-artifact@v5
+        with:
+          name: staged-demo
+          path: demo-dist
 
       - uses: actions/setup-python@v7
         if: needs.build.outputs.sign == 'true'
@@ -175,7 +223,10 @@ jobs:
             web/firmware/sticks3.factory.bin
             web/firmware/sticks3_cal.factory.bin
 
-      - name: Upload the installer site
+      - name: Add the demo player to the site at /demo/
+        run: python3 tools/stage_pages.py web demo-dist
+
+      - name: Upload the installer site and the demo
         uses: actions/upload-pages-artifact@v5
         with:
           path: web

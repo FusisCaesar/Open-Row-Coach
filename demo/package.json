@@ -1,0 +1,8 @@
+{
+  "name": "openrowcoach-demo-tour",
+  "private": true,
+  "description": "Headless-Chrome tour of the browser demo (tour.mjs). Not part of the firmware.",
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

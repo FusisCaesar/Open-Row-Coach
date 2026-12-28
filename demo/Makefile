@@ -1,7 +1,7 @@
 # Browser demo: the tablet's own screens (src/ui.cpp and the modules it uses) compiled to WebAssembly.
 # See README.md. Needs the Emscripten SDK on PATH (em++), and the same libraries as the firmware.
 #
-#   make deps    # fetch M5GFX, M5Unified and TinyGPSPlus into build/deps (skip if you point at your own)
+#   make deps    # fetch M5GFX, M5Unified and TinyGPSPlus, pinned to the commits below, into build/deps
 #   make         # build/dist/ with index.html, demo.js, openrowcoach_demo.js and .wasm
 #   make test    # runs the build in Node: Home draws, a tap changes the screen, the replay matches the card files
 #   make serve   # http://localhost:8000/ (any static server works; no special headers are needed)
@@ -23,7 +23,7 @@ CXX := em++
 CC := emcc
 # __linux__ makes M5GFX pick its framebuffer back end, which only the software renderer of it is used here.
 # Exceptions let a task body unwind when it waits for a notification (demo/shim/m5_shim.cpp).
-COMMON := -O2 -w -fexceptions -D__linux__=1 -DLGFX_LINUX_FB -DOPENROW_DEMO=1 -DOPENROWCOACH_DEMO -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD='"$(FW_BUILD)"'
+COMMON := -O2 -w -fexceptions -D__linux__=1 -DLGFX_LINUX_FB -DOPENROWCOACH_DEMO -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD='"$(FW_BUILD)"'
 INC := -I$(ROOT)/demo -I$(ROOT)/demo/shim -I$(ROOT)/src -I$(M5GFX_SRC) -I$(M5UNIFIED_SRC) -I$(TINYGPS_SRC)
 CXXFLAGS := -std=gnu++17 $(COMMON) $(INC)
 CFLAGS := -w -O2 -I$(M5GFX_SRC)
@@ -88,11 +88,26 @@ $(BUILD)/obj/TinyGPS++.o: $(TINYGPS_SRC)/TinyGPS++.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+# The libraries are pinned so a PR build and a release build use the same copies, whatever their upstream does
+# next. The firmware's platformio.ini does not pin them, so move these with it when it matters. Override a
+# *_REF to try another commit.
+M5GFX_REF ?= 7b6f7d104c910a924e679af249334c17f8d132c3
+M5UNIFIED_REF ?= 9aac9ffe76ad186583d9a155dc45bb98e551976c
+TINYGPS_REF ?= 0a205759da22a1c54c5f5285480fe6132592a4e2
+
+# fetch_pinned DIR URL REF: leaves DIR checked out at exactly REF (re-run safe).
+define fetch_pinned
+	@if [ "$$(git -C $(1) rev-parse HEAD 2>/dev/null)" != "$(3)" ]; then \
+	  rm -rf $(1) && mkdir -p $(1) && git -C $(1) init -q && \
+	  git -C $(1) fetch -q --depth 1 $(2) $(3) && git -C $(1) checkout -q FETCH_HEAD; fi
+	@echo "$(1) at $$(git -C $(1) rev-parse HEAD)"
+endef
+
 deps:
 	mkdir -p $(DEPS)
-	test -d $(DEPS)/M5GFX || git clone --depth 1 https://github.com/M5Stack/M5GFX $(DEPS)/M5GFX
-	test -d $(DEPS)/M5Unified || git clone --depth 1 https://github.com/M5Stack/M5Unified $(DEPS)/M5Unified
-	test -d $(DEPS)/TinyGPSPlus || git clone --depth 1 https://github.com/mikalhart/TinyGPSPlus $(DEPS)/TinyGPSPlus
+	$(call fetch_pinned,$(DEPS)/M5GFX,https://github.com/M5Stack/M5GFX,$(M5GFX_REF))
+	$(call fetch_pinned,$(DEPS)/M5Unified,https://github.com/M5Stack/M5Unified,$(M5UNIFIED_REF))
+	$(call fetch_pinned,$(DEPS)/TinyGPSPlus,https://github.com/mikalhart/TinyGPSPlus,$(TINYGPS_REF))
 
 test: all
 	$(NODE) smoke.mjs $(OUT)/openrowcoach_demo.js

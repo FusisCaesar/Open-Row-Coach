@@ -7,3 +7,4 @@ screen.png
 recordings/
 web/firmware/*.bin
 demo/build/
+node_modules/
