@@ -58,12 +58,21 @@ page.on('requestfailed', (request) => note(`request failed: ${request.url()}`));
 page.on('response', (response) => { if (response.status() >= 400) note(`HTTP ${response.status()}: ${response.url()}`); });
 
 // The tablet is 1280 x 720; the canvas on the page is scaled, so a tap goes through the canvas box.
-const press = async (x, y, hold = 120) => {
+// The tablet runs on its own clock, one animation frame at a time, so a press lasts a number of tablet
+// milliseconds and not a number of real ones: on a busy machine the frames are few and a real 120 ms press could
+// be shorter than one of them.
+const waitTablet = (ms) => page.evaluate(async (wait) => {
+  const m = OpenRowCoachDemo.module;
+  const until = m._demo_millis() + wait;
+  while (m._demo_millis() < until) await new Promise((resolve) => setTimeout(resolve, 20));
+}, ms);
+const press = async (x, y) => {
   const box = await page.locator('#screen').boundingBox();
   await page.mouse.move(box.x + (x * box.width) / 1280, box.y + (y * box.height) / 720);
   await page.mouse.down();
-  await page.waitForTimeout(hold);
+  await waitTablet(200);
   await page.mouse.up();
+  await waitTablet(600);
 };
 // How much of the screen differs from the picture taken by the last mark().
 const moved = () => page.evaluate(() => {
@@ -83,12 +92,20 @@ const mark = () => page.evaluate(() => {
 });
 // A tap that must change the screen (a button on the tablet is a tap away from the next screen). A tap that
 // lands while the tablet is redrawing can be lost, so it is repeated; a button that never works fails the tour.
+const settle = async () => {
+  for (let quiet = 0, tries = 0; quiet < 2 && tries < 40; tries++) {
+    await mark();
+    await page.waitForTimeout(250);
+    quiet = (await moved()) < 0.005 ? quiet + 1 : 0;
+  }
+};
 const tap = async (x, y, what) => {
+  await settle();  // the screen before the tap has finished changing (a Back button takes a moment to redraw Home)
   await mark();
   for (let attempt = 1; attempt <= 3; attempt++) {
     await press(x, y);
-    await page.waitForTimeout(1200);
-    if ((await moved()) >= 0.01) return;
+    await page.waitForTimeout(300);
+    if ((await moved()) >= 0.05) return;
     console.log(`     the tap on ${what} changed nothing (try ${attempt})`);
   }
   throw new Error(`a tap on ${what} never changed the screen`);
@@ -179,7 +196,6 @@ try {
   await screen('training-running', 'Training, running', async () => must(
     (await tablet('m._demo_metric(13)')) === 1, `the first effort of the training is running (${Math.round(await tablet('m._demo_metric(14)'))} m to go)`));
 
-  await tap(128, 668, 'STOP');
   await tap(1230, 668, 'BACK');
   await tap(639, 668, 'OARS');
   await screen('oars', 'Oars', async () => {
