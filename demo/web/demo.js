@@ -45,7 +45,7 @@
       pointers.forEach((ptr) => { if (ptr) mod._free(ptr); });
     }
     if (result !== 0) {
-      throw new Error(mod.UTF8ToString(mod._demo_error()) || 'The tablet could not read this recording.');
+      throw new Error(mod.UTF8ToString(mod._demo_error()) || 'OpenRowCoach could not read this recording.');
     }
   }
 
@@ -167,14 +167,14 @@
     }
     demo.session = session;
     await demo.booting;  // a tablet that is starting loads demo.session itself
-    if (!demo.module) throw new Error('The tablet is not running.');
+    if (!demo.module) throw new Error('OpenRowCoach is not running.');
     if (demo.sessionError) throw demo.sessionError;
   };
 
   let failure = () => {};
   function fail(error) {
     console.error(error);
-    setStatus('The tablet demo could not start in this browser.');
+    setStatus('The OpenRowCoach demo could not start in this browser.');
     failure(error);
   }
 
@@ -186,7 +186,7 @@
     bindPointer();
     demo.booting = boot();
     demo.ready = demo.booting.then((mod) => {
-      setStatus('OpenRowCoach tablet demo, built from the device firmware');
+      setStatus('OpenRowCoach demo, built from the device firmware');
       return mod;
     }, (error) => { fail(error); throw error; });
     return demo.ready;

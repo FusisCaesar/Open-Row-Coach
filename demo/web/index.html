@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenRowCoach tablet demo</title>
+<title>OpenRowCoach demo</title>
 <link rel="icon" href="data:,">
 <style>
   /* The page is laid out at exactly 1280 x 720 CSS pixels. A window of another size scales that stage. */
@@ -26,11 +26,11 @@
 </head>
 <body>
 <div id="stage">
-  <canvas id="screen" width="1280" height="720" aria-label="OpenRowCoach tablet screen"></canvas>
+  <canvas id="screen" width="1280" height="720" aria-label="OpenRowCoach screen"></canvas>
   <div id="bar" role="toolbar" aria-label="Demo controls">
     <div class="group">
-      <button id="play" type="button" aria-label="Pause" title="Pause or resume the tablet's clock">Pause</button>
-      <button id="restart" type="button" title="Start the tablet again">Restart</button>
+      <button id="play" type="button" aria-label="Pause" title="Pause or resume OpenRowCoach">Pause</button>
+      <button id="restart" type="button" title="Start OpenRowCoach again">Restart</button>
     </div>
     <div class="group" role="group" aria-label="Speed">
       <button type="button" data-speed="1" aria-pressed="true">1x</button>
@@ -47,7 +47,7 @@
     </div>
     <div class="spacer"></div>
     <div id="meta">
-      <div id="status">Loading the tablet&hellip;</div>
+      <div id="status">Loading OpenRowCoach&hellip;</div>
       <div><span id="firmware"></span> &middot; Map &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></div>
     </div>
   </div>
@@ -116,7 +116,7 @@
     prefs: applyPrefs,
   });
 
-  demo.mount($('#screen'), $('#status'), { onError: () => link && link.error('The tablet could not start in this browser.') })
+  demo.mount($('#screen'), $('#status'), { onError: () => link && link.error('OpenRowCoach could not start in this browser.') })
     .then(() => {
       $('#firmware').textContent = 'Firmware ' + demo.firmware;
       if (link) link.ready(demo.firmware);
