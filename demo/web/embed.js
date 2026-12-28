@@ -46,7 +46,7 @@
     if (data.type === 'prefs') return { type: 'prefs', lang, day };
     if (data.type !== 'session') return null;
     if (!FORMATS.includes(data.format)) {
-      return { type: 'bad', message: 'This tablet cannot read data format ' + String(data.format).slice(0, 12) + '.' };
+      return { type: 'bad', message: 'OpenRowCoach cannot read data format ' + String(data.format).slice(0, 12) + '.' };
     }
     const s = data.session;
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.files || typeof s.files !== 'object') {
@@ -55,7 +55,7 @@
     const files = {};
     for (const name of Object.keys(s.files)) {
       if (!FILE_NAME.test(name) || typeof s.files[name] !== 'string') {
-        return { type: 'bad', message: 'The recording has a file the tablet does not accept.' };
+        return { type: 'bad', message: 'The recording has a file OpenRowCoach does not accept.' };
       }
       files[name] = s.files[name];
     }
