@@ -176,7 +176,7 @@ try {
 
   await screen('home', 'Home', async () => {
     const length = await tablet('m._demo_metric(7)');
-    return must(Math.abs(length - 60) < 1.5, `the S0047 recording is loaded (${length.toFixed(1)} s)`);
+    return must(Math.abs(length - 58) < 1.5, `the S0063 recording is loaded (${length.toFixed(1)} s)`);
   });
 
   await tap(1215, 668, 'the right arrow');
