@@ -64,9 +64,12 @@ constexpr int W = 1280;
 constexpr int H = 720;
 constexpr int BAR_H = 56;
 constexpr int CLOCK_X = 16, CLOCK_W = 112;
-constexpr int STATUS_W = 74, STATUS_COUNT = 6, STATUS_X = W - STATUS_COUNT * STATUS_W;
+constexpr int STATUS_W = 56, STATUS_MAX = 5;
 constexpr int BAR_LEFT_END = 360;
-constexpr int BAR_MID_X = BAR_LEFT_END, BAR_MID_END = STATUS_X - 8;
+constexpr int BAR_MID_X = BAR_LEFT_END;
+int statusCount = STATUS_MAX;
+int statusX() { return W - statusCount * STATUS_W; }
+int barMidEnd() { return statusX() - 8; }
 constexpr int BIG_W = 640, BIG_H = 232;
 constexpr int SMALL_Y = BAR_H + 2 * BIG_H;
 constexpr int SMALL_W = 320, SMALL_H = 100;
@@ -537,14 +540,9 @@ void drawRow(int idx, int y, const char* left, const char* right, uint16_t color
 
 // ---- top bar and buttons ---------------------------------------------------
 
-struct Indicator {
-    const char* text;
-    uint16_t color;
-};
-
 void drawBarMessage(const char* text) {
-    constexpr int width = BAR_MID_END - BAR_MID_X;
-    constexpr int cx = BAR_MID_X + width / 2;
+    int width = barMidEnd() - BAR_MID_X;
+    int cx = BAR_MID_X + width / 2;
     barC.setClipRect(BAR_MID_X, 0, width, BAR_H - 1);
     if (barC.textWidth(text) > width) barC.setFont(&fonts::FreeSansBold9pt7b);
     if (barC.textWidth(text) <= width) {
@@ -567,66 +565,14 @@ void drawBarMessage(const char* text) {
 
 // The first splash precedes net/HR/remote/metrics initialisation. Show unknown
 // values without touching the radios until the first loop.
+bool headerShowsHeart(const metrics::View* v) { return v && v->hrConnected; }
+
 void drawHeader(const metrics::View* v, const char* left = "", const char* mid = "", bool racing = false) {
-    Indicator gps{"--", th->label}, ble = gps, wifi = gps, heart = gps, button = gps, battery = gps;
-    char sats[8], bpm[8], level[8], clock[8] = "--:--";
-    if (v) {
-        if (!v->gpsConnected) gps = {i18n::pick("Off", "Uit"), th->warn};
-        else if (!v->gpsFix) {
-            if (v->sats > 0) {
-                snprintf(sats, sizeof(sats), "%d", v->sats);
-                gps = {sats, th->caution};
-            } else gps = {i18n::pick("Search", "Zoeken"), th->accent};
-        } else {
-            snprintf(sats, sizeof(sats), "%d", v->sats);
-            gps = {sats, th->ok};
-        }
-
-        const bool paused = hr::wifiPaused();
-        const bool scanning = hr::diagnostics().scanning;
-        const Indicator pause{i18n::pick("Pause", "Pauze"), th->caution};
-        const Indicator pair{i18n::pick("Pair", "Koppel"), th->accent};
-        if (paused) ble = pause;
-        else if (scanning) ble = {"Scan", th->accent};
-        else if (oarctl::busy() || v->hrConnected || v->hrState == hr::State::Connecting)
-            ble = {i18n::pick("On", "Aan"), th->ok};
-        else ble = {i18n::pick("Idle", "Rust"), th->label};
-
-        switch (net::state()) {
-            case net::State::Connected: wifi = {"OK", th->ok}; break;
-            case net::State::Connecting: wifi = {i18n::pick("Joining", "Zoeken"), th->accent}; break;
-            case net::State::Failed: wifi = {i18n::pick("Failed", "Fout"), th->warn}; break;
-            case net::State::Off:
-                if (net::setupActive()) wifi = {"AP", th->accent};
-                else if (net::scanning()) wifi = {"Scan", th->accent};
-                else if (paused) wifi = {"...", th->accent};
-                else wifi = {i18n::pick("Off", "Uit"), th->label};
-                break;
-        }
-
-        if (paused && (hr::hasSaved() || hr::pairing())) heart = pause;
-        else if (v->hrConnected && v->hr > 0) {
-            snprintf(bpm, sizeof(bpm), "%d", v->hr);
-            heart = {bpm, th->ok};
-        } else if (hr::pairing()) heart = pair;
-        else if (v->hrState == hr::State::Scanning) heart = {"Scan", th->accent};
-        else if (v->hrState == hr::State::Connecting || v->hrConnected) heart = {"...", th->caution};
-        else if (hr::hasSaved()) heart = {i18n::pick("Lost", "Weg"), th->warn};
-
-        // A saved button broadcasts presses; only an active scanner is listening.
-        if (paused && (remote::hasSaved() || remote::pairing())) button = pause;
-        else if (remote::pairing()) button = pair;
-        else if (remote::hasSaved()) {
-            if (scanning) button = {i18n::pick("Listen", "Luistert"), th->accent};
-            else button = {i18n::pick("Saved", "Bekend"), th->label};
-        }
-
-        if (v->battery == -2) battery = {"USB", th->label};
-        else if (v->battery >= 0) {
-            snprintf(level, sizeof(level), "%d%%", v->battery);
-            battery = {level, v->battery <= 10 ? th->warn : v->battery <= 25 ? th->caution : th->fg};
-        }
-    }
+    const bool showHeart = headerShowsHeart(v);
+    const bool wifiActive = v && net::state() == net::State::Connected;
+    const bool gpsFix = v && v->gpsFix;
+    statusCount = showHeart ? 5 : 4;
+    char clock[8] = "--:--";
     if (rtclock::valid()) {
         time_t t = time(nullptr);
         tm l;
@@ -635,11 +581,11 @@ void drawHeader(const metrics::View* v, const char* left = "", const char* mid =
     }
 
     bool running = v && v->state == metrics::State::Running;
+    int battery = v ? v->battery : -1;
     static char previous[256];
     char key[sizeof(previous)];
-    snprintf(key, sizeof(key), "%s|%s|%s|%d%d%d|%s:%d|%s:%d|%s:%d|%s:%d|%s:%d|%s",
-             left, mid, clock, racing, race.live, running, gps.text, gps.color, ble.text, ble.color, wifi.text,
-             wifi.color, heart.text, heart.color, button.text, button.color, battery.text);
+    snprintf(key, sizeof(key), "%s|%s|%s|%d%d%d|%d%d%d%d", left, mid, clock, racing, race.live, running, showHeart,
+             wifiActive, gpsFix, battery);
     if (!forceRedraw && !strcmp(previous, key)) return;
     strlcpy(previous, key, sizeof(previous));
 
@@ -674,18 +620,27 @@ void drawHeader(const metrics::View* v, const char* left = "", const char* mid =
     barC.setFont(&fonts::FreeSansBold12pt7b);
     barC.setTextColor(th->fg);
     drawBarMessage(mid);
-    barC.setFont(&fonts::FreeSansBold9pt7b);
-    constexpr icons::Icon glyphs[] = {icons::Icon::Locate, icons::Icon::Bluetooth, icons::Icon::Wifi,
-                                      icons::Icon::Heart, icons::Icon::Fob};
-    const Indicator slots[] = {gps, ble, wifi, heart, button, battery};
-    for (int i = 0; i < STATUS_COUNT; ++i) {
-        int x = STATUS_X + i * STATUS_W, cx = x + STATUS_W / 2;
+    const int origin = statusX();
+    int slot = 0;
+    const uint16_t idle = th->bg == TFT_BLACK ? th->label : th->dim;
+    auto place = [&](icons::Icon icon, uint16_t color) {
+        int x = origin + slot * STATUS_W, cx = x + STATUS_W / 2;
         barC.setClipRect(x + 2, 0, STATUS_W - 4, BAR_H - 1);
-        if (i < STATUS_COUNT - 1) icons::draw(barC, glyphs[i], cx, 17, 30, slots[i].color, th->bg);
-        else icons::drawBattery(barC, cx, 17, 40, v ? v->battery : -1, battery.color, th->bg);
-        barC.setTextColor(slots[i].color);
-        barC.drawString(slots[i].text, cx, 43);
+        icons::draw(barC, icon, cx, BAR_H / 2, 32, color, th->bg);
         barC.clearClipRect();
+        ++slot;
+    };
+    if (showHeart) place(icons::Icon::Heart, th->fg);
+    place(icons::Icon::MapPin, gpsFix ? th->fg : idle);
+    place(icons::Icon::Bluetooth, th->fg);
+    place(icons::Icon::Wifi, wifiActive ? th->fg : idle);
+    int batteryX = origin + slot * STATUS_W + STATUS_W / 2;
+    icons::drawBattery(barC, batteryX, BAR_H / 2, 40, battery, th->fg, th->bg);
+    if (battery == -2) {
+        // USB with no pack: a bolt, so the outline is not read as an empty cell.
+        barC.drawWideLine(batteryX + 1, BAR_H / 2 - 7, batteryX - 3, BAR_H / 2, 2, th->fg);
+        barC.drawWideLine(batteryX - 3, BAR_H / 2, batteryX + 3, BAR_H / 2, 2, th->fg);
+        barC.drawWideLine(batteryX + 3, BAR_H / 2, batteryX - 1, BAR_H / 2 + 7, 2, th->fg);
     }
     fb::push(barC, 0, 0);
 }
@@ -5975,8 +5930,9 @@ void onTap(int x, int y) {
         if (y >= BTN_Y && x / BTN_W == 4) closeOarSeats();
         return;
     }
-    // GPS status is the first header icon. Tap it for diagnostics.
-    if (y < BAR_H && x >= STATUS_X && x < STATUS_X + STATUS_W) {
+    // GPS is the leftmost header icon, or just right of heart rate when a strap is connected.
+    int gpsX = W - (metrics::view().hrConnected ? 5 : 4) * STATUS_W;
+    if (y < BAR_H && x >= gpsX && x < gpsX + STATUS_W) {
         if (screen == Screen::Gps) closeGps();
         else openGps();
         return;

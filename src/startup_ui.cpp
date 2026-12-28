@@ -966,7 +966,15 @@ void update(bool pressed) {
         if (online) confirmPair = false;
     } else if (flow.page == Page::Oars) {
         if (oarsetup::update(pressed)) continueWelcome();
-    } else if (flow.page == Page::Sessions) updateSessions(pressed);
+    } else if (flow.page == Page::Sessions) {
+        updateSessions(pressed);
+        // Cleanup used to advance only when the startup screen redrew. After the
+        // confirm tap the screen stopped refreshing, so progress froze until another tap.
+        if (sessionsui::startupCleaning()) {
+            sessionsui::stepStartupCleanup();
+            dirty = true;
+        }
+    }
     else if (flow.page == Page::Strava) updateStrava(pressed);
     // The asynchronous SD cache scan can outlast the splash. Don't lose
     // the boot check or interrupt the user if they have started pairing.
@@ -984,7 +992,8 @@ void draw(bool feedbackChanged) {
     if (flow.page == Page::Code && resendShown != canResend()) dirty = true;
     bool refresh = flow.page == Page::Welcome || flow.page == Page::Oars || task == Task::Checking ||
                    task == Task::Uploading || task == Task::Cleaning || stravaTask != StravaTask::Idle ||
-                   ota::busy() || (sessionsui::startupOpen() && (cloud::busy() || sessionsui::startupScrollable()));
+                   ota::busy() || (sessionsui::startupOpen() &&
+                                   (cloud::busy() || sessionsui::startupScrollable() || sessionsui::startupCleaning()));
     if (refresh && millis() - lastWelcome >= 500) dirty = true;
     if (!dirty && !feedbackChanged) return;
     // The keyboard owns the lower part of this canvas. Reuse the antialiased
