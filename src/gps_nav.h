@@ -36,4 +36,19 @@ struct Snapshot {
 void begin();
 Snapshot get();
 
+#ifdef OPENROW_DEMO
+// The browser demo has no receiver. It hands the fixes of its recording to the code that handles the
+// receiver's fixes (distance, moving or not, heading), as a good fix with the given time.
+struct DemoFix {
+    double lat = 0, lon = 0;
+    float speed = 0, course = 0, hdop = 1;
+    int sats = 12;
+    uint16_t year = 2026;
+    uint8_t month = 1, day = 1, hour = 0, minute = 0, second = 0;
+};
+// `jumped`: the boat was put somewhere else (the recording started again). The distance up to the previous
+// fix is kept, and the step to this one is not counted.
+void demoFix(const DemoFix& f, bool jumped);
+#endif
+
 }  // namespace gps

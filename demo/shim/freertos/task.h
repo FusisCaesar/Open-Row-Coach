@@ -14,5 +14,9 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char* name, uint32_t stack, void
 BaseType_t xTaskNotifyGive(TaskHandle_t task);
 uint32_t ulTaskNotifyTake(BaseType_t clearOnExit, TickType_t wait);
 void vTaskDelay(TickType_t ticks);
+// The tasks that wait for a period (the IMU's, the GPS receiver's) never run here: the demo calls what they do.
+#define configMAX_PRIORITIES 25
+inline TickType_t xTaskGetTickCount() { return 0; }
+inline BaseType_t xTaskDelayUntil(TickType_t*, TickType_t) { return pdTRUE; }
 void vTaskDelete(TaskHandle_t task);
 inline UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t) { return 8192; }

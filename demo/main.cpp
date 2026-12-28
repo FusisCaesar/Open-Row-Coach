@@ -9,6 +9,7 @@
 #include "demo_clock.h"
 #include "metrics.h"
 #include "oars.h"
+#include "replay.h"
 #include "rtclock.h"
 #include "settings.h"
 #include "startup_ui.h"
@@ -49,6 +50,7 @@ void tick() {
         qTail = (qTail + 1) % QUEUE;
     }
     M5.Touch.feed(millis(), current.down, current.x, current.y);
+    demo::replayTick();
     rtclock::update();
     metrics::update();
     training::session::update();
@@ -72,6 +74,7 @@ EMSCRIPTEN_KEEPALIVE int demo_init() {
     // Advanced tablet so the coaching and crew screens are there.
     settings::get().modeChosen = true;
     settings::get().advanced = true;
+    demo::replayBegin();
     ui::splash();
     ui::begin();
     bootMs = millis();

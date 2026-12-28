@@ -1025,4 +1025,18 @@ void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* pa
     }
 }
 
+#ifdef OPENROW_DEMO
+void demoPair(int seat, uint16_t id) {
+    Lock lock;
+    Assignments next = fleet.current();
+    if (next.assign(seat, Side::Single, id) >= 0) saveMapping(next, seat);
+}
+
+void demoIngest2(uint16_t id, const oarproto::Packet2& p, int rssi, int64_t recvUs) {
+    Lock lock;
+    int k = fleet.current().find(id);
+    if (k >= 0) ingest2(k, p, rssi, recvUs);
+}
+#endif
+
 }  // namespace oars

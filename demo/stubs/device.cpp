@@ -1,11 +1,11 @@
-// Stand-ins for the hardware modules: camera, GPS, heart rate, IMU, clock and system load. They
-// report "nothing connected" until a later step feeds the recording through the real logic.
+// Stand-ins for the hardware modules: camera, heart rate, I2C bus, clock and system load. The IMU and GPS
+// code is the firmware's own (src/imu_stroke.cpp, src/gps_nav.cpp), fed by stubs/replay.cpp.
 #include <time.h>
 
+#include "board.h"
 #include "camera.h"
-#include "gps_nav.h"
 #include "hr.h"
-#include "imu_stroke.h"
+#include "replay.h"
 #include "rtclock.h"
 #include "sysinfo.h"
 
@@ -18,39 +18,34 @@ bool draw(int, int, int, int, bool, bool) { return false; }
 float fps() { return 0; }
 }  // namespace camera
 
-namespace gps {
-void begin() {}
-Snapshot get() { return {}; }
-}  // namespace gps
+namespace board {
+SemaphoreHandle_t i2cMutex = nullptr;
+}
 
+// The heart rate strap: always connected, reading the recording's heart rate.
 namespace hr {
 void begin() {}
 void startPairing() {}
 void forget() {}
-bool hasSaved() { return false; }
+bool hasSaved() { return true; }
 bool pairing() { return false; }
 bool pairFound() { return false; }
 Pause pauseForWifi() { return Pause::Stopped; }
 bool wifiPaused() { return false; }
 void resumeAfterWifi() {}
 Diagnostics diagnostics() { return {}; }
-Snapshot get() { return {}; }
+Snapshot get() {
+    Snapshot s;
+    s.state = State::Connected;
+    s.bpm = demo::replayHr();
+    strlcpy(s.name, "Demo strap", sizeof(s.name));
+    return s;
+}
 const char* stateName(State s) {
     static const char* const names[] = {"off", "scanning", "connecting", "connected", "lost"};
     return names[(int)s];
 }
 }  // namespace hr
-
-namespace imu {
-void begin(const StrokeParams&, bool) {}
-void setParams(const StrokeParams&) {}
-void setFusionEnabled(bool) {}
-void setGpsSpeed(float, bool) {}
-bool popStroke(StrokeEvent&) { return false; }
-bool popCycle(anatomy::Cycle&) { return false; }
-Live live() { return {}; }
-int copyPlot(PlotPoint*, int) { return 0; }
-}  // namespace imu
 
 namespace rtclock {
 void begin() {}

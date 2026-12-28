@@ -46,11 +46,17 @@ private:
 using std::max;
 using std::min;
 
+constexpr uint32_t SERIAL_8N1 = 0x800001c;
+
 class HardwareSerial : public Stream {
 public:
+    using Print::write;
     size_t write(const uint8_t* buf, size_t len) override { return fwrite(buf, 1, len, stdout); }
     void flush() override { fflush(stdout); }
     void begin(unsigned long) {}
+    void begin(unsigned long, uint32_t, int, int) {}
+    void end() {}
+    void setRxBufferSize(size_t) {}
     void setTxTimeoutMs(uint32_t) {}
 };
 extern HardwareSerial Serial;
