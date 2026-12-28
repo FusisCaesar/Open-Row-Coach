@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Puts the built browser demo into the GitHub Pages site, under /demo/ beside the USB installer.
 
-    python tools/stage_pages.py SITE_DIR DEMO_DIST
+    python3 tools/stage_pages.py SITE_DIR DEMO_DIST
 
 SITE_DIR is the installer site (web/). DEMO_DIST is demo/build/dist. The release workflow runs this in its
 publish job, so what the Pages artifact holds is exactly what this prints. It refuses to publish a site

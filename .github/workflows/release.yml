@@ -224,7 +224,7 @@ jobs:
             web/firmware/sticks3_cal.factory.bin
 
       - name: Add the demo player to the site at /demo/
-        run: python tools/stage_pages.py web demo-dist
+        run: python3 tools/stage_pages.py web demo-dist
 
       - name: Upload the installer site and the demo
         uses: actions/upload-pages-artifact@v5
