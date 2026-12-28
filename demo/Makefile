@@ -1,0 +1,96 @@
+# Browser demo: the tablet's own screens (src/ui.cpp and the modules it uses) compiled to WebAssembly.
+# See README.md. Needs the Emscripten SDK on PATH (em++), and the same libraries as the firmware.
+#
+#   make deps    # fetch M5GFX, M5Unified and TinyGPSPlus into build/deps (skip if you point at your own)
+#   make         # build/dist/ with index.html, demo.js, openrowcoach_demo.js and .wasm
+#   make test    # runs the build in Node and checks that Home draws and a tap changes the screen
+#   make serve   # http://localhost:8000/ (any static server works; no special headers are needed)
+
+ROOT := $(abspath ..)
+BUILD := $(abspath build)
+DEPS := $(BUILD)/deps
+M5GFX_SRC ?= $(firstword $(wildcard $(ROOT)/.pio/libdeps/*/M5GFX/src) $(DEPS)/M5GFX/src)
+M5UNIFIED_SRC ?= $(firstword $(wildcard $(ROOT)/.pio/libdeps/*/M5Unified/src) $(DEPS)/M5Unified/src)
+TINYGPS_SRC ?= $(firstword $(wildcard $(ROOT)/.pio/libdeps/*/TinyGPSPlus/src) $(DEPS)/TinyGPSPlus/src)
+FW_VERSION ?= $(shell git -C $(ROOT) describe --tags --exact-match 2>/dev/null | sed 's/^v//')
+ifeq ($(FW_VERSION),)
+FW_VERSION := 0.0.0-dev
+endif
+NODE ?= $(or $(EMSDK_NODE),node)
+FW_BUILD ?= $(shell git -C $(ROOT) rev-parse --short=7 HEAD 2>/dev/null || echo nogit)
+
+CXX := em++
+CC := emcc
+# __linux__ makes M5GFX pick its framebuffer back end, which only the software renderer of it is used here.
+# Exceptions let a task body unwind when it waits for a notification (demo/shim/m5_shim.cpp).
+COMMON := -O2 -w -fexceptions -D__linux__=1 -DLGFX_LINUX_FB -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD='"$(FW_BUILD)"'
+INC := -I$(ROOT)/demo -I$(ROOT)/demo/shim -I$(ROOT)/src -I$(M5GFX_SRC) -I$(M5UNIFIED_SRC) -I$(TINYGPS_SRC)
+CXXFLAGS := -std=gnu++17 $(COMMON) $(INC)
+CFLAGS := -w -O2 -I$(M5GFX_SRC)
+
+# Firmware modules that run unchanged. Everything else the screens call is in demo/stubs.
+FIRMWARE := ui efficiency i18n icons keyboard maps_ui map_view metrics oar_control_ui oar_test_ui ota_notes_ui \
+  oars remote segments sessions_ui settings startup_oars startup_ui stroke_anatomy stroke_detector targets track \
+  training training_history training_session training_session_device training_store training_ui
+OWN := main shim/m5_shim stubs/device stubs/network stubs/storage stubs/display_fb
+LGFX := LGFXBase lgfx_v1 lgfx_fonts lgfx_v1_platforms lgfx_v1_panel lgfx_v1_touch
+
+OBJ_FW := $(FIRMWARE:%=$(BUILD)/obj/src/%.o)
+OBJ_OWN := $(OWN:%=$(BUILD)/obj/demo/%.o)
+OBJ_LGFX := $(LGFX:%=$(BUILD)/obj/lgfx/%.o)
+UTIL_C := $(notdir $(basename $(wildcard $(M5GFX_SRC)/lgfx/utility/*.c)))
+OBJ_UTIL := $(UTIL_C:%=$(BUILD)/obj/lgfx/utility/%.o)
+OBJ_GPS := $(BUILD)/obj/TinyGPS++.o
+
+OUT := $(BUILD)/dist
+EXPORTS := _demo_init,_demo_pointer,_demo_step,_demo_millis,_demo_frame,_demo_width,_demo_height
+
+all: $(OUT)/openrowcoach_demo.js $(OUT)/index.html $(OUT)/demo.js
+
+$(OUT)/openrowcoach_demo.js: $(OBJ_FW) $(OBJ_OWN) $(OBJ_LGFX) $(OBJ_UTIL) $(OBJ_GPS)
+	@mkdir -p $(OUT)
+	$(CXX) -fexceptions -O2 $^ -o $@ -sMODULARIZE=1 -sEXPORT_NAME=createDemo -sENVIRONMENT=web,node \
+	  -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB \
+	  -sEXPORTED_FUNCTIONS=$(EXPORTS),_malloc,_free -sEXPORTED_RUNTIME_METHODS=HEAPU8
+
+$(OUT)/index.html $(OUT)/demo.js: $(OUT)/%: web/%
+	@mkdir -p $(OUT)
+	cp $< $@
+
+$(BUILD)/obj/src/%.o: $(ROOT)/src/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/obj/demo/%.o: $(ROOT)/demo/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/obj/lgfx/%.o: $(M5GFX_SRC)/lgfx/v1/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/obj/lgfx/utility/%.o: $(M5GFX_SRC)/lgfx/utility/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/TinyGPS++.o: CXXFLAGS += -DARDUINO=1
+$(BUILD)/obj/TinyGPS++.o: $(TINYGPS_SRC)/TinyGPS++.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+deps:
+	mkdir -p $(DEPS)
+	test -d $(DEPS)/M5GFX || git clone --depth 1 https://github.com/M5Stack/M5GFX $(DEPS)/M5GFX
+	test -d $(DEPS)/M5Unified || git clone --depth 1 https://github.com/M5Stack/M5Unified $(DEPS)/M5Unified
+	test -d $(DEPS)/TinyGPSPlus || git clone --depth 1 https://github.com/mikalhart/TinyGPSPlus $(DEPS)/TinyGPSPlus
+
+test: all
+	$(NODE) smoke.mjs $(OUT)/openrowcoach_demo.js
+
+serve: all
+	cd $(OUT) && python3 -m http.server 8000
+
+clean:
+	rm -rf $(BUILD)/obj $(BUILD)/dist
+
+.PHONY: all deps test serve clean

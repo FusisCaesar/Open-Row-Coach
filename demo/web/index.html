@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenRowCoach tablet demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #aaa; font: 14px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+  #screen { width: min(100vw, calc(100vh * 16 / 9 - 40px)); aspect-ratio: 16 / 9; background: #000; touch-action: none;
+            cursor: pointer; image-rendering: auto; }
+  #status { min-height: 1.2em; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="1280" height="720" aria-label="OpenRowCoach tablet screen"></canvas>
+<div id="status">Loading the tablet&hellip;</div>
+<script src="openrowcoach_demo.js"></script>
+<script src="demo.js"></script>
+<script>
+  OpenRowCoachDemo.mount(document.getElementById('screen'), document.getElementById('status'));
+</script>
+</body>
+</html>
