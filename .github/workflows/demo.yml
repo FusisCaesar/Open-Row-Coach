@@ -1,0 +1,92 @@
+name: Browser demo
+
+# The tablet's own screens built for the browser (demo/). A change that adds a hardware dependency the demo
+# has no stand-in for fails here, with the missing symbol in the log. The tour then opens the built player in
+# headless Chrome and visits Home, Map, Training and Oars.
+on:
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "stick/**"
+      - "web/**"
+      - "case/**"
+      - "branding/**"
+      - "shots/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-demo
+
+      - name: Install the tour's browser driver
+        working-directory: demo
+        run: npm ci --no-audit --no-fund
+
+      - name: Tour Home, Map, Training and Oars
+        working-directory: demo
+        run: node tour.mjs --dist build/dist --out build/tour
+
+      - name: Add the tour to the job summary
+        if: always()
+        run: |
+          if [[ -f demo/build/tour/summary.md ]]; then cat demo/build/tour/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-tour-screenshots
+          path: demo/build/tour
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Keep the built player
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-player
+          path: demo/build/dist
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # A pull request from a fork has a read-only token, so only same-repository pull requests get a comment.
+      - name: Comment on the pull request
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          summary=demo/build/tour/summary.md
+          {
+            echo '<!-- demo-tour -->'
+            if [[ -f "$summary" ]]; then cat "$summary"; else echo '### Demo tour: no result (the demo did not build)'; fi
+            echo
+            echo "Screenshots of each screen: artifact **demo-tour-screenshots** of [this run]($RUN_URL)."
+          } > comment.md
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.body | contains("<!-- demo-tour -->")) | .id' | head -n 1)
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+          else
+            gh pr comment "$PR" --repo "$REPO" --body-file comment.md
+          fi

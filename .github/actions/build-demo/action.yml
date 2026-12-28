@@ -1,0 +1,46 @@
+name: Build the browser demo
+description: >-
+  Builds demo/ with Emscripten (M5GFX, M5Unified and TinyGPSPlus pinned in demo/Makefile), runs
+  `make test`, and leaves the player in demo/build/dist. Check out the repository first.
+
+inputs:
+  version:
+    description: Firmware version the player shows (no leading v). Empty uses the Makefile default.
+    required: false
+    default: ""
+  emsdk-version:
+    description: Emscripten SDK release.
+    required: false
+    default: "7.0.5"
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the Emscripten SDK
+      uses: actions/cache@v6
+      with:
+        path: ~/emsdk
+        key: emsdk-${{ runner.os }}-${{ inputs.emsdk-version }}
+
+    - name: Install the Emscripten SDK
+      shell: bash
+      env:
+        EMSDK_VERSION: ${{ inputs.emsdk-version }}
+      run: |
+        set -euo pipefail
+        [[ -d "$HOME/emsdk" ]] || git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+        "$HOME/emsdk/emsdk" install "$EMSDK_VERSION"
+        "$HOME/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+    - name: Build the demo and run its checks
+      shell: bash
+      working-directory: demo
+      env:
+        FW_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        source "$HOME/emsdk/emsdk_env.sh" > /dev/null
+        make deps
+        make -j"$(nproc)" ${FW_VERSION:+FW_VERSION="$FW_VERSION"}
+        make test 2>&1 | tee build/test.log | grep -E '^(ok|FAIL)'
+        ls -l build/dist
