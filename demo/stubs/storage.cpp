@@ -1,23 +1,31 @@
-// Stand-ins for the SD card: no recordings, no maps, no log files. Trainings are kept in memory.
+// Stand-ins for the SD card: no recordings, no log files. Trainings are kept in memory. The map is read by the
+// real src/map_data.cpp from the file the build bundles (demo/mapfs/SD_MMC.h).
 #include <map>
 #include <string>
 
 #include "logger.h"
-#include "map_data.h"
 #include "nvs_backup.h"
 #include "recordings.h"
 #include "review.h"
 #include "training_history.h"
 
 namespace logger {
-bool begin() { return false; }
-bool sdReady() { return false; }
+namespace {
+// A recording is only a number: its files are never written, so the top bar can say "REC S0001" as on a tablet.
+int lastSession = 0;
+bool open = false;
+}  // namespace
+bool begin() { return true; }
+bool sdReady() { return true; }
 void setSessionLabel(const char*, bool) {}
-int startSession() { return -1; }
-void endSession(const session_sync::Intent&) {}
-bool sessionOpen() { return false; }
+int startSession() {
+    open = true;
+    return ++lastSession;
+}
+void endSession(const session_sync::Intent&) { open = false; }
+bool sessionOpen() { return open; }
 bool closing() { return false; }
-int sessionNumber() { return -1; }
+int sessionNumber() { return open ? lastSession : -1; }
 void setRawEnabled(bool) {}
 bool rawActive() { return false; }
 void write(Stream, const char*) {}
@@ -71,28 +79,6 @@ const uint16_t* trackColor() { return nullptr; }
 bool trackBounds(double&, double&, double&, double&) { return false; }
 void speedScale(float& slow, float& fast) { slow = fast = 0; }
 }  // namespace review
-
-namespace mapdata {
-namespace {
-Map none;
-}
-void begin() {}
-Guard::Guard() {}
-Guard::~Guard() {}
-void update(double, double, bool) {}
-const Map& current() { return none; }
-bool loaded() { return false; }
-int fileCount() { return 0; }
-bool fileInfo(int, FileInfo&) { return false; }
-bool removeFile(int) { return false; }
-bool renameFile(int, const char*) { return false; }
-bool show(const char*) { return false; }
-bool showIndex(int) { return false; }
-void release() {}
-bool held() { return false; }
-bool project(double, double, int32_t&, int32_t&) { return false; }
-bool centerLatLon(double&, double&) { return false; }
-}  // namespace mapdata
 
 namespace training_history {
 namespace {

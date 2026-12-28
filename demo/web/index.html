@@ -6,20 +6,122 @@
 <title>OpenRowCoach tablet demo</title>
 <link rel="icon" href="data:,">
 <style>
-  html, body { margin: 0; height: 100%; background: #111; color: #aaa; font: 14px system-ui, sans-serif; }
-  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
-  #screen { width: min(100vw, calc(100vh * 16 / 9 - 40px)); aspect-ratio: 16 / 9; background: #000; touch-action: none;
-            cursor: pointer; image-rendering: auto; }
+  /* The page is laid out at exactly 1280 x 720 CSS pixels. A window of another size scales that stage. */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #aab2bb;
+               font: 14px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #stage { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; transform-origin: 0 0; background: #0b0d10; }
+  #screen { display: block; width: 1202px; height: 676px; margin: 0 auto; background: #000; touch-action: none; cursor: pointer; }
+  #bar { box-sizing: border-box; height: 44px; padding: 0 12px; display: flex; align-items: center; gap: 18px; }
+  .group { display: flex; gap: 4px; align-items: center; }
+  button { font: inherit; color: #dfe5ea; background: #1b2026; border: 1px solid #333c46; border-radius: 6px;
+           min-width: 36px; height: 30px; padding: 0 10px; cursor: pointer; }
+  button:hover { background: #252c34; }
+  button:focus-visible, a:focus-visible { outline: 2px solid #5aa9ff; outline-offset: 1px; }
+  button[aria-pressed="true"] { background: #2f6fb3; border-color: #5aa9ff; color: #fff; }
+  .spacer { flex: 1; }
+  #meta { text-align: right; white-space: nowrap; }
+  #meta a { color: #8fb9e8; }
   #status { min-height: 1.2em; }
 </style>
 </head>
 <body>
-<canvas id="screen" width="1280" height="720" aria-label="OpenRowCoach tablet screen"></canvas>
-<div id="status">Loading the tablet&hellip;</div>
+<div id="stage">
+  <canvas id="screen" width="1280" height="720" aria-label="OpenRowCoach tablet screen"></canvas>
+  <div id="bar" role="toolbar" aria-label="Demo controls">
+    <div class="group">
+      <button id="play" type="button" aria-label="Pause" title="Pause or resume the tablet's clock">Pause</button>
+      <button id="restart" type="button" title="Start the tablet again">Restart</button>
+    </div>
+    <div class="group" role="group" aria-label="Speed">
+      <button type="button" data-speed="1" aria-pressed="true">1x</button>
+      <button type="button" data-speed="2" aria-pressed="false">2x</button>
+      <button type="button" data-speed="4" aria-pressed="false">4x</button>
+    </div>
+    <div class="group" role="group" aria-label="Language">
+      <button type="button" data-lang="0" aria-pressed="true">EN</button>
+      <button type="button" data-lang="1" aria-pressed="false">NL</button>
+    </div>
+    <div class="group" role="group" aria-label="Colours">
+      <button type="button" data-theme="1" aria-pressed="false">Day</button>
+      <button type="button" data-theme="0" aria-pressed="true">Night</button>
+    </div>
+    <div class="spacer"></div>
+    <div id="meta">
+      <div id="status">Loading the tablet&hellip;</div>
+      <div><span id="firmware"></span> &middot; Map &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></div>
+    </div>
+  </div>
+</div>
 <script src="openrowcoach_demo.js"></script>
+<script src="embed.js"></script>
 <script src="demo.js"></script>
 <script>
-  OpenRowCoachDemo.mount(document.getElementById('screen'), document.getElementById('status'));
+(function () {
+  'use strict';
+  const demo = OpenRowCoachDemo;
+  const $ = (selector) => document.querySelector(selector);
+  const stage = $('#stage');
+
+  const fit = () => {
+    const scale = Math.min(innerWidth / 1280, innerHeight / 720);
+    stage.style.transform = 'translate(' + (innerWidth - 1280 * scale) / 2 + 'px,' + (innerHeight - 720 * scale) / 2 + 'px) scale(' + scale + ')';
+  };
+  addEventListener('resize', fit);
+  fit();
+
+  const mark = (selector, attribute, value) => {
+    document.querySelectorAll(selector).forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset[attribute] === String(value)));
+    });
+  };
+  const syncTheme = (day) => mark('[data-theme]', 'theme', day);
+  const syncLang = (lang) => {
+    mark('[data-lang]', 'lang', lang);
+    document.documentElement.lang = lang ? 'nl' : 'en';
+  };
+
+  $('#play').addEventListener('click', () => {
+    demo.paused = !demo.paused;
+    $('#play').textContent = demo.paused ? 'Play' : 'Pause';
+    $('#play').setAttribute('aria-label', demo.paused ? 'Play' : 'Pause');
+  });
+  $('#restart').addEventListener('click', () => demo.restart());
+  document.querySelectorAll('[data-speed]').forEach((button) => button.addEventListener('click', () => {
+    demo.setSpeed(Number(button.dataset.speed));
+    mark('[data-speed]', 'speed', demo.speed);
+  }));
+  document.querySelectorAll('[data-lang]').forEach((button) => button.addEventListener('click', () => {
+    demo.setPrefs(Number(button.dataset.lang), null);
+    syncLang(demo.lang);
+  }));
+  document.querySelectorAll('[data-theme]').forEach((button) => button.addEventListener('click', () => {
+    demo.setPrefs(null, Number(button.dataset.theme));
+    syncTheme(demo.day);
+  }));
+  demo.onTablet = (day, lang) => { syncTheme(day); syncLang(lang); };
+
+  const applyPrefs = (message) => {
+    demo.setPrefs(message.lang, message.day);
+    syncLang(demo.lang);
+    syncTheme(demo.day);
+  };
+
+  // Inside the analysis site's iframe the recording and the colours arrive by postMessage. On its own the
+  // page runs without them.
+  const link = OpenRowCoachEmbed.connect(window, {
+    session: async (message) => {
+      applyPrefs(message);
+      await demo.load({ format: message.format, id: message.id, name: message.name, startUtc: message.startUtc, files: message.files });
+    },
+    prefs: applyPrefs,
+  });
+
+  demo.mount($('#screen'), $('#status'), { onError: () => link && link.error('The tablet could not start in this browser.') })
+    .then(() => {
+      $('#firmware').textContent = 'Firmware ' + demo.firmware;
+      if (link) link.ready(demo.firmware);
+    }, () => {});
+})();
 </script>
 </body>
 </html>

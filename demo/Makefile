@@ -23,13 +23,13 @@ CXX := em++
 CC := emcc
 # __linux__ makes M5GFX pick its framebuffer back end, which only the software renderer of it is used here.
 # Exceptions let a task body unwind when it waits for a notification (demo/shim/m5_shim.cpp).
-COMMON := -O2 -w -fexceptions -D__linux__=1 -DLGFX_LINUX_FB -DOPENROW_DEMO=1 -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD='"$(FW_BUILD)"'
+COMMON := -O2 -w -fexceptions -D__linux__=1 -DLGFX_LINUX_FB -DOPENROW_DEMO=1 -DOPENROWCOACH_DEMO -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD='"$(FW_BUILD)"'
 INC := -I$(ROOT)/demo -I$(ROOT)/demo/shim -I$(ROOT)/src -I$(M5GFX_SRC) -I$(M5UNIFIED_SRC) -I$(TINYGPS_SRC)
 CXXFLAGS := -std=gnu++17 $(COMMON) $(INC)
 CFLAGS := -w -O2 -I$(M5GFX_SRC)
 
 # Firmware modules that run unchanged. Everything else the screens call is in demo/stubs.
-FIRMWARE := ui efficiency gps_nav i18n icons imu_stroke keyboard maps_ui map_view metrics oar_control_ui oar_test_ui \
+FIRMWARE := ui efficiency gps_nav i18n icons imu_stroke keyboard map_data maps_ui map_view metrics oar_control_ui oar_test_ui \
   ota_notes_ui oars remote segments sessions_ui settings startup_oars startup_ui stroke_anatomy stroke_detector targets track \
   training training_history training_session training_session_device training_store training_ui
 OWN := main shim/m5_shim stubs/device stubs/network stubs/replay stubs/storage stubs/display_fb
@@ -43,25 +43,33 @@ OBJ_UTIL := $(UTIL_C:%=$(BUILD)/obj/lgfx/utility/%.o)
 OBJ_GPS := $(BUILD)/obj/TinyGPS++.o
 
 OUT := $(BUILD)/dist
+# Bundled into the WebAssembly file system as the SD card's /map folder (OpenStreetMap data, ODbL).
+MAPS := $(ROOT)/maps/tromp.rmap $(ROOT)/maps/tromp.rmap.json
+EMBED := --embed-file $(ROOT)/maps/tromp.rmap@/map/tromp.rmap --embed-file $(ROOT)/maps/tromp.rmap.json@/map/tromp.rmap.json \
+  --embed-file $(ROOT)/demo/data@/data
 DATA := $(wildcard $(ROOT)/demo/data/*.csv)
-EXPORTS := _demo_init,_demo_pointer,_demo_step,_demo_millis,_demo_frame,_demo_width,_demo_height,_demo_format,_demo_load_session,_demo_set_settle,_demo_error,_demo_metric,_demo_oar_metric
+EXPORTS := _demo_init,_demo_pointer,_demo_step,_demo_millis,_demo_frame,_demo_width,_demo_height,_demo_prefs,_demo_set_speed,_demo_theme,_demo_lang,_demo_restart_requested,_demo_firmware,_demo_format,_demo_load_session,_demo_set_settle,_demo_error,_demo_metric,_demo_oar_metric
 
-all: $(OUT)/openrowcoach_demo.js $(OUT)/index.html $(OUT)/demo.js
+WEB := index.html demo.js embed.js
 
-$(OUT)/openrowcoach_demo.js: $(OBJ_FW) $(OBJ_OWN) $(OBJ_LGFX) $(OBJ_UTIL) $(OBJ_GPS) $(DATA)
+all: $(OUT)/openrowcoach_demo.js $(WEB:%=$(OUT)/%)
+
+$(OUT)/openrowcoach_demo.js: $(OBJ_FW) $(OBJ_OWN) $(OBJ_LGFX) $(OBJ_UTIL) $(OBJ_GPS) $(MAPS) $(DATA)
 	@mkdir -p $(OUT)
-	$(CXX) -fexceptions -O2 $(filter %.o,$^) -o $@ -sMODULARIZE=1 -sEXPORT_NAME=createDemo -sENVIRONMENT=web,node \
+	$(CXX) -fexceptions -O2 $(filter %.o,$^) $(EMBED) -o $@ -sMODULARIZE=1 -sEXPORT_NAME=createDemo -sENVIRONMENT=web,node \
 	  -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB \
-	  -sEXPORTED_FUNCTIONS=$(EXPORTS),_malloc,_free -sEXPORTED_RUNTIME_METHODS=HEAPU8,ccall,cwrap,UTF8ToString,stringToNewUTF8 \
-	  --embed-file $(ROOT)/demo/data@/data
+	  -sEXPORTED_FUNCTIONS=$(EXPORTS),_malloc,_free -sEXPORTED_RUNTIME_METHODS=HEAPU8,ccall,cwrap,UTF8ToString,stringToNewUTF8
 
-$(OUT)/index.html $(OUT)/demo.js: $(OUT)/%: web/%
+$(WEB:%=$(OUT)/%): $(OUT)/%: web/%
 	@mkdir -p $(OUT)
 	cp $< $@
 
 $(BUILD)/obj/src/%.o: $(ROOT)/src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# map_data.cpp reads /map/*.rmap through SD_MMC; demo/mapfs/SD_MMC.h serves the bundled files read-only.
+$(BUILD)/obj/src/map_data.o: CXXFLAGS := -I$(ROOT)/demo/mapfs $(CXXFLAGS)
 
 $(BUILD)/obj/demo/%.o: $(ROOT)/demo/%.cpp
 	@mkdir -p $(dir $@)
@@ -88,10 +96,11 @@ deps:
 
 test: all
 	$(NODE) smoke.mjs $(OUT)/openrowcoach_demo.js
+	$(NODE) embed_test.mjs
 	$(NODE) replay_check.mjs $(OUT)/openrowcoach_demo.js
 
 serve: all
-	cd $(OUT) && python3 -m http.server 8000
+	python3 serve.py
 
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/dist

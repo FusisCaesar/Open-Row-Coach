@@ -647,7 +647,14 @@ static void renderLocked(M5Canvas& c, const View& v) {
     c.setTextSize(1);
     c.setTextDatum(bottom_right);
     c.setTextColor(COL_TEXT);
-    c.drawString("(c) OpenStreetMap", c.width() - 6, c.height() - 4);
+    // Keep the ODbL attribution clear of the on-map buttons in the bottom-right corner.
+    int attrRight = c.width() - 6;
+    if (v.showControls) {
+        int z = zoomSize(v.largeControls);
+        attrRight = c.width() - z - ZOOM_MARGIN - 8;
+        if (v.showRecenter) attrRight -= z + ZOOM_GAP;
+    }
+    c.drawString("(c) OpenStreetMap", attrRight, c.height() - 4);
 
     if (!v.haveFix && !review) {
         c.setFont(&fonts::FreeSansBold12pt7b);

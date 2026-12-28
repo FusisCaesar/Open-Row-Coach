@@ -28,10 +28,11 @@ try:
 except ImportError as e:
     sys.exit(f"missing dependency: {e}. Run: pip install requests shapely osm2geojson pillow")
 
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OVERPASS_URL = os.environ.get("OVERPASS_URL", "https://overpass-api.de/api/interpreter")
 
 # Feature kinds, mirrored in src/map_data.h.
 WATER_AREA, WATER_LINE, BRIDGE, LOCK, WEIR, PIER, CLUB = range(7)
+KIND_NAMES = ("water_area", "water_line", "bridge", "lock", "weir", "pier", "club")
 # Feature flags (bitfield), mirrored in src/map_data.h.
 F_LINE = 1 << 0   # geometry is an open polyline (else filled rings)
 F_POINT = 1 << 1  # geometry is a single point
@@ -152,6 +153,11 @@ def main():
     ap.add_argument("--out", required=True, help="output .rmap path")
     ap.add_argument("--simplify-m", type=float, default=0.5)
     ap.add_argument("--preview", default=None, help="preview PNG path (default: <out>.png)")
+    ap.add_argument("--overpass-url", default=OVERPASS_URL,
+                    help="Overpass interpreter URL (default: $OVERPASS_URL or overpass-api.de); "
+                         "use a mirror such as https://overpass.kumi.systems/api/interpreter if that one is unreachable")
+    ap.add_argument("--meta", default=None,
+                    help="also write a JSON sidecar with the extent, size and OpenStreetMap attribution")
     args = ap.parse_args()
 
     if args.bbox:
@@ -174,7 +180,7 @@ def main():
 
     print(f"[make_map] querying Overpass for {south:.4f},{west:.4f},{north:.4f},{east:.4f} ...")
     headers = {"User-Agent": "OpenRowCoach-make_map/1.0 (offline rowing map builder)"}
-    resp = requests.post(OVERPASS_URL, data={"data": build_query(south, west, north, east)},
+    resp = requests.post(args.overpass_url, data={"data": build_query(south, west, north, east)},
                          headers=headers, timeout=240)
     resp.raise_for_status()
     gj = osm2geojson.json2geojson(resp.json())
@@ -240,6 +246,30 @@ def main():
     preview = args.preview or (args.out + ".png")
     write_preview(preview, features)
     print(f"[make_map] preview {preview}")
+
+    if args.meta:
+        write_meta(args.meta, args.name, args.out, (south, west, north, east), counts)
+        print(f"[make_map] metadata {args.meta}")
+
+
+def write_meta(path, name, rmap_path, bbox, counts):
+    import json
+    south, west, north, east = bbox
+    meta = {
+        "name": name,
+        "file": os.path.basename(rmap_path),
+        "bytes": os.path.getsize(rmap_path),
+        "bbox": {"south": round(south, 6), "west": round(west, 6), "north": round(north, 6), "east": round(east, 6)},
+        "features": {KIND_NAMES[k]: n for k, n in sorted(counts.items())},
+        "source": "OpenStreetMap via the Overpass API",
+        "attribution": "\u00a9 OpenStreetMap contributors",
+        "license": "ODbL 1.0",
+        "license_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+        "copyright_url": "https://www.openstreetmap.org/copyright",
+    }
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
 
 
 def write_rmap(path, name, olat, olon, features):

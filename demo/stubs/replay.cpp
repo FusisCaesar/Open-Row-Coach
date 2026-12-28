@@ -8,6 +8,7 @@
 #include "replay.h"
 
 #include <emscripten.h>
+#include <cmath>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #include "hr.h"
 #include "imu_stroke.h"
 #include "metrics.h"
+#include "oar_assignments.h"
 #include "oar_protocol.h"
 #include "oars.h"
 #include "settings.h"
@@ -36,6 +38,8 @@ constexpr int FORMAT = 1;
 constexpr uint64_t TICK_US = 10000;  // the firmware loop runs every 10 ms, which is also the IMU rate
 constexpr double TICK_S = 0.01;
 constexpr int SEATS = oars::MAX_SEATS;
+constexpr int OARS = SEATS * 3;  // every place a stick can have: a seat's single oar, port or starboard
+constexpr int oarIndex(int seat, oars::Side side) { return seat * 3 + (int)side; }
 constexpr float PI_F = 3.14159265f;
 
 // ---- reading the files -----------------------------------------------------------------------------
@@ -108,7 +112,7 @@ struct Fix {
 };
 struct Live {
     double t;
-    int seat;
+    int oar;  // oarIndex()
     float angle, feather, tilt;
 };
 struct Stroke {
@@ -122,8 +126,9 @@ struct Recording {
     std::vector<Second> sec;
     std::vector<Fix> fixes;
     std::vector<Live> live;
-    std::vector<Stroke> strokes[SEATS];
-    bool seat[SEATS] = {};
+    std::vector<Live> track[OARS];  // the same, for each oar
+    std::vector<Stroke> strokes[OARS];
+    uint16_t stick[OARS] = {};  // the stick's id, 0 for no stick
     time_t startUtc = 0;
 };
 
@@ -220,15 +225,31 @@ bool build(Recording& r, const char* imuText, const char* secondsText, const cha
         int lt = live.col("t_s"), ls = live.col("seat"), la = live.col("angle_deg"), lf = live.col("feather_deg"),
             ltl = live.col("tilt_deg");
         if (lt < 0 || ls < 0 || la < 0) return fail("the oar angle file lacks a column");
+        // Which oar a row is about. Older recordings have no side column: one stick per seat, a single.
+        auto oarOf = [&r](const Csv& csv, const std::vector<const char*>& row, int seatCol) {
+            int seat = finite(Csv::num(row, seatCol), 0) - 1;
+            if (seat < 0 || seat >= SEATS) return -1;
+            const char* name = Csv::str(row, csv.col("side"));
+            oars::Side side = !strcmp(name, "port") ? oars::Side::Port
+                              : !strcmp(name, "starboard") ? oars::Side::Starboard : oars::Side::Single;
+            int k = oarIndex(seat, side);
+            if (!r.stick[k]) {
+                const char* id = Csv::str(row, csv.col("stick"));
+                char* end = nullptr;
+                unsigned long v = strtoul(id, &end, 16);
+                r.stick[k] = strlen(id) == 4 && !*end && v ? (uint16_t)v : (uint16_t)(0x5101 + k);
+            }
+            return k;
+        };
         for (const auto& row : live.rows) {
-            int seat = finite(Csv::num(row, ls), 0) - 1;
             double t = Csv::num(row, lt), a = Csv::num(row, la);
-            if (seat < 0 || seat >= SEATS || !std::isfinite(t + a)) continue;
-            Live l = {t, seat, (float)a, (float)Csv::num(row, lf), (float)Csv::num(row, ltl)};
-            r.live.push_back(l);
-            r.seat[seat] = true;
+            if (!std::isfinite(t + a)) continue;
+            int k = oarOf(live, row, ls);
+            if (k < 0) continue;
+            r.live.push_back({t, k, (float)a, (float)Csv::num(row, lf), (float)Csv::num(row, ltl)});
         }
         std::stable_sort(r.live.begin(), r.live.end(), [](const Live& a, const Live& b) { return a.t < b.t; });
+        for (const auto& l : r.live) r.track[l.oar].push_back(l);
         int os = oarsCsv.col("seat"), oc = oarsCsv.col("catch_t_s"), of = oarsCsv.col("finish_t_s"),
             ocd = oarsCsv.col("catch_deg"), ofd = oarsCsv.col("finish_deg"), orc = oarsCsv.col("recovery_s"),
             orssi = oarsCsv.col("rssi"), obat = oarsCsv.col("battery_pct"), ofe = oarsCsv.col("feather_deg"),
@@ -236,8 +257,6 @@ bool build(Recording& r, const char* imuText, const char* secondsText, const cha
             ort = oarsCsv.col("recovery_tilt_deg");
         if (os < 0 || oc < 0 || of < 0 || ocd < 0 || ofd < 0) return fail("the oar stroke file lacks a column");
         for (const auto& row : oarsCsv.rows) {
-            int seat = finite(Csv::num(row, os), 0) - 1;
-            if (seat < 0 || seat >= SEATS) continue;
             Stroke s;
             s.catchT = Csv::num(row, oc);
             s.finishT = Csv::num(row, of);
@@ -253,8 +272,8 @@ bool build(Recording& r, const char* imuText, const char* secondsText, const cha
             s.squareMs = finite(Csv::num(row, osm), oarproto::NONE16);
             s.driveTilt = (float)Csv::num(row, odt);
             s.recoveryTilt = (float)Csv::num(row, ort);
-            r.strokes[seat].push_back(s);
-            r.seat[seat] = true;
+            int k = oarOf(oarsCsv, row, os);
+            if (k >= 0) r.strokes[k].push_back(s);
         }
         for (auto& v : r.strokes)
             std::sort(v.begin(), v.end(), [](const Stroke& a, const Stroke& b) { return a.announceT < b.announceT; });
@@ -266,28 +285,26 @@ bool build(Recording& r, const char* imuText, const char* secondsText, const cha
 
 uint64_t tickNo = 0;      // 10 ms steps since the start; never goes back, also when the recording starts over
 uint64_t loopTick0 = 0;   // the step at which the recording last started
-size_t fixPtr = 0, livePtr = 0, strokePtr[SEATS] = {};
+size_t fixPtr = 0, livePtr = 0, trackPtr[OARS] = {}, strokePtr[OARS] = {};
 bool jumpNext = true;     // the next fix is the first of a pass: the boat has been put back at the start
 int loops = 0;
 int hrNow = 0;
 bool begun = false;
 
-struct SeatTx {
+struct StickTx {
     uint8_t seq = 0, strokeNo = 0;
     bool announced = false;
     double catchAbs = 0, finishAbs = 0;
     Stroke s;
     int battery = 80, rssi = -70;
 };
-SeatTx tx[SEATS];
-
-uint16_t stickId(int seat) { return (uint16_t)(0x5101 + seat); }
+StickTx tx[OARS];
 
 void sendOar(const Live& l, double loopAbs) {
-    SeatTx& q = tx[l.seat];
-    const auto& list = rec.strokes[l.seat];
-    while (strokePtr[l.seat] < list.size() && list[strokePtr[l.seat]].announceT <= l.t) {
-        const Stroke& s = list[strokePtr[l.seat]++];
+    StickTx& q = tx[l.oar];
+    const auto& list = rec.strokes[l.oar];
+    while (strokePtr[l.oar] < list.size() && list[strokePtr[l.oar]].announceT <= l.t) {
+        const Stroke& s = list[strokePtr[l.oar]++];
         q.s = s;
         q.announced = true;
         q.strokeNo++;
@@ -300,9 +317,9 @@ void sendOar(const Live& l, double loopAbs) {
     oarproto::Packet2 p{};
     p.magic = oarproto::MAGIC;
     p.version = oarproto::VERSION_2;
-    p.id = stickId(l.seat);
+    p.id = rec.stick[l.oar];
     p.seq = q.seq++;
-    p.ms = (uint32_t)llround(now * 1000.0) + 50000u * (uint32_t)(l.seat + 1);
+    p.ms = (uint32_t)llround(now * 1000.0) + 50000u * (uint32_t)(l.oar + 1);
     p.battery = (uint8_t)q.battery;
     p.angleDeci = (int16_t)lroundf(l.angle * 10.0f);
     p.flags = oarproto::FLAG_ZEROED;
@@ -339,6 +356,47 @@ void sendOar(const Live& l, double loopAbs) {
     oars::demoIngest2(p.id, p, q.rssi, board::nowUs());
 }
 
+// A smooth curve through y1 (at 0) and y2 (at 1), with the readings around them. It never overshoots a
+// reading, so an oar turns at the catch and the finish where the stick said it did.
+float curve(float y0, float y1, float y2, float y3, double h0, double h1, double h2, float w) {
+    float d0 = (float)((y1 - y0) / h0), d1 = (float)((y2 - y1) / h1), d2 = (float)((y3 - y2) / h2);
+    auto slope = [](float a, float b) { return a * b <= 0 ? 0.0f : 2 * a * b / (a + b); };
+    float m1 = slope(d0, d1) * (float)h1, m2 = slope(d1, d2) * (float)h1;
+    float w2 = w * w, w3 = w2 * w;
+    return (2 * w3 - 3 * w2 + 1) * y1 + (w3 - 2 * w2 + w) * m1 + (3 * w2 - 2 * w3) * y2 + (w3 - w2) * m2;
+}
+
+// The sticks send about 20 readings a second, some of which never arrive. Drawn as they come the oars
+// stutter, so between two readings the screens get the point on the curve. Only the picture: strokes, timing
+// and signal come from the packets.
+void showOars(double t) {
+    const double length = rec.imu.size() * TICK_S;
+    for (int k = 0; k < OARS; k++) {
+        const auto& v = rec.track[k];
+        const int n = (int)v.size();
+        if (n < 4 || (!loops && t < v[0].t)) continue;
+        // The recording is a loop: before the first reading comes the last one.
+        auto at = [&](int i) {
+            Live l = v[(i + n) % n];
+            if (i < 0) l.t -= length;
+            if (i >= n) l.t += length;
+            return l;
+        };
+        size_t& p = trackPtr[k];
+        while ((int)p < n && v[p].t <= t) p++;  // the first reading after t
+        const int i = (int)p;
+        const Live a = at(i - 2), b = at(i - 1), c = at(i), d = at(i + 1);
+        const double h0 = b.t - a.t, h1 = c.t - b.t, h2 = d.t - c.t;
+        // Not across a silence, or a stick that changed its zero.
+        if (h0 <= 0 || h1 <= 0 || h2 <= 0 || h1 > 0.5 || fabsf(c.angle - b.angle) > 60) continue;
+        const float w = (float)std::min(1.0, std::max(0.0, (t - b.t) / h1));
+        float feather = b.feather;
+        if (std::isfinite(a.feather + b.feather + c.feather + d.feather) && fabsf(c.feather - b.feather) < 150)
+            feather = curve(a.feather, b.feather, c.feather, d.feather, h0, h1, h2, w);
+        oars::demoShow(rec.stick[k], curve(a.angle, b.angle, c.angle, d.angle, h0, h1, h2, w), feather);
+    }
+}
+
 void publishFix(const Fix& f, double tSec, bool jumped) {
     size_t i = std::min<size_t>((size_t)tSec, rec.sec.size() - 2);
     double w = std::min(1.0, tSec - (double)i);
@@ -365,16 +423,17 @@ void publishFix(const Fix& f, double tSec, bool jumped) {
 void restart() {
     loopTick0 = tickNo;
     fixPtr = livePtr = 0;
+    for (auto& p : trackPtr) p = 0;
     for (auto& p : strokePtr) p = 0;
     jumpNext = true;
 }
 
 int settlePasses = 1;
+constexpr size_t SPLASH_TICKS = 150;  // SPLASH_MS in main.cpp
 
 void play();
 
-void settle() {
-    size_t n = rec.imu.size() * (size_t)settlePasses;
+void settle(size_t n) {
     for (size_t i = 0; i < n; i++) {
         demo::advanceUs(TICK_US);
         play();
@@ -383,16 +442,31 @@ void settle() {
     }
 }
 
-bool install(Recording&& next) {
+bool install(Recording&& next, bool behindSplash = false) {
     rec = std::move(next);
-    for (auto& q : tx) q = SeatTx{};
-    for (int s = 0; s < SEATS; s++)
-        if (rec.seat[s]) oars::demoPair(s, stickId(s));
-    restart();
-    settle();
-    restart();
-    hrNow = rec.sec.empty() ? 0 : rec.sec[0].hr;
+    for (auto& q : tx) q = StickTx{};
+    oars::Assignments crew;
+    for (int s = 0; s < SEATS; s++) {
+        const uint16_t port = rec.stick[oarIndex(s, oars::Side::Port)],
+                       starboard = rec.stick[oarIndex(s, oars::Side::Starboard)];
+        crew.sculling[s] = port || starboard;
+        crew.assign(s, oars::Side::Port, port);
+        crew.assign(s, oars::Side::Starboard, starboard);
+        crew.assign(s, oars::Side::Single, rec.stick[oarIndex(s, oars::Side::Single)]);
+    }
+    oars::demoCrew(crew);
     loops = 0;
+    restart();
+    const size_t all = rec.imu.size() * (size_t)settlePasses;
+    if (behindSplash && all) {
+        settle(all - SPLASH_TICKS);  // the rest is rowed behind the splash
+        loops = -1;
+    } else {
+        settle(all);
+        restart();
+        loops = 0;
+    }
+    hrNow = rec.sec.empty() ? 0 : rec.sec[0].hr;
     return true;
 }
 
@@ -416,6 +490,7 @@ void play() {
     }
     if (!rec.sec.empty()) hrNow = rec.sec[std::min<size_t>((size_t)lt, rec.sec.size() - 1)].hr;
     while (livePtr < rec.live.size() && rec.live[livePtr].t <= lt + 1e-6) sendOar(rec.live[livePtr++], loopAbs);
+    showOars(lt + demo::leadMs * 0.001);
 
     const ImuRow& m = rec.imu[pos];
     imu::step(board::nowS(), m.a[0], m.a[1], m.a[2], m.g[0], m.g[1], m.g[2]);
@@ -447,17 +522,18 @@ void replayBegin() {
     oars::begin();
     hr::begin();
     metrics::begin();
-    std::string imu = readFile("/data/S0047_60s_imu.csv"), sec = readFile("/data/S0047_60s_seconds.csv"),
-                oarsT = readFile("/data/S0047_60s_oars.csv"), live = readFile("/data/S0047_60s_oarlive.csv"),
-                info = readFile("/data/S0047_60s_info.csv");
+    std::string imu = readFile("/data/S0063_60s_imu.csv"), sec = readFile("/data/S0063_60s_seconds.csv"),
+                oarsT = readFile("/data/S0063_60s_oars.csv"), live = readFile("/data/S0063_60s_oarlive.csv"),
+                info = readFile("/data/S0063_60s_info.csv");
     Recording next;
-    if (build(next, imu.c_str(), sec.c_str(), oarsT.c_str(), live.c_str(), info.c_str())) install(std::move(next));
+    if (build(next, imu.c_str(), sec.c_str(), oarsT.c_str(), live.c_str(), info.c_str())) install(std::move(next), true);
     else fprintf(stderr, "[demo] bundled recording: %s\n", lastError.c_str());
 }
 
-// The recording starts when the rowing screens do: it waits out the splash.
+// The recording starts when the rowing screens do. Behind the splash the crew keeps rowing the end of it, so
+// the stroke detector does not see a pause; a cold start waits for the splash instead.
 void replayTick() {
-    if (!startup::active()) play();
+    if (settlePasses || !startup::active()) play();
 }
 
 int replayHr() { return hrNow; }
@@ -511,7 +587,7 @@ EMSCRIPTEN_KEEPALIVE double demo_metric(int which) {
         case 3: return v.elapsed;
         case 4: return v.hr;
         case 5: return rec.imu.empty() ? 0 : (double)((tickNo - loopTick0) % rec.imu.size()) * TICK_S;
-        case 6: return loops;
+        case 6: return std::max(0, loops);
         case 7: return rec.imu.size() * TICK_S;
         case 8: return g.lat;
         case 9: return g.lon;
@@ -527,7 +603,8 @@ EMSCRIPTEN_KEEPALIVE double demo_metric(int which) {
 // The oar of a seat (0 is the bow seat): 0 online (1 or 0), 1 strokes received, 2 the angle now (deg, as the
 // stick measures it), 3 the angle as drawn once the crew is lined up, 4 and 5 catch and finish angle of the
 // last stroke compared with the stroke seat, 6 the same stroke's arc, 7 how much later than the stroke seat
-// its catch was (ms, 0 until compared).
+// its catch was (ms, 0 until compared), 8 a sculling seat, 9 and 10 its port and starboard stick online, 11 and
+// 12 their angles as drawn.
 EMSCRIPTEN_KEEPALIVE double demo_oar_metric(int seat, int which) {
     if (seat < 0 || seat >= oars::MAX_SEATS) return 0;
     oars::View v = oars::view();
@@ -541,6 +618,11 @@ EMSCRIPTEN_KEEPALIVE double demo_oar_metric(int seat, int which) {
         case 5: return s.finishDeg;
         case 6: return s.arcDeg;
         case 7: return s.catchOffsetMs;
+        case 8: return s.sculling;
+        case 9: return s.port.online;
+        case 10: return s.starboard.online;
+        case 11: return s.port.fanDeg;
+        case 12: return s.starboard.fanDeg;
     }
     return 0;
 }

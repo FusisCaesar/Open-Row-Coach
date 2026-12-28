@@ -1918,6 +1918,11 @@ bool back() {
 
 void draw(bool force) {
     V now = shown();
+    static V lastShown = V::Menu;
+    if (now != lastShown) {  // the training ended by itself: show its results without waiting for a touch
+        lastShown = now;
+        dirty = true;
+    }
     bool liveView = now == V::Live;
     if (confirmKind >= 0 && millis() > confirmUntil) {
         confirmKind = -1;

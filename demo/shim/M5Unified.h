@@ -43,7 +43,7 @@ public:
 struct DemoPower {
     void setExtOutput(bool) {}
     int getBatteryVoltage() { return 7900; }
-    void powerOff() {}
+    void powerOff() { demo::requestRestart(); }
 };
 
 struct DemoImu {

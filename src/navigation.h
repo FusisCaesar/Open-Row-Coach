@@ -16,6 +16,13 @@ constexpr Screen ORDER[] = {Screen::Home, Screen::Map, Screen::Efficiency, Scree
                             Screen::Settings};
 constexpr int MAX_TILES = sizeof(ORDER) / sizeof(ORDER[0]);
 
+// The browser demo (demo/) has no card to review and no radios to set up, so it leaves these two out.
+#ifdef OPENROWCOACH_DEMO
+constexpr bool DEMO = true;
+#else
+constexpr bool DEMO = false;
+#endif
+
 struct Screens {
     bool advanced, crewAvailable;
 
@@ -23,9 +30,9 @@ struct Screens {
         switch (screen) {
             case Screen::Home:
             case Screen::Map:
+            case Screen::Training: return true;
             case Screen::Sessions:
-            case Screen::Training:
-            case Screen::Settings: return true;
+            case Screen::Settings: return !DEMO;
             case Screen::Crew: return advanced && crewAvailable;
             case Screen::Efficiency:
             case Screen::Stroke:

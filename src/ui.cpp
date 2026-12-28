@@ -54,6 +54,9 @@
 #include "training_history.h"
 #include "training_session.h"
 #include "training_ui.h"
+#ifdef OPENROWCOACH_DEMO
+#include "demo_clock.h"
+#endif
 
 namespace ui {
 
@@ -4770,8 +4773,8 @@ void drawSeatDot(M5Canvas& c, int x, int y, int r, int seat, bool online, bool r
         c.fillCircle(x + r - 1, y - r + 1, 4, battery <= 10 ? th->warn : th->caution);
 }
 
-// Look down the boat from above: bow up, positive angle towards the stern on BOTH
-// sides. Only reflect the horizontal component of a port oar, never its angle.
+// Look down the boat from above: bow up. A positive angle is the handle towards the
+// stern (the catch), so the blade drawn here is towards the bow, on BOTH sides. Only reflect the horizontal component of a port oar, never its angle.
 void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height) {
     bool split = false;
     for (const auto& seat : v.seat) {
@@ -4816,7 +4819,7 @@ void drawOarFan(M5Canvas& c, const oars::View& v, int top, int height) {
             if (!s.paired || !s.online) continue;
             float r = fmaxf(-70.0f, fminf(70.0f, s.fanDeg)) * rad;
             int ex = px + (side == oars::Side::Port ? -1 : 1) * (int)(len * cosf(r));
-            int ey = py + (int)(len * sinf(r));
+            int ey = py - (int)(len * sinf(r));
             c.drawWideLine(px, py, ex, ey, i == v.ref ? 4 : 2, SEAT_COLOR[i]);
             if (split && v.paired > 2) {
                 c.fillCircle(ex, ey, 4, SEAT_COLOR[i]);
@@ -5008,7 +5011,7 @@ uint32_t oarDisplayKey(const oars::View& v, bool fan) {
                 mix(sensor.paired * 2 + sensor.online);
                 mix(sensor.battery);
                 if (sensor.online) {
-                    mix((int32_t)lroundf(sensor.fanDeg));
+                    mix((int32_t)lroundf(sensor.fanDeg * 4.0f));
                     // A blade can feather at a stationary release.
                     if (screen == Screen::Crew) mix(crewlive::rollKey(sensor.featherDeg));
                 }
@@ -5187,8 +5190,21 @@ void drawCrewOar(M5Canvas& c, const crewlive::Layout& rig, bool sculling, int ro
     }
 }
 
+const oars::SensorView& crewSensor(const oars::SeatView& seat, oars::Side side, bool& mirrored) {
+    mirrored = false;
+    const auto& s = oarSensor(seat, side);
+    if (seat.sculling && !s.paired) {
+        const auto& other = side == oars::Side::Port ? seat.starboard : seat.port;
+        if (other.paired) {
+            mirrored = true;
+            return other;
+        }
+    }
+    return s;
+}
+
 void drawLiveOar(M5Canvas& c, const crewlive::Layout& rig, int i, oars::Side side,
-                 const oars::SensorView& sensor, const rowing::ShellColors& shell) {
+                 const oars::SensorView& sensor, const rowing::ShellColors& shell, bool mirrored = false) {
     using namespace crewlive;
     const auto blade = rig.blade(i, side);
     const int dir = rig.direction(blade), x = CX + dir*rig.lock(), y = rig.y(i);
@@ -5197,7 +5213,7 @@ void drawLiveOar(M5Canvas& c, const crewlive::Layout& rig, int i, oars::Side sid
     if (!sensor.online) {
         c.fillCircle(x, y, 6, th->dim);
         c.fillCircle(x, y, 3, th->bg);
-        if (sensor.paired) {
+        if (sensor.paired && !mirrored) {
             c.setFont(&fonts::FreeSansBold12pt7b);
             c.setTextColor(th->label);
             c.drawString(i18n::tr(i18n::CrewOffline), CX+dir*322, y);
@@ -5209,7 +5225,7 @@ void drawLiveOar(M5Canvas& c, const crewlive::Layout& rig, int i, oars::Side sid
     drawCrewOar(c, rig, side != oars::Side::Single, rollKey(sensor.featherDeg),
                 x, y, axis.x, axis.y, shell.shaft, color);
     c.fillCircle(x, y, 5, shell.shaft);
-    if (lowOarBattery(sensor)) {
+    if (!mirrored && lowOarBattery(sensor)) {
         int bx = CX+dir*362;
         c.drawRoundRect(bx-12, y-7, 24, 14, 3, th->fg);
         c.fillRect(bx+12, y-3, 3, 6, th->fg);
@@ -5273,7 +5289,9 @@ void drawCrew() {
         const auto& seat = v.seat[i];
         for (int k = 0; k < (seat.sculling ? 2 : 1); ++k) {
             auto side = oarSide(seat, k);
-            drawLiveOar(c, rig, i, side, oarSensor(seat, side), shell);
+            bool mirrored = false;
+            const auto& sensor = crewSensor(seat, side, mirrored);
+            drawLiveOar(c, rig, i, side, sensor, shell, mirrored);
         }
     }
     fb::push(c, 0, BAR_H);
@@ -6419,6 +6437,11 @@ void begin() {
     applySettings(false);
 }
 
+void refresh() {
+    applySettings(true);
+    forceRedraw = true;
+}
+
 void tap(int x, int y) {
     updateFeedback(x, y, false, true, false);
     onTap(x, y);
@@ -6697,7 +6720,13 @@ void loop() {
 
     if (boatSetupShown() && !modalOpen()) oarsetup::update(t.isPressed());
     if (oartestui::visible()) oartestui::update();
-    if (millis() - lastFrame < cfg::UI_FRAME_MS && !forceRedraw) return;
+#ifdef OPENROWCOACH_DEMO
+    // The oars move with every picture the browser shows.
+    const uint32_t frameMs = screen != Screen::Crew ? cfg::UI_FRAME_MS : demo::lastPass ? 0 : UINT32_MAX;
+#else
+    const uint32_t frameMs = cfg::UI_FRAME_MS;
+#endif
+    if (millis() - lastFrame < frameMs && !forceRedraw) return;
     lastFrame = millis();
 
     metrics::View v = metrics::view();

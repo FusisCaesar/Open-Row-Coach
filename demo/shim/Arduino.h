@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <string>
 
+#include "demo_clock.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
@@ -64,7 +65,7 @@ extern HardwareSerial Serial1;
 
 class EspClass {
 public:
-    void restart() {}
+    void restart() { demo::requestRestart(); }
     uint32_t getFreeHeap() { return 64u << 20; }
     uint32_t getFreePsram() { return 32u << 20; }
 };

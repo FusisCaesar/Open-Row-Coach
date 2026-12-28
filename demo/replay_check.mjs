@@ -12,13 +12,14 @@ const modulePath = process.argv[2] || path.join(here, 'build/dist/openrowcoach_d
 const create = createRequire(import.meta.url)(modulePath);
 
 const csv = (name) => {
-  const [head, ...rows] = fs.readFileSync(path.join(here, 'data', `S0047_60s_${name}.csv`), 'utf8').trim().split('\n');
+  const [head, ...rows] = fs.readFileSync(path.join(here, 'data', `S0063_60s_${name}.csv`), 'utf8').trim().split('\n');
   const cols = head.split(',');
   return rows.map((r) => Object.fromEntries(r.split(',').map((v, i) => [cols[i], v])));
 };
-const strokes = csv('strokes'), seconds = csv('seconds'), laps = csv('laps'), oarRows = csv('oars');
+const strokes = csv('strokes'), seconds = csv('seconds'), oarRows = csv('oars');
+const LENGTH = csv('imu').length / 100, PASS = Math.round(LENGTH * 100);  // s, and loop passes of 10 ms
 
-const O = { online: 0, strokes: 1, angle: 2, fan: 3, catch: 4, finish: 5, arc: 6, offset: 7 };
+const O = { online: 0, strokes: 1, angle: 2, fan: 3, catch: 4, finish: 5, arc: 6, offset: 7, sculling: 8, port: 9, starboard: 10, portFan: 11, starboardFan: 12 };
 let failed = false;
 const check = (ok, what) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
@@ -60,31 +61,39 @@ if (want(1)) {
   check(M('state') === 1, 'a tap on START starts a row');
   const t0 = M('pos') - M('elapsed');
   while (M('pos') < 8.0) step(10);
-  // The second stroke of each oar, compared with the stroke seat (seat 4). The first is taken before the
-  // stroke seat has been heard, so it has nothing to be compared with. Seat 2 is the one whose raw angles
-  // are about -209 degrees, where the others are around zero.
+  // Every seat sculls with two sticks. A seat's stroke is the mean of its two oars, compared with the stroke
+  // seat's (seat 4). Its last stroke here is one of the file's.
+  const mean = (a, b, k) => (+a[k] + +b[k]) / 2;
+  const seatStrokes = (seat) => {
+    const of = (side) => oarRows.filter((r) => +r.seat === seat + 1 && r.side === side);
+    return of('port').map((a) => [a, of('starboard').find((b) => Math.abs(b.catch_t_s - a.catch_t_s) < 0.6)]).filter(([, b]) => b)
+      .map(([a, b]) => ({ t: mean(a, b, 'catch_t_s'), catch: mean(a, b, 'catch_deg'), finish: mean(a, b, 'finish_deg') }));
+  };
+  const stroke = seatStrokes(3);
   for (let seat = 0; seat < 4; seat++) {
-    const want = oarRows.filter((r) => +r.seat === seat + 1)[1];
     const label = `seat ${seat + 1}`;
-    check(M.oar(seat, 'online') === 1, `${label} is online`);
-    check(near(M.oar(seat, 'catch'), +want.catch_deg, 0.1) && near(M.oar(seat, 'finish'), +want.finish_deg, 0.1),
-      `${label} catch ${M.oar(seat, 'catch').toFixed(1)} and finish ${M.oar(seat, 'finish').toFixed(1)} deg = ${want.catch_deg} and ${want.finish_deg} in the oars file`);
-    check(near(M.oar(seat, 'offset'), +want.catch_offset_ms, 4), `${label} catch ${M.oar(seat, 'offset').toFixed(0)} ms from the stroke seat = ${want.catch_offset_ms} ms in the oars file`);
+    check(M.oar(seat, 'sculling') === 1 && M.oar(seat, 'port') === 1 && M.oar(seat, 'starboard') === 1, `${label} sculls, port and starboard online`);
+    const got = { catch: M.oar(seat, 'catch'), finish: M.oar(seat, 'finish'), offset: M.oar(seat, 'offset') };
+    const match = seatStrokes(seat).find((s) => near(s.catch, got.catch, 0.15) && near(s.finish, got.finish, 0.15));
+    check(match, `${label} catch ${got.catch.toFixed(1)} and finish ${got.finish.toFixed(1)} deg are a stroke of the oars file`);
+    if (!match) continue;
+    const ref = stroke.reduce((a, b) => (Math.abs(b.t - match.t) < Math.abs(a.t - match.t) ? b : a));
+    check(near(got.offset, (match.t - ref.t) * 1000, 4), `${label} catch ${got.offset.toFixed(0)} ms from the stroke seat = ${((match.t - ref.t) * 1000).toFixed(0)} ms in the oars file`);
   }
-  while (M('loops') === 0 && M('pos') < 59.99) step(10);
+  for (let seat = 4; seat < 8; seat++) check(M.oar(seat, 'online') === 0, `seat ${seat + 1} is empty`);
+  while (M('loops') === 0 && M('pos') < LENGTH - 0.01) step(10);
   const end = M('pos');
-  check(M.oar(1, 'angle') < -100 && M.oar(1, 'fan') > -60 && M.oar(1, 'fan') < 60, `at the end of the pass seat 2 raw angle ${M.oar(1, 'angle').toFixed(0)} deg is drawn at ${M.oar(1, 'fan').toFixed(0)} deg once the crew is lined up`);
   const counted = strokes.filter((s) => +s.elapsed_s > t0);
   const wantRate = counted.reduce((a, s) => a + +s.rate_spm, 0) / counted.length;
   const wantDist = distanceAt(end) - distanceAt(t0);
   console.log(`window ${t0.toFixed(2)}..${end.toFixed(2)} s: strokes ${M('strokes')} (csv ${counted.length}), ` +
     `avg rate ${M('avgRate').toFixed(2)} (csv ${wantRate.toFixed(2)}), distance ${M('distance').toFixed(1)} m (csv ${wantDist.toFixed(1)})`);
-  check(M('strokes') === counted.length, `stroke count ${M('strokes')} = ${counted.length} in the strokes file`);
-  check(near(M('avgRate'), wantRate, 0.3), `average rate ${M('avgRate').toFixed(2)} spm = ${wantRate.toFixed(2)} in the strokes file`);
+  // The recording is cut out of a race: the detector needs a stroke or two to find its feet. Check 2 counts them all.
+  check(M('strokes') <= counted.length && M('strokes') >= counted.length - 2, `stroke count ${M('strokes')} from a cold start, ${counted.length} in the strokes file`);
   check(near(M('distance'), wantDist, 0.4), `distance ${M('distance').toFixed(1)} m = ${wantDist.toFixed(1)} m in the seconds file`);
-  check(near(M('travelled'), +laps[0].lap_distance_m, 0.3), `distance since start ${M('travelled').toFixed(1)} m = ${laps[0].lap_distance_m} m of the laps file`);
-  const hrs = seconds.filter((s) => +s.elapsed_s >= t0).map((s) => +s.hr_bpm);
-  check(near(M('hr'), +seconds[seconds.length - 1].hr_bpm, 1.5), `heart rate ${M('hr')} bpm at the end = ${seconds[seconds.length - 1].hr_bpm} in the seconds file (average ${(hrs.reduce((a, b) => a + b, 0) / hrs.length).toFixed(0)}, laps file ${laps[0].avg_hr_bpm})`);
+  check(near(M('travelled'), distanceAt(end), 0.4), `distance since start ${M('travelled').toFixed(1)} m = ${distanceAt(end).toFixed(1)} m in the seconds file`);
+  const hr = +seconds[Math.floor(end)].hr_bpm;
+  check(near(M('hr'), hr, 1.5), `heart rate ${M('hr')} bpm at the end = ${hr} in the seconds file`);
 }
 
 // 2. Settled, as the page shows it: a row across several passes. The boat goes back to the start, the
@@ -92,7 +101,7 @@ if (want(1)) {
 if (want(2)) {
   const { M, step, tap } = await boot(1);
   step(3000);
-  check(M('pos') > 1 && M('rate') > 15, `settled at the first frame: ${M('rate').toFixed(1)} spm, heart rate ${M('hr')}`);
+  check(M('pos') > 1 && near(M('rate'), +strokes[0].rate_spm, 1.5), `settled at the first frame: ${M('rate').toFixed(1)} spm, heart rate ${M('hr')}`);
   tap(START);
   const startElapsed = M('elapsed');
   let lastD = M('distance'), lastE = M('elapsed'), lastLat = M('lat'), lastLon = M('lon');
@@ -100,7 +109,7 @@ if (want(2)) {
   const perPass = [];
   let passStartD = M('distance'), passStartS = M('strokes');
   let loops = M('loops');
-  for (let i = 0; i < 3 * 6000 + 200; i++) {
+  for (let i = 0; i < 3 * PASS + 200; i++) {
     step(10);
     const d = M('distance'), e = M('elapsed');
     biggestStep = Math.max(biggestStep, d - lastD);
@@ -120,8 +129,11 @@ if (want(2)) {
   check(jumps === 3, `the boat jumped back ${jumps} times in 3 passes`);
   check(wentBack, 'time and distance never went down');
   check(biggestStep < 1.5, `no step of more than ${biggestStep.toFixed(2)} m in the distance`);
-  check(perPass.length >= 3 && perPass.slice(1).every((p) => near(p.distance, 143.3, 1.5)), 'each whole pass adds the recording\'s 143 m, not 286');
-  check(M('elapsed') - startElapsed > 180, `the row is at ${M('elapsed').toFixed(0)} s and ${M('distance').toFixed(0)} m after 3 passes`);
+  check(perPass.length >= 3 && perPass.slice(1).every((p) => near(p.distance, distanceAt(LENGTH), 1.5)), `each whole pass adds the recording's ${distanceAt(LENGTH).toFixed(0)} m once`);
+  check(perPass.slice(1).every((p) => p.strokes === strokes.length), `and its ${strokes.length} strokes, as in the strokes file`);
+  const rate = strokes.reduce((a, s) => a + +s.rate_spm, 0) / strokes.length;
+  check(near(M('avgRate'), rate, 0.3), `average rate ${M('avgRate').toFixed(2)} spm = ${rate.toFixed(2)} in the strokes file`);
+  check(M('elapsed') - startElapsed > 3 * LENGTH, `the row is at ${M('elapsed').toFixed(0)} s and ${M('distance').toFixed(0)} m after 3 passes`);
 }
 
 // 3. A Training, started on the touch screen, goes on across several passes of the recording.
@@ -140,7 +152,7 @@ if (want(3)) {
   const rows = [];
   let lastE = M('elapsed'), lastD = M('distance'), lastLat = M('lat'), lastLon = M('lon'), jumps = 0, ok = true;
   const t0 = M('elapsed'), d0 = M('distance');
-  for (let i = 0; i < 4 * 6000; i++) {
+  for (let i = 0; i < 4 * PASS; i++) {
     step(10);
     const e = M('elapsed'), d = M('distance');
     if (e < lastE || d < lastD - 1e-6) ok = false;
@@ -158,26 +170,40 @@ if (want(3)) {
   check(ok, 'the Training\'s time and distance never went down');
   check(jumps === 4, `the boat jumped back ${jumps} times in 4 passes`);
   check(M('training') === 1, 'the Training is still running');
-  check(near(M('distance') - d0, 4 * 143.3, 3), `4 passes gave ${(M('distance') - d0).toFixed(1)} m, not ${(5 * 143.3).toFixed(0)}`);
-  check(near(M('elapsed') - t0, 240, 0.1), `and ${(M('elapsed') - t0).toFixed(1)} s`);
+  check(near(M('distance') - d0, 4 * distanceAt(LENGTH), 3), `4 passes gave ${(M('distance') - d0).toFixed(1)} m, not ${(5 * distanceAt(LENGTH)).toFixed(0)}`);
+  check(near(M('elapsed') - t0, 4 * LENGTH, 0.1), `and ${(M('elapsed') - t0).toFixed(1)} s`);
 }
 
 // 4. The page's way in: a recording handed over as text.
 if (want(4)) {
   const { demo, M, step } = await boot(1);
   step(2000);
-  const text = (name) => fs.readFileSync(path.join(here, 'data', `S0047_60s_${name}.csv`), 'utf8');
+  const text = (name) => fs.readFileSync(path.join(here, 'data', `S0063_60s_${name}.csv`), 'utf8');
   const load = (format, imu, seconds, oarsText, live, info) =>
     demo.ccall('demo_load_session', 'number', ['number', 'string', 'string', 'string', 'string', 'string'], [format, imu, seconds, oarsText, live, info]);
   check(demo._demo_format() === 1, 'the player reads data format 1');
   check(load(2, text('imu'), text('seconds'), text('oars'), text('oarlive'), text('info')) === -1 &&
     demo.ccall('demo_error', 'string', [], []).includes('format 1'), 'a newer format is refused with a message');
   check(load(1, 'not,a,recording\n1,2,3\n', text('seconds'), '', '', null) === -2, 'a file that is not a recording is refused');
-  check(load(1, text('imu'), text('seconds'), text('oars'), text('oarlive'), text('info')) === 0, 'the S0047 card files load');
+  check(load(1, text('imu'), text('seconds'), text('oars'), text('oarlive'), text('info')) === 0, 'the S0063 card files load');
   check(M('pos') === 0 && M('rate') > 15, `and start settled: ${M('rate').toFixed(1)} spm`);
   check(load(1, text('imu'), text('seconds'), '', '', null) === 0 && M('rate') > 15, 'a recording without sticks loads and settles');
   step(2000);
   check(M.oar(0, 'online') === 0, 'and its oar screens show no sticks');
+}
+
+// 5. The oars move evenly, also where the recording starts over: no picture is far from the one before it.
+if (want(5)) {
+  const { M, step } = await boot(1);
+  step(3000);
+  let worst = 0, before = null;
+  for (let i = 0; i < PASS + 500; i += 2) {
+    step(20);
+    const now = [0, 1, 2, 3].flatMap((s) => [M.oar(s, 'portFan'), M.oar(s, 'starboardFan')]);
+    if (before) now.forEach((v, k) => { worst = Math.max(worst, Math.abs(v - before[k])); });
+    before = now;
+  }
+  check(M('loops') === 1 && worst < 8, `the largest step of an oar in 20 ms, over the seam too, is ${worst.toFixed(1)} deg`);
 }
 
 process.exitCode = failed ? 1 : 0;

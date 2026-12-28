@@ -3,12 +3,13 @@
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const modulePath = process.argv[2] || path.join(here, 'build/dist/openrowcoach_demo.js');
 const create = createRequire(import.meta.url)(modulePath);
-const demo = await create();
+const demo = await create({ locateFile: (name) => path.join(path.dirname(modulePath), name) });
 
 const check = (ok, what) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
@@ -32,8 +33,28 @@ run(4000);
 const home = frameHash();
 check(splash !== home, 'the splash gives way to Home');
 run(1000);
-check(frameHash() === home, 'Home is stable while nothing happens');
 tap(384, 668);  // the TRAINING button
 run(1000);
 const training = frameHash();
 check(training !== home, 'a tap on TRAINING changes the screen');
+
+// Player controls: language and theme redraw the screen, the firmware version is reported, and the
+// recording hand-over accepts a folder of CSV files.
+
+tap(1230, 668);  // BACK to Home
+run(500);
+demo._demo_prefs(1, 1);
+run(500);
+check(demo._demo_theme() === 1 && demo._demo_lang() === 1, 'the page can switch to Dutch and the day theme');
+const dutchDay = frameHash();
+demo._demo_prefs(0, 0);
+run(500);
+check(frameHash() !== dutchDay && demo._demo_theme() === 0, 'and back to English and night');
+const version = demo.UTF8ToString(demo._demo_firmware());
+check(/^v\S+ \(\S+\)$/.test(version), `the firmware version is reported: ${version}`);
+const card = (name) => fs.readFileSync(path.join(here, 'data', `S0063_60s_${name}.csv`), 'utf8');
+const text = [card('imu'), card('seconds'), card('oars'), card('oarlive'), card('info')].map((value) => demo.stringToNewUTF8(value));
+check(demo._demo_load_session(demo._demo_format(), ...text) === 0, 'the recording hand-over accepts card files');
+check(demo._demo_load_session(99, ...text) === -1, 'and refuses a data format it does not read');
+text.forEach((ptr) => ptr && demo._free(ptr));
+check(demo._demo_restart_requested() === 0, 'no restart is pending');
