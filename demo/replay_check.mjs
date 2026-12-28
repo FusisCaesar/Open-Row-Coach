@@ -49,8 +49,10 @@ const distanceAt = (t) => {
   return a + (b - a) * (t - i);
 };
 
+const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
+const want = (n) => !only || only.includes(String(n));
 // 1. One pass from a cold start, as the tablet recorded it: the same strokes, rate and distance.
-{
+if (want(1)) {
   const { M, step, tap } = await boot(0);
   while (M('pos') === 0) step(10);  // the recording starts when the splash gives way to Home
   check(M('loops') === 0 && M('pos') < 0.1, `cold start, ${M('pos').toFixed(2)} s into the recording`);
@@ -87,7 +89,7 @@ const distanceAt = (t) => {
 
 // 2. Settled, as the page shows it: a row across several passes. The boat goes back to the start, the
 // time and the distance go on.
-{
+if (want(2)) {
   const { M, step, tap } = await boot(1);
   step(3000);
   check(M('pos') > 1 && M('rate') > 15, `settled at the first frame: ${M('rate').toFixed(1)} spm, heart rate ${M('hr')}`);
@@ -123,7 +125,7 @@ const distanceAt = (t) => {
 }
 
 // 3. A Training, started on the touch screen, goes on across several passes of the recording.
-{
+if (want(3)) {
   const { demo, M, step } = await boot(1);
   const press = ([x, y]) => {
     demo._demo_pointer(1, x, y); step(120);
@@ -161,7 +163,7 @@ const distanceAt = (t) => {
 }
 
 // 4. The page's way in: a recording handed over as text.
-{
+if (want(4)) {
   const { demo, M, step } = await boot(1);
   step(2000);
   const text = (name) => fs.readFileSync(path.join(here, 'data', `S0047_60s_${name}.csv`), 'utf8');
