@@ -111,7 +111,7 @@
   const link = OpenRowCoachEmbed.connect(window, {
     session: async (message) => {
       applyPrefs(message);
-      await demo.load({ id: message.id, name: message.name, startUtc: message.startUtc, files: message.files });
+      await demo.load({ format: message.format, id: message.id, name: message.name, startUtc: message.startUtc, files: message.files });
     },
     prefs: applyPrefs,
   });

@@ -16,7 +16,7 @@ PATH; built with 7.0.5) and Node 18+ for the smoke test.
 cd demo
 make deps     # once: clones M5GFX, M5Unified and TinyGPSPlus into build/deps
 make          # build/dist/{index.html,demo.js,openrowcoach_demo.js,openrowcoach_demo.wasm}
-make test     # runs the build in Node: Home draws, a tap on TRAINING changes the screen
+make test     # runs the build in Node (Home draws, taps, language and theme) and checks the message protocol
 make serve    # http://localhost:8000/
 ```
 
@@ -33,7 +33,8 @@ demo/
   shim/             host versions of the platform headers (Arduino, M5Unified, FreeRTOS, Preferences, ...)
     m5_shim.cpp       virtual clock, touch, the single-threaded task stand-in
   stubs/            stand-ins for firmware modules that need hardware, a network or an SD card
-  web/              index.html and demo.js: the page that runs it
+  mapfs/            a read-only SD_MMC for src/map_data.cpp, so it reads the bundled /map/tromp.rmap
+  web/              the page: index.html (controls), demo.js (runs the tablet), embed.js (postMessage protocol)
   smoke.mjs         Node check used by `make test`
   Makefile
 ```
@@ -62,7 +63,9 @@ demo/
 | IMU, GPS, heart rate, camera (`imu`, `gps`, `hr`, `camera`) | report nothing connected (`stubs/device.cpp`) |
 | Real-time clock, system load | `stubs/device.cpp` |
 | Wi-Fi, account and Strava, OTA, map download and tiles, oar updater | offline (`stubs/network.cpp`) |
-| SD card: logger, recordings, review, maps, NVS backup | none; trainings are kept in memory (`stubs/storage.cpp`) |
+| SD card: logger, recordings, review, NVS backup | none; a recording is only a number, trainings are kept in memory (`stubs/storage.cpp`) |
+| SD card: `/map/*.rmap` | the real `map_data.cpp` reads `maps/tromp.rmap`, bundled by the Makefile as `/map/tromp.rmap` (`mapfs/SD_MMC.h`, read-only) |
+| Restart and Power off in the tablet's menu | the page starts a fresh tablet |
 
 The real firmware modules in the build are listed in `FIRMWARE` in the Makefile.
 
@@ -72,4 +75,29 @@ When a firmware change adds a hardware or network dependency, the demo fails to 
 which symbol is missing. Add that call to the matching file in `stubs/`, or a header to `shim/`. A module
 that needs only portable code goes in `FIRMWARE`. Changes to `ui.cpp` itself should not be needed.
 
-Not done yet: feeding a recording through the IMU, GPS, heart rate and oar logic, a map, scripted tours and CI.
+## The page
+
+`web/index.html` is laid out at exactly 1280 x 720 CSS pixels (a window of another size scales that stage), with
+the tablet's screen above a control strip: pause/play, restart, 1x/2x/4x, EN/NL, day/night, the firmware version
+and the OpenStreetMap credit that the ODbL asks for. The map screens also draw "(c) OpenStreetMap". Touch runs
+on the visitor's clock, so a click is still a click at 4x. Choosing a language or a theme on the tablet itself
+(the menu's theme button, the EN/NL button on the coaching screens) updates the strip.
+
+The demo menu leaves out Sessions and Settings: `OPENROWCOACH_DEMO` in `src/navigation.h` switches them off for this
+build only. The Home corner shows the map (`PIP: MAP`). Camera, Wi-Fi, Bluetooth, OTA and SD writes do nothing.
+
+## Embedding
+
+The analysis site loads the page in an iframe and speaks the protocol in the Analysis repository's
+`docs/tablet-demo-protocol.md`; `web/embed.js` is the player's half: `ready`, `session`, `loaded`, `error`, `prefs`.
+It accepts messages only from `window.parent`, only when the embedding page's origin (`location.ancestorOrigins[0]`,
+or the referrer in Firefox) is `https://openrowcoach.com` or a local `http://localhost` / `http://127.0.0.1`
+server, and it posts only to that origin. Anywhere else the page just runs the tablet on its own.
+
+The recording's CSV files are written to `/session/` in the tablet's file system and `demo_load_session("/session")`
+is called. Until the recording input lands, `stubs/session_stub.cpp` accepts the call and does nothing; the real
+`demo_load_session` replaces it (the symbol is weak) and the stub file is then deleted.
+
+Not done yet: feeding a recording through the IMU, GPS, heart rate and oar logic, scripted tours and CI. Until
+then the tablet has no strokes: Training can be chosen and armed but does not start rowing, and OARS stays off
+because no oar sensors are paired.

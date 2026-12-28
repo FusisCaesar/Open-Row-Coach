@@ -59,7 +59,7 @@
       }
       files[name] = s.files[name];
     }
-    return { type: 'session', id: s.id, name: String(s.name || ''), startUtc: String(s.start_utc || ''), files, lang, day };
+    return { type: 'session', format: data.format, id: s.id, name: String(s.name || ''), startUtc: String(s.start_utc || ''), files, lang, day };
   }
 
   // Connects the player to its host page. `handlers.session(parsed)` returns true or throws; `handlers.prefs`

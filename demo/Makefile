@@ -46,7 +46,7 @@ OUT := $(BUILD)/dist
 # Bundled into the WebAssembly file system as the SD card's /map folder (OpenStreetMap data, ODbL).
 MAPS := $(ROOT)/maps/tromp.rmap $(ROOT)/maps/tromp.rmap.json
 PRELOAD := --preload-file $(ROOT)/maps/tromp.rmap@/map/tromp.rmap --preload-file $(ROOT)/maps/tromp.rmap.json@/map/tromp.rmap.json
-EXPORTS := _demo_init,_demo_pointer,_demo_step,_demo_millis,_demo_frame,_demo_width,_demo_height,_demo_prefs,_demo_set_speed,_demo_theme,_demo_lang,_demo_restart_requested,_demo_firmware,_demo_load_session
+EXPORTS := _demo_init,_demo_pointer,_demo_step,_demo_millis,_demo_frame,_demo_width,_demo_height,_demo_prefs,_demo_set_speed,_demo_theme,_demo_lang,_demo_restart_requested,_demo_firmware,_demo_format,_demo_load_session,_demo_error
 
 WEB := index.html demo.js embed.js
 
@@ -56,7 +56,7 @@ $(OUT)/openrowcoach_demo.js: $(OBJ_FW) $(OBJ_OWN) $(OBJ_LGFX) $(OBJ_UTIL) $(OBJ_
 	@mkdir -p $(OUT)
 	$(CXX) -fexceptions -O2 $(filter %.o,$^) $(PRELOAD) -o $@ -sMODULARIZE=1 -sEXPORT_NAME=createDemo -sENVIRONMENT=web,node \
 	  -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB \
-	  -sEXPORTED_FUNCTIONS=$(EXPORTS),_malloc,_free -sEXPORTED_RUNTIME_METHODS=HEAPU8,FS,UTF8ToString,stringToUTF8,lengthBytesUTF8
+	  -sEXPORTED_FUNCTIONS=$(EXPORTS),_malloc,_free -sEXPORTED_RUNTIME_METHODS=HEAPU8,ccall,cwrap,UTF8ToString,stringToNewUTF8
 
 $(WEB:%=$(OUT)/%): $(OUT)/%: web/%
 	@mkdir -p $(OUT)

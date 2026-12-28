@@ -29,7 +29,7 @@ const good = {
   session: { id: 'S0047_60s', name: 'S0047', start_utc: '2026-12-12T08:15:52Z', files: { 'S0047_60s_imu.csv': 't_s\n0' } },
 };
 const parsed = embed.parse(good);
-check(parsed && parsed.type === 'session' && parsed.id === 'S0047_60s' && parsed.lang === 1 && parsed.day === 1, 'a session message is understood');
+check(parsed && parsed.type === 'session' && parsed.id === 'S0047_60s' && parsed.format === 1 && parsed.lang === 1 && parsed.day === 1, 'a session message is understood');
 check(embed.parse({ ...good, app: 'other' }) === null && embed.parse(null) === null && embed.parse('x') === null, 'other messages are ignored');
 check(embed.parse({ ...good, format: 2 }).type === 'bad', 'an unknown data format is reported');
 check(embed.parse({ ...good, session: { ...good.session, files: { '../x.csv': 'a' } } }).type === 'bad', 'a file name with a path is refused');

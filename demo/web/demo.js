@@ -6,7 +6,6 @@
 
   const MAX_STEP_MS = 100;  // after a hidden tab the clock does not jump; the demo just carries on
   const RESTART_DELAY_MS = 700;  // lets "Restarting..." show before the menu's restart starts a new tablet
-  const SESSION_DIR = '/session';
 
   const demo = {
     speed: 1,
@@ -23,27 +22,30 @@
   let ctx = null, image = null, canvas = null, setStatus = () => {};
   let pressed = false;
 
-  function toCString(mod, text) {
-    const size = mod.lengthBytesUTF8(text) + 1;
-    const ptr = mod._malloc(size);
-    mod.stringToUTF8(text, ptr, size);
-    return ptr;
-  }
+  // The recording is the files the tablet writes to its card; the tablet reads the five it replays.
+  const FILES = { imu: '_imu.csv', seconds: '_seconds.csv', oars: '_oars.csv', oarlive: '_oarlive.csv', info: '_info.csv' };
 
-  // Unpacks the recording's CSV files into the tablet's file system and hands the folder to the C side.
-  // demo_load_session (stubs/session_stub.cpp until the recording input lands) returns 0 when it cannot read it.
+  // Hands the recording to the tablet as text: demo_load_session(format, imu, seconds, oars, oarlive, info).
+  // It returns 0, or a negative number with demo_error() saying why. The sticks' files may be empty.
   function loadSession(mod, session) {
-    const fs = mod.FS;
-    try { fs.mkdir(SESSION_DIR); } catch (e) { /* already there */ }
-    for (const entry of fs.readdir(SESSION_DIR)) {
-      if (entry !== '.' && entry !== '..') fs.unlink(SESSION_DIR + '/' + entry);
-    }
-    for (const name of Object.keys(session.files)) fs.writeFile(SESSION_DIR + '/' + name, session.files[name]);
-    const dir = toCString(mod, SESSION_DIR);
+    const text = (suffix) => {
+      const name = Object.keys(session.files).find((n) => n.endsWith(suffix));
+      return name ? session.files[name] : '';
+    };
+    const imu = text(FILES.imu), seconds = text(FILES.seconds);
+    if (!imu || !seconds) throw new Error('The recording has no IMU or seconds file.');
+    const info = text(FILES.info);
+    // The files are large, so they go through the heap and not the call stack.
+    const pointers = [imu, seconds, text(FILES.oars), text(FILES.oarlive)].map((value) => mod.stringToNewUTF8(value));
+    pointers.push(info ? mod.stringToNewUTF8(info) : 0);
+    let result;
     try {
-      if (!mod._demo_load_session(dir)) throw new Error('The tablet could not read this recording.');
+      result = mod._demo_load_session(session.format, ...pointers);
     } finally {
-      mod._free(dir);
+      pointers.forEach((ptr) => { if (ptr) mod._free(ptr); });
+    }
+    if (result !== 0) {
+      throw new Error(mod.UTF8ToString(mod._demo_error()) || 'The tablet could not read this recording.');
     }
   }
 
@@ -98,7 +100,15 @@
     mod._demo_init();
     demo.firmware = mod.UTF8ToString(mod._demo_firmware());
     demo.module = mod;
-    if (demo.session) loadSession(mod, demo.session);
+    demo.sessionError = null;
+    if (demo.session) {
+      try {
+        loadSession(mod, demo.session);
+      } catch (error) {
+        demo.session = null;  // a recording the tablet cannot read is not tried again
+        demo.sessionError = error;
+      }
+    }
     canvas.dataset.ready = 'true';
     run(mod, generation);
     return mod;
@@ -147,12 +157,15 @@
 
   // Hands the recording to the tablet. Called by the embed protocol; throws when the tablet cannot read it.
   demo.load = async function (session) {
-    demo.session = session;
-    if (demo.module) loadSession(demo.module, session);
-    else {
-      await demo.booting;  // a tablet that is starting loads demo.session itself
-      if (!demo.module) throw new Error('The tablet is not running.');
+    if (demo.module) {
+      loadSession(demo.module, session);
+      demo.session = session;
+      return;
     }
+    demo.session = session;
+    await demo.booting;  // a tablet that is starting loads demo.session itself
+    if (!demo.module) throw new Error('The tablet is not running.');
+    if (demo.sessionError) throw demo.sessionError;
   };
 
   let failure = () => {};
