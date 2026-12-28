@@ -1025,7 +1025,7 @@ void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* pa
     }
 }
 
-#ifdef OPENROW_DEMO
+#ifdef OPENROWCOACH_DEMO
 void demoPair(int seat, uint16_t id) {
     Lock lock;
     Assignments next = fleet.current();

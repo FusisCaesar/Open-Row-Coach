@@ -23,7 +23,7 @@ CXX := em++
 CC := emcc
 # __linux__ makes M5GFX pick its framebuffer back end, which only the software renderer of it is used here.
 # Exceptions let a task body unwind when it waits for a notification (demo/shim/m5_shim.cpp).
-COMMON := -O2 -w -fexceptions -D__linux__=1 -DLGFX_LINUX_FB -DOPENROW_DEMO=1 -DOPENROWCOACH_DEMO -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD='"$(FW_BUILD)"'
+COMMON := -O2 -w -fexceptions -D__linux__=1 -DLGFX_LINUX_FB -DOPENROWCOACH_DEMO -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD='"$(FW_BUILD)"'
 INC := -I$(ROOT)/demo -I$(ROOT)/demo/shim -I$(ROOT)/src -I$(M5GFX_SRC) -I$(M5UNIFIED_SRC) -I$(TINYGPS_SRC)
 CXXFLAGS := -std=gnu++17 $(COMMON) $(INC)
 CFLAGS := -w -O2 -I$(M5GFX_SRC)

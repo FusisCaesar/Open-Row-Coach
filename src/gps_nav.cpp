@@ -372,7 +372,7 @@ void begin() {
 #endif
 }
 
-#ifdef OPENROW_DEMO
+#ifdef OPENROWCOACH_DEMO
 void demoFix(const DemoFix& f, bool jumped) {
     if (!state.connected) setConnected(true, cfg::GPS_TARGET_BAUD);
     if (jumped && haveAnchor) {

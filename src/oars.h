@@ -129,7 +129,7 @@ size_t describe(char* out, size_t n);
 // Bluetooth task side.
 void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* payload, size_t len);
 
-#ifdef OPENROW_DEMO
+#ifdef OPENROWCOACH_DEMO
 // The browser demo has no Bluetooth. It pairs one stick per seat as a sweep oar, then hands the packets of
 // its recording to the code that handles a received version 2 packet.
 void demoPair(int seat, uint16_t id);

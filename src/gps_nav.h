@@ -36,7 +36,7 @@ struct Snapshot {
 void begin();
 Snapshot get();
 
-#ifdef OPENROW_DEMO
+#ifdef OPENROWCOACH_DEMO
 // The browser demo has no receiver. It hands the fixes of its recording to the code that handles the
 // receiver's fixes (distance, moving or not, heading), as a good fix with the given time.
 struct DemoFix {
