@@ -22,8 +22,7 @@ inline const char* screenName(navigation::Screen sc) {
     switch (sc) {
         case Screen::Home: return i18n::pick("HOME", "HOME");
         case Screen::Map: return i18n::pick("MAP", "KAART");
-        case Screen::Efficiency: return i18n::tr(i18n::EffTitle);
-        case Screen::Stroke: return i18n::tr(i18n::StrokeTitle);
+        case Screen::Connection: return i18n::pick("EXPERIMENTAL", "EXPERIMENTEEL");
         case Screen::Crew: return i18n::tr(i18n::CrewTitle);
         case Screen::Plot: return i18n::pick("PLOT", "GRAFIEK");
         case Screen::Settings: return i18n::pick("SETTINGS", "INSTELLINGEN");
@@ -45,8 +44,7 @@ inline icons::Icon screenIcon(navigation::Screen sc) {
     switch (sc) {
         case Screen::Home: return icons::Icon::Home;
         case Screen::Map: return icons::Icon::MapPin;
-        case Screen::Efficiency: return icons::Icon::Gauge;
-        case Screen::Stroke: return icons::Icon::StrokeCurve;
+        case Screen::Connection: return icons::Icon::Gauge;
         case Screen::Crew: return icons::Icon::Crew;
         case Screen::Plot: return icons::Icon::Chart;
         case Screen::Settings: return icons::Icon::Gear;
@@ -56,13 +54,14 @@ inline icons::Icon screenIcon(navigation::Screen sc) {
     }
 }
 
-// All tiles share one label font: the larger one when every name fits its tile, else the smaller.
+// Single-line tiles share a font. The experimental tile has a smaller two-line label.
 inline const lgfx::IFont* labelFont(M5Canvas& c, const navigation::Screen* tiles, int n) {
     int x, y, width;
     tileRect(0, n, x, y, width);
     c.setFont(&fonts::FreeSansBold18pt7b);
     for (int k = 0; k < n; k++)
-        if (c.textWidth(screenName(tiles[k])) > width - 20) return &fonts::FreeSansBold12pt7b;
+        if (tiles[k] != navigation::Screen::Connection && c.textWidth(screenName(tiles[k])) > width - 20)
+            return &fonts::FreeSansBold12pt7b;
     return &fonts::FreeSansBold18pt7b;
 }
 
@@ -78,11 +77,17 @@ inline void drawTiles(M5Canvas& c, const Palette& p, const navigation::Screen* t
         uint16_t ink = cur ? p.bg : p.btnText;
         c.fillRoundRect(x, y, width, TILE_H, 18, fill);
         c.drawRoundRect(x, y, width, TILE_H, 18, p.dim);
-        icons::draw(c, screenIcon(tiles[k]), x + width / 2, y + 52, 68, ink, fill);
-        c.setFont(font);
+        bool experiment = tiles[k] == navigation::Screen::Connection;
+        icons::draw(c, screenIcon(tiles[k]), x + width / 2, y + (experiment ? 38 : 52),
+                    experiment ? 50 : 68, ink, fill);
+        c.setFont(experiment ? &fonts::FreeSansBold12pt7b : font);
         c.setTextColor(ink);
         c.setTextDatum(middle_center);
-        c.drawString(screenName(tiles[k]), x + width / 2, y + TILE_H - 26);
+        c.drawString(screenName(tiles[k]), x + width / 2, y + TILE_H - (experiment ? 53 : 26));
+        if (experiment) {
+            c.setFont(&fonts::FreeSansBold9pt7b);
+            c.drawString(i18n::pick("Catch & Connection", "Inpik & verbinding"), x + width / 2, y + TILE_H - 20);
+        }
         press::outline(c, x, y, width, TILE_H, 18);
     }
 }

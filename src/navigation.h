@@ -5,15 +5,13 @@
 namespace navigation {
 
 enum class Screen : uint8_t {
-    Home, Map, Efficiency, Stroke, Crew, Plot, Settings, Sessions,
+    Home, Map, Connection, Crew, Plot, Settings, Sessions,
     Maps, Gps, Targets, Segments, OarSeats, Training
 };
 
-// Arrows and remote clicks follow the same order as the overview, minus
-// Settings and Training. Detail screens have a Back action instead of joining this list.
-constexpr Screen ORDER[] = {Screen::Home, Screen::Map, Screen::Efficiency, Screen::Stroke,
-                            Screen::Crew, Screen::Plot, Screen::Sessions, Screen::Training,
-                            Screen::Settings};
+// Overview order. Menu-only screens never participate in arrow or remote cycling.
+constexpr Screen ORDER[] = {Screen::Home, Screen::Map, Screen::Crew, Screen::Plot, Screen::Sessions,
+                            Screen::Connection, Screen::Training, Screen::Settings};
 constexpr int MAX_TILES = sizeof(ORDER) / sizeof(ORDER[0]);
 
 // The browser demo (demo/) has no card to review and no radios to set up, so it leaves these two out.
@@ -34,15 +32,14 @@ struct Screens {
             case Screen::Sessions:
             case Screen::Settings: return !DEMO;
             case Screen::Crew: return advanced && crewAvailable;
-            case Screen::Efficiency:
-            case Screen::Stroke:
+            case Screen::Connection:
             case Screen::Plot: return advanced;
             default: return false;
         }
     }
 
     constexpr bool inCycle(Screen screen) const {
-        return screen != Screen::Settings && screen != Screen::Training && enabled(screen);
+        return screen != Screen::Connection && screen != Screen::Settings && screen != Screen::Training && enabled(screen);
     }
 
     constexpr Screen step(Screen current, int direction) const {

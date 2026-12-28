@@ -26,6 +26,9 @@ jobs:
       - run: g++ -std=c++17 -Wall -Wextra -Isrc -o /tmp/training_test tests/training.cpp src/training.cpp
       - run: /tmp/training_test
       - run: |
-          g++ -std=c++17 -fsyntax-only tests/navigation.cpp
+          g++ -std=c++17 -fsyntax-only tests/navigation.cpp tests/tap_confirm.cpp
+          g++ -std=c++17 -DOPENROWCOACH_DEMO -fsyntax-only tests/navigation.cpp
+          g++ -std=c++17 -Wall -Wextra -Werror tests/boat_feedback.cpp -o /tmp/boat_feedback
+          /tmp/boat_feedback
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/training_ui.cpp -o /tmp/training_ui
           /tmp/training_ui

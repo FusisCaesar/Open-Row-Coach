@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "hr.h"
+#include "boat_feedback.h"
 
 namespace metrics {
 
@@ -35,6 +36,8 @@ struct View {
     float checkMg = 0;     // averaged
     float bounceMg = 0;    // averaged
     bool dpsFused = false;
+    feedback::Response response = feedback::Response::Hidden;
+    feedback::Connection connection;
 
     bool gpsConnected = false;
     bool gpsFix = false;

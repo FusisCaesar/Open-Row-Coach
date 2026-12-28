@@ -39,7 +39,6 @@ constexpr bool clockWrap() {
 }
 
 static_assert(confirmOnce(Action::Stop) && confirmOnce(Action::Reset) && confirmOnce(Action::Zero));
-static_assert(confirmOnce(Action::ClearEfficiency) && confirmOnce(Action::ClearStroke));
 static_assert(confirmOnce(Action::WifiSetup) && confirmOnce(Action::Restart) && confirmOnce(Action::PowerOff));
 static_assert(confirmOnce(Action::Reinstall) && confirmOnce(Action::Rollback));
 static_assert(rightTargetOnly() && clockWrap());

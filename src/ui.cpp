@@ -93,9 +93,8 @@ constexpr float PLOT_RANGE_G = 0.6f;
 
 using navigation::Screen;
 enum PipMode : uint8_t { PipOff = 0, PipCamera = 1, PipMap = 2 };
-// Efficiency screen: chart on the left, score and technique on the right, coaching hint below.
-constexpr int EFF_H = BTN_Y - ROW_H - BAR_H;
-constexpr int EFF_CHART_W = 800, EFF_PANEL_W = W - EFF_CHART_W;
+bool connectionDetails = false;
+Screen connectionBack = Screen::Home;
 
 struct Theme {
     uint16_t bg, fg, label, accent, dim, btn, btnText, warn, ok, caution;
@@ -114,9 +113,6 @@ M5Canvas setTabC(&M5.Display);
 M5Canvas wifiC(&M5.Display);
 M5Canvas mapC(&M5.Display);     // full-size map area (Map screen or full-on-Main)
 M5Canvas mapPipC(&M5.Display);  // picture-in-picture map
-M5Canvas effC(&M5.Display);     // efficiency chart
-M5Canvas effP(&M5.Display);     // efficiency score and technique panel
-
 bool crewAvailable();
 void cancelOarPairing();
 void enterSeatSetup();
@@ -174,8 +170,6 @@ bool menuOpen = false;
 bool modalOpen() { return race.open || menuOpen || ota_notes_ui::visible(); }
 uint32_t lastFrame = 0;
 uint32_t lastPlot = 0;
-uint32_t lastEff = 0, effVersion = 0;
-uint32_t lastStroke = 0, strokeVersion = 0;
 uint32_t lastBattery = 0;
 
 imu::PlotPoint plotBuf[PLOT_POINTS];
@@ -789,13 +783,8 @@ void drawButtons(const metrics::View& v) {
     } else if (screen == Screen::Map) {
         drawButton(3, mapview::orientationName(s.mapOrientation), true,
                    s.mapOrientation != mapview::NorthUp);
-    } else if (screen == Screen::Efficiency) {
-        bool enabled = efficiency::strokeCount() > 0;
-        drawButton(3, i18n::pick("CLEAR", "WIS"), enabled, false, enabled && pending.armed(Action::ClearEfficiency, millis()));
-    } else if (screen == Screen::Stroke) {
-        char crew[12];
-        snprintf(crew, sizeof(crew), i18n::tr(i18n::CrewButton), settings::get().crew);
-        drawSplitButton(crew, false, i18n::pick("CLEAR", "WIS"), Action::ClearStroke);
+    } else if (screen == Screen::Connection) {
+        drawButton(3, connectionDetails ? "LIVE" : "DETAILS", true);
     } else if (screen == Screen::Crew) {
         drawButton(3, i18n::pick("SENSORS", "SENSOREN"), true);
     } else if (screen == Screen::Sessions) {
@@ -806,7 +795,7 @@ void drawButtons(const metrics::View& v) {
     }
 
     if (screen == Screen::Settings || screen == Screen::Gps || screen == Screen::Targets || screen == Screen::Segments ||
-        screen == Screen::OarSeats) {
+        screen == Screen::OarSeats || screen == Screen::Connection) {
         drawButton(4, i18n::pick("BACK", "TERUG"), true);
         return;
     }
@@ -850,556 +839,12 @@ void drawSmallRow(const metrics::View& v) {
     for (int i = 0; i < 4; i++) drawSlot(4 + i, i * SMALL_W, SMALL_Y, false, v);
 }
 
-// ---- efficiency screen -----------------------------------------------------
-
-constexpr int EFF_RATE_LO = 16, EFF_RATE_HI = 40;
-
-void drawEffChart(const efficiency::Summary& s) {
-    M5Canvas& c = effC;
-    c.fillSprite(th->bg);
-    const int L = 64, R = EFF_CHART_W - 24, T = 44, B = EFF_H - 46;
-
-    int n = efficiency::strokeCount();
-    int first = max(0, n - 400);
-    float lo = 1e9f, hi = 0;
-    for (int i = first; i < n; i++) {
-        float d = efficiency::stroke(i).dps;
-        if (d > 0) lo = fminf(lo, d), hi = fmaxf(hi, d);
-    }
-    if (hi <= 0) {
-        lo = 4, hi = 12;
-    } else {
-        lo = fmaxf(0, floorf(lo) - 1);
-        hi = fmaxf(ceilf(hi) + 1, lo + 4);
-    }
-    auto X = [&](float r) { return (int)lroundf(L + (r - EFF_RATE_LO) * (R - L) / (EFF_RATE_HI - EFF_RATE_LO)); };
-    auto Y = [&](float d) { return (int)lroundf(B - (d - lo) * (B - T) / (hi - lo)); };
-
-    c.setFont(&fonts::FreeSans9pt7b);
-    c.setTextSize(1);
-    c.setTextColor(th->label);
-    c.setTextDatum(top_center);
-    for (int r = EFF_RATE_LO; r <= EFF_RATE_HI; r += 2) {
-        c.drawFastVLine(X(r), T, B - T, th->dim);
-        char t[8];
-        snprintf(t, sizeof(t), "%d", r);
-        c.drawString(t, X(r), B + 6);
-    }
-    c.setTextDatum(middle_right);
-    int step = hi - lo > 10 ? 2 : 1;
-    for (int d = (int)ceilf(lo); d <= (int)hi; d += step) {
-        c.drawFastHLine(L, Y(d), R - L, th->dim);
-        char t[8];
-        snprintf(t, sizeof(t), "%d", d);
-        c.drawString(t, L - 8, Y(d));
-    }
-
-    c.setClipRect(L, T, R - L + 1, B - T + 1);
-    // Lines of equal split: the same boat speed at a lower rate means longer, more efficient strokes.
-    float split = s.dps > 0 && s.rate > 0 ? 500.0f / (s.dps * s.rate / 60.0f) : 130.0f;
-    int base = (int)lroundf(split / 10.0f) * 10;
-    c.setTextDatum(bottom_right);
-    for (int k = -2; k <= 2; k++) {
-        float sp = base + 10.0f * k;
-        if (sp < 60) continue;
-        float v = 500.0f / sp;
-        int px = -1, py = -1, lx = -1, ly = -1;
-        for (float r = EFF_RATE_LO; r <= EFF_RATE_HI; r += 0.25f) {
-            int x = X(r), y = Y(v * 60.0f / r);
-            if (px >= 0) c.drawLine(px, py, x, y, th->label);
-            if (y >= T + 18 && y <= B) lx = x, ly = y;
-            px = x, py = y;
-        }
-        if (lx >= 0) {
-            char t[12];
-            int sec = (int)sp;
-            snprintf(t, sizeof(t), "%d:%02d", sec / 60, sec % 60);
-            c.drawString(t, lx - 2, ly - 4);
-        }
-    }
-
-    for (int i = first; i < n; i++) {
-        const efficiency::Stroke& st = efficiency::stroke(i);
-        if (st.dps <= 0) continue;
-        c.fillCircle(X(st.rate), Y(st.dps), 3, i >= n - 30 ? th->fg : th->dim);
-    }
-
-    int px = -1, py = -1;
-    for (int r = efficiency::MIN_RATE; r <= efficiency::MAX_RATE; r++) {
-        float b = efficiency::bestAt(r);
-        if (b <= 0) {
-            px = -1;
-            continue;
-        }
-        int x = X(r), y = Y(b);
-        if (px >= 0)
-            for (int o = -1; o <= 1; o++) c.drawLine(px, py + o, x, y + o, th->accent);
-        c.fillCircle(x, y, 5, th->accent);
-        px = x, py = y;
-    }
-
-    if (s.dps > 0) {
-        int x = X(s.rate), y = Y(s.dps);
-        c.fillCircle(x, y, 13, th->fg);
-        c.fillCircle(x, y, 10, scoreColor(s.score));
-    }
-    c.clearClipRect();
-
-    c.setFont(&fonts::FreeSansBold12pt7b);
-    c.setTextDatum(top_left);
-    c.setTextColor(th->label);
-    c.drawString(i18n::tr(i18n::EffMetres), 16, 10);
-    c.setTextDatum(top_right);
-    c.setTextColor(th->accent);
-    c.drawString(i18n::tr(i18n::EffYourBest), R - 180, 10);
-    c.setTextColor(th->label);
-    c.drawString(i18n::tr(i18n::EffEqualSplit), R, 10);
-    c.setFont(&fonts::FreeSans9pt7b);
-    c.setTextDatum(bottom_right);
-    c.drawString(i18n::tr(i18n::EffRateAxis), R, EFF_H - 4);
-    fb::push(c, 0, BAR_H);
-}
-
-// A horizontal gauge; `frac` is 0..1 along the track.
-void effBar(M5Canvas& c, int y, float frac, uint16_t color) {
-    const int x = 24, w = EFF_PANEL_W - 48, h = 22;
-    c.drawRoundRect(x, y, w, h, 6, th->dim);
-    int fw = (int)(fmaxf(0, fminf(1, frac)) * (w - 4));
-    if (fw > 0) c.fillRoundRect(x + 2, y + 2, fw, h - 4, 4, color);
-}
-
-void effSection(M5Canvas& c, int y, const char* label, const char* value, uint16_t valueColor) {
-    c.setFont(&fonts::FreeSansBold12pt7b);
-    c.setTextDatum(top_left);
-    c.setTextColor(th->label);
-    c.drawString(label, 24, y);
-    c.setTextDatum(top_right);
-    c.setTextColor(valueColor);
-    c.drawString(value, EFF_PANEL_W - 24, y);
-}
-
-void drawEffPanel(const efficiency::Summary& s) {
-    M5Canvas& c = effP;
-    c.fillSprite(th->bg);
-    c.drawFastVLine(0, 0, EFF_H, th->dim);
-    char a[48], b[64];
-
-    effSection(c, 12, i18n::tr(i18n::EffTitle), "", th->fg);
-    c.setFont(&fonts::FreeSansBold18pt7b);
-    c.setTextDatum(top_right);
-    c.setTextColor(th->accent);
-    c.drawString(i18n::code(), EFF_PANEL_W - 16, 8);
-    uint16_t sc = scoreColor(s.score);
-    if (s.score > 0) snprintf(a, sizeof(a), "%d", s.score);
-    else snprintf(a, sizeof(a), "--");
-    c.setFont(&fonts::Font7);
-    c.setTextSize(2);
-    c.setTextColor(sc);
-    c.setTextDatum(middle_right);
-    c.drawString(a, EFF_PANEL_W / 2 + 90, 100);
-    c.setFont(&fonts::FreeSansBold24pt7b);
-    c.setTextSize(1);
-    c.setTextDatum(middle_left);
-    c.drawString("%", EFF_PANEL_W / 2 + 100, 112);
-    c.setFont(&fonts::FreeSansBold18pt7b);
-    c.setTextDatum(top_center);
-    c.setTextColor(th->label);
-    if (s.score > 0) snprintf(b, sizeof(b), i18n::tr(i18n::EffOfBest), s.best, (int)lroundf(s.rate));
-    else if (s.rate > 0) snprintf(b, sizeof(b), i18n::tr(i18n::EffLearningRate), (int)lroundf(s.rate));
-    else snprintf(b, sizeof(b), "%s", i18n::tr(i18n::EffVsBest));
-    if (c.textWidth(b) > EFF_PANEL_W - 32) c.setFont(&fonts::FreeSansBold12pt7b);
-    c.drawString(b, EFF_PANEL_W / 2, 148);
-    c.drawFastHLine(16, 194, EFF_PANEL_W - 32, th->dim);
-
-    // Recovery:drive against the target band.
-    const efficiency::RatioCheck& rc = s.ratioCheck;
-    uint16_t rcol = adviceColor(rc);
-    if (rc.target > 0) snprintf(a, sizeof(a), i18n::tr(i18n::EffAim), s.ratio, rc.target);
-    else snprintf(a, sizeof(a), "--");
-    effSection(c, 200, i18n::tr(i18n::EffRecDrive), a, rcol);
-    const float RLO = 0.5f, RHI = 3.5f;
-    const int bx = 24, bw = EFF_PANEL_W - 48, by = 236;
-    auto rx = [&](float r) { return bx + (int)((fmaxf(RLO, fminf(RHI, r)) - RLO) / (RHI - RLO) * bw); };
-    c.drawRoundRect(bx, by, bw, 22, 6, th->dim);
-    if (rc.target > 0) {
-        int b0 = rx(rc.target * (1 - efficiency::RATIO_TOLERANCE)), b1 = rx(rc.target * (1 + efficiency::RATIO_TOLERANCE));
-        c.fillRect(b0, by + 2, b1 - b0, 18, th->dim);
-        c.drawRect(b0, by + 2, b1 - b0, 18, th->ok);
-        int mx = rx(s.ratio);
-        c.fillRect(mx - 4, by - 6, 8, 34, rcol);
-    }
-    c.setFont(&fonts::FreeSansBold18pt7b);
-    c.setTextDatum(top_center);
-    c.setTextColor(rcol);
-    c.drawString(efficiency::adviceWord(rc.advice), EFF_PANEL_W / 2, 270);
-    c.drawFastHLine(16, 318, EFF_PANEL_W - 32, th->dim);
-
-    // Check and bounce relative to this session's usual values (lower is better).
-    auto usualSection = [&](int y, const char* label, float v, float usual) {
-        if (v <= 0) snprintf(a, sizeof(a), "--");
-        else if (usual > 0) snprintf(a, sizeof(a), i18n::tr(i18n::EffUsualMg), v, usual);
-        else snprintf(a, sizeof(a), "%.0f mg", v);
-        uint16_t col = usualColor(v, usual);
-        effSection(c, y, label, a, col);
-        float scale = usual > 0 ? 2 * usual : fmaxf(v, 1) * 1.5f;
-        effBar(c, y + 36, v / scale, col);
-    };
-    usualSection(332, i18n::tr(i18n::EffCheck), s.checkMg, s.checkUsualMg);
-    usualSection(414, i18n::tr(i18n::EffBounce), s.bounceMg, s.bounceUsualMg);
-    fb::push(c, EFF_CHART_W, BAR_H);
-}
-
-void drawEfficiency(const metrics::View& v) {
-    uint32_t ver = efficiency::version();
-    if (!forceRedraw && ver == effVersion && millis() - lastEff < 1000) return;
-    effVersion = ver;
-    lastEff = millis();
-    efficiency::Summary s = efficiency::summary(v.rate);
-    drawEffChart(s);
-    drawEffPanel(s);
-    char right[32];
-    int nStrokes = efficiency::strokeCount();
-    snprintf(right, sizeof(right), i18n::tr(nStrokes == 1 ? i18n::StrokeOne : i18n::StrokeMany), nStrokes);
-    drawRow(0, BTN_Y - ROW_H, s.hint, right, s.hintWarn ? th->caution : th->fg, true);
-}
-
-// ---- stroke anatomy screen ---------------------------------------------------
-
+// Shared by the optional stroke graph on Home.
 uint16_t strokeBand(int phase) {
     // Dark tints at night, pale ones by day, so the trace stays readable on top.
     static const uint16_t night[5] = {0x5042, 0x118E, 0x130C, 0x3306, 0x6202};
     static const uint16_t day[5] = {0xFD1C, 0xC55F, 0xB65F, 0xE61C, 0xFDD4};
     return (th == &NIGHT ? night : day)[phase];
-}
-
-// Green within 10% of the reference, orange within 25%, red beyond. `lower` means smaller is better.
-uint16_t strokeVs(float now, float ref, bool lower, bool haveRef) {
-    if (!haveRef || ref <= 0 || now <= 0) return th->fg;
-    float ratio = lower ? now / ref : ref / now;
-    return ratio <= 1.10f ? th->ok : ratio <= 1.25f ? th->caution : th->warn;
-}
-
-uint16_t strokeWorse(uint16_t a, uint16_t b) {
-    auto rank = [&](uint16_t c) { return c == th->warn ? 3 : c == th->caution ? 2 : c == th->ok ? 1 : 0; };
-    return rank(a) >= rank(b) ? a : b;
-}
-
-void drawStrokeChart(const anatomy::Summary& s) {
-    M5Canvas& c = effC;
-    c.fillSprite(th->bg);
-    c.setTextSize(1);
-    const int L = 58, R = EFF_CHART_W - 14;
-    const int aT = 34, aB = 242, sT = 268, sB = 474;
-    const float tLeft = -anatomy::PREROLL_S;
-
-    if (!s.have) {
-        c.setFont(&fonts::FreeSansBold18pt7b);
-        c.setTextDatum(middle_center);
-        c.setTextColor(th->label);
-        c.drawString(i18n::tr(i18n::StrokeTitle), EFF_CHART_W / 2, EFF_H / 2 - 24);
-        c.setFont(&fonts::FreeSans12pt7b);
-        c.drawString(i18n::tr(i18n::StrokeWaitPhases), EFF_CHART_W / 2, EFF_H / 2 + 16);
-        fb::push(c, 0, BAR_H);
-        return;
-    }
-
-    const float tRight = fmaxf(0.8f, s.driveS + s.recS);
-    auto X = [&](float t) { return L + (int)lroundf((t - tLeft) / (tRight - tLeft) * (R - L)); };
-
-    float aLo = 0, aHi = 0;
-    auto acc = [&](float v) { aLo = fminf(aLo, v); aHi = fmaxf(aHi, v); };
-    for (int i = 0; i < anatomy::PREROLL_N; i++) acc(s.preroll[i]);
-    for (int i = 0; i < anatomy::BINS; i++) acc(s.accel[i]);
-    if (s.haveRef) {
-        for (int i = 0; i < anatomy::PREROLL_N; i++) acc(s.refPreroll[i]);
-        for (int i = 0; i < anatomy::BINS; i++) acc(s.refAccel[i]);
-    }
-    float aPad = 0.10f * (aHi - aLo) + 0.04f;
-    aLo -= aPad;
-    aHi += aPad;
-
-    float vLo = 1e9f, vHi = -1e9f;
-    auto vel = [&](float v) { vLo = fminf(vLo, v); vHi = fmaxf(vHi, v); };
-    for (int i = 0; i < anatomy::PREROLL_N + anatomy::BINS; i++) vel(s.speed[i]);
-    for (int i = 0; i < s.gpsN; i++) vel(s.gpsV[i]);
-    if (vHi < vLo) {
-        vLo = -0.4f;
-        vHi = 0.4f;
-    }
-    float vPad = 0.12f * (vHi - vLo) + 0.05f;
-    vLo -= vPad;
-    vHi += vPad;
-
-    auto Ya = [&](float g) { return (int)lroundf(aB - (g - aLo) / (aHi - aLo) * (aB - aT)); };
-    auto Yv = [&](float v) { return (int)lroundf(sB - (v - vLo) / (vHi - vLo) * (sB - sT)); };
-
-    if (s.now.valid) {
-        // The catch phase starts at the catch. The slowing before it is the approach
-        // of the stroke before, so it gets the approach colour and no second label.
-        const float edge[7] = {fminf(s.bounds.catch0, 0.0f), 0.0f, s.bounds.catch1, s.bounds.finish,
-                                s.bounds.finishEnd, s.bounds.approach, s.bounds.interval};
-        const int phase[6] = {4, 0, 1, 2, 3, 4};
-        const char* name[5] = {i18n::tr(i18n::PhaseCatch), i18n::tr(i18n::PhaseDrive),
-                                i18n::tr(i18n::PhaseFinish), i18n::tr(i18n::PhaseRun),
-                                i18n::tr(i18n::PhaseApproach)};
-        c.setFont(&fonts::FreeSans9pt7b);
-        c.setTextDatum(top_center);
-        for (int p = 0; p < 6; p++) {
-            float u0 = fmaxf(tLeft, edge[p]), u1 = fminf(tRight, edge[p + 1]);
-            if (u1 - u0 < 0.02f) continue;
-            int x0 = X(u0), x1 = X(u1);
-            c.fillRect(x0, aT, x1 - x0, sB - aT, strokeBand(phase[p]));
-            if (p > 0 && x1 - x0 > c.textWidth(name[phase[p]]) + 6) {
-                c.setTextColor(th->fg);
-                c.drawString(name[phase[p]], (x0 + x1) / 2, aT + 3);
-            }
-        }
-    }
-
-    c.setFont(&fonts::FreeSans9pt7b);
-    c.setTextColor(th->label);
-    c.setTextDatum(middle_right);
-    for (float g : {aLo, 0.0f, aHi}) {
-        if (g < aLo - 0.01f || g > aHi + 0.01f) continue;
-        int y = Ya(g);
-        c.drawFastHLine(L, y, R - L, g == 0 ? th->label : th->dim);
-        char t[12];
-        snprintf(t, sizeof(t), "%+.1f", g);
-        if (y > aT + 8 && y < aB - 8) c.drawString(t, L - 4, y);
-    }
-    c.drawFastHLine(L, Yv(vLo), R - L, th->dim);
-    c.drawFastHLine(L, Yv(vHi), R - L, th->dim);
-    float vMid = (vLo + vHi) * 0.5f;
-    c.drawFastHLine(L, Yv(vMid), R - L, th->dim);
-    char t[16];
-    snprintf(t, sizeof(t), "%.1f", vMid);
-    c.drawString(t, L - 4, Yv(vMid));
-
-    int xCatch = X(0), xFinish = X(s.driveS);
-    c.drawFastVLine(xCatch, aT, sB - aT, th->ok);
-    c.drawFastVLine(xFinish, aT, sB - aT, TFT_CYAN);
-
-    auto trace = [&](const float* preroll, const float* accel, const float* speed, uint16_t color, bool accelTrace) {
-        int prevX = -1, prevY = -1;
-        for (int i = 0; i < anatomy::PREROLL_N + anatomy::BINS; i++) {
-            float time = i < anatomy::PREROLL_N ? anatomy::prerollTime(i)
-                                                 : anatomy::binTime(i - anatomy::PREROLL_N, s.driveS, s.recS);
-            float value = speed ? speed[i] : (i < anatomy::PREROLL_N ? preroll[i] : accel[i - anatomy::PREROLL_N]);
-            int x = X(time), y = accelTrace ? Ya(value) : Yv(value);
-            if (prevX >= 0) {
-                c.drawLine(prevX, prevY, x, y, color);
-                if (color == th->accent) c.drawLine(prevX, prevY + 1, x, y + 1, color);
-            }
-            prevX = x;
-            prevY = y;
-        }
-    };
-
-    c.setClipRect(L, aT, R - L + 1, aB - aT + 1);
-    if (s.haveRef) trace(s.refPreroll, s.refAccel, nullptr, th->label, true);
-    trace(s.preroll, s.accel, nullptr, th->accent, true);
-    c.clearClipRect();
-
-    c.setClipRect(L, sT, R - L + 1, sB - sT + 1);
-    trace(nullptr, nullptr, s.speed, th->accent, false);
-    for (int i = 0; i < s.gpsN; i++) {
-        int x = X(s.gpsT[i]), y = Yv(s.gpsV[i]);
-        if (x >= L && x <= R) c.fillCircle(x, y, 3, th->fg);
-    }
-    c.clearClipRect();
-
-    c.setFont(&fonts::FreeSans9pt7b);
-    c.setTextDatum(top_center);
-    c.setTextColor(th->label);
-    for (float tick = 0; tick <= tRight + 0.01f; tick += 0.5f) {
-        int x = X(tick);
-        c.drawFastVLine(x, sB, 4, th->dim);
-        snprintf(t, sizeof(t), "%.1f", tick);
-        c.drawString(t, x, sB + 4);
-    }
-
-    c.setFont(&fonts::FreeSansBold12pt7b);
-    c.setTextDatum(top_left);
-    c.setTextColor(th->fg);
-    c.drawString(i18n::tr(i18n::StrokeTitle), 12, 6);
-    c.setFont(&fonts::FreeSans9pt7b);
-    c.setTextDatum(top_right);
-    int lx = R;
-    const char* legend[] = {i18n::tr(i18n::LegGps), i18n::tr(i18n::LegRef), i18n::tr(i18n::LegNow),
-                            i18n::tr(i18n::LegFinish), i18n::tr(i18n::LegCatch)};
-    const uint16_t legendColor[] = {th->fg, th->label, th->accent, TFT_CYAN, th->ok};
-    for (int i = 0; i < 5; i++) {
-        if (i == 0 && s.gpsN == 0) continue;
-        if (i == 1 && !s.haveRef) continue;
-        c.setTextColor(legendColor[i]);
-        c.drawString(legend[i], lx, 8);
-        lx -= c.textWidth(legend[i]) + 14;
-    }
-    fb::push(c, 0, BAR_H);
-}
-
-void drawStrokePanel(const anatomy::Summary& s) {
-    M5Canvas& c = effP;
-    c.fillSprite(th->bg);
-    c.setTextSize(1);
-    c.drawFastVLine(0, 0, EFF_H, th->dim);
-
-    char value[32], caption[64];
-    c.setFont(&fonts::FreeSansBold18pt7b);
-    c.setTextDatum(top_left);
-    c.setTextColor(th->fg);
-    if (s.have && s.rate > 0) snprintf(value, sizeof(value), "%d spm", (int)lroundf(s.rate));
-    else snprintf(value, sizeof(value), "--");
-    c.drawString(value, 24, 8);
-    c.setFont(&fonts::FreeSansBold18pt7b);
-    c.setTextDatum(top_right);
-    c.setTextColor(th->accent);
-    c.drawString(i18n::code(), EFF_PANEL_W - 16, 8);
-    c.setFont(&fonts::FreeSans12pt7b);
-    c.setTextDatum(top_right);
-    c.setTextColor(th->label);
-    const char* vs = !s.have ? i18n::tr(i18n::StrokeWaiting)
-                     : !s.haveRef ? i18n::tr(i18n::StrokeLearning)
-                     : s.vsBest   ? i18n::tr(i18n::StrokeVsBest)
-                                  : i18n::tr(i18n::StrokeVsUsual);
-    c.setTextDatum(top_left);
-    if (s.samples > 0) snprintf(caption, sizeof(caption), i18n::tr(i18n::StrokeAverage), s.samples);
-    else snprintf(caption, sizeof(caption), "%s", i18n::tr(i18n::StrokeNone));
-    c.drawString(caption, 24, 44);
-    c.setTextDatum(top_right);
-    c.drawString(vs, EFF_PANEL_W - 20, 44);
-    c.drawFastHLine(16, 70, EFF_PANEL_W - 32, th->dim);
-
-    const int rows = s.crew > 1 ? 6 : 5;
-    const int rowY0 = 78;
-    const int pitch = (EFF_H - rowY0 - 4) / rows;
-    int rowY = rowY0;
-
-    auto gauge = [&](const char* label, int phase, const char* val, const char* cap, uint16_t color, float frac,
-                      float refFrac) {
-        if (phase >= 0) c.fillRoundRect(20, rowY + 4, 12, 12, 2, strokeBand(phase));
-        c.setFont(&fonts::FreeSansBold12pt7b);
-        c.setTextDatum(top_left);
-        c.setTextColor(th->label);
-        c.drawString(label, phase >= 0 ? 40 : 20, rowY);
-        c.setTextDatum(top_right);
-        c.setTextColor(color);
-        c.drawString(val, EFF_PANEL_W - 20, rowY);
-        const int bx = 20, bw = EFF_PANEL_W - 40, bh = 14;
-        int by = rowY + 26;
-        c.drawRoundRect(bx, by, bw, bh, 4, th->dim);
-        int fw = (int)(fmaxf(0, fminf(1.0f, frac)) * (bw - 4));
-        if (fw > 0) c.fillRoundRect(bx + 2, by + 2, fw, bh - 4, 3, color);
-        if (refFrac > 0.02f && refFrac < 1.15f) {
-            int rx = bx + (int)(fminf(1.0f, refFrac) * (bw - 4));
-            c.drawFastVLine(rx, by - 3, bh + 6, th->fg);
-        }
-        c.setFont(&fonts::FreeSans12pt7b);
-        c.setTextDatum(top_left);
-        c.setTextColor(th->label);
-        c.drawString(cap, 20, rowY + 44);
-        rowY += pitch;
-    };
-
-    const anatomy::Features& now = s.now;
-    const anatomy::Features& ref = s.ref;
-    bool ok = s.now.valid;
-    auto scaleOf = [&](float refV, float fallback) { return s.haveRef && refV > 0 ? refV * 1.8f : fallback; };
-
-    if (!ok) snprintf(value, sizeof(value), "--"), snprintf(caption, sizeof(caption), "");
-    else snprintf(value, sizeof(value), "%d ms", (int)lroundf(now.catchWidthS * 1000));
-    if (ok) snprintf(caption, sizeof(caption), i18n::tr(i18n::CapCatch), now.catchDepthG, now.catchLoss);
-    float catchScale = scaleOf(ref.catchWidthS, 0.30f);
-    gauge(i18n::tr(i18n::PhaseCatch), 0, value, caption, strokeVs(now.catchWidthS, ref.catchWidthS, true, s.haveRef && ok),
-          ok ? now.catchWidthS / catchScale : 0, s.haveRef ? ref.catchWidthS / catchScale : 0);
-
-    uint16_t driveColor = th->fg;
-    if (ok) {
-        uint16_t gain = strokeVs(now.driveGain, ref.driveGain, false, s.haveRef);
-        uint16_t peak = th->fg;
-        if (s.haveRef) {
-            float d = fabsf(now.drivePeakPct - ref.drivePeakPct);
-            peak = d <= 0.10f ? th->ok : d <= 0.20f ? th->caution : th->warn;
-        }
-        driveColor = strokeWorse(gain, peak);
-        snprintf(value, sizeof(value), "+%.2f m/s", now.driveGain);
-        snprintf(caption, sizeof(caption), i18n::tr(i18n::CapDrive), (int)lroundf(now.drivePeakPct * 100), now.driveSagG);
-    } else {
-        snprintf(value, sizeof(value), "--");
-        caption[0] = 0;
-    }
-    float driveScale = scaleOf(ref.driveGain, 1.2f);
-    gauge(i18n::tr(i18n::PhaseDrive), 1, value, caption, driveColor, ok ? now.driveGain / driveScale : 0,
-          s.haveRef ? ref.driveGain / driveScale : 0);
-
-    uint16_t finishColor = th->fg;
-    if (ok) {
-        finishColor = strokeWorse(strokeVs(now.fallTimeS, ref.fallTimeS, true, s.haveRef),
-                                   strokeVs(now.releaseDipG, ref.releaseDipG, true, s.haveRef));
-        snprintf(value, sizeof(value), "%d ms", (int)lroundf(now.fallTimeS * 1000));
-        snprintf(caption, sizeof(caption), i18n::tr(i18n::CapFinish), now.releaseDipG);
-    } else {
-        snprintf(value, sizeof(value), "--");
-        caption[0] = 0;
-    }
-    float fallScale = scaleOf(ref.fallTimeS, 0.30f);
-    gauge(i18n::tr(i18n::PhaseFinish), 2, value, caption, finishColor, ok ? now.fallTimeS / fallScale : 0,
-          s.haveRef ? ref.fallTimeS / fallScale : 0);
-
-    if (ok) {
-        snprintf(value, sizeof(value), "%d mg", (int)lroundf(now.runUnevenMg));
-        snprintf(caption, sizeof(caption), i18n::tr(i18n::CapRun), now.speedPeakS);
-    } else {
-        snprintf(value, sizeof(value), "--");
-        caption[0] = 0;
-    }
-    // How unevenly the boat glides: lower is a steadier run.
-    float runScale = scaleOf(ref.runUnevenMg, 40.0f);
-    gauge(i18n::tr(i18n::PhaseRun), 3, value, caption, strokeVs(now.runUnevenMg, ref.runUnevenMg, true, s.haveRef && ok),
-          ok ? now.runUnevenMg / runScale : 0, s.haveRef ? ref.runUnevenMg / runScale : 0);
-
-    if (ok) {
-        snprintf(value, sizeof(value), "%.2f s", now.approachLeadS);
-        snprintf(caption, sizeof(caption), i18n::tr(i18n::CapApproach), now.approachLoss);
-    } else {
-        snprintf(value, sizeof(value), "--");
-        caption[0] = 0;
-    }
-    float leadScale = scaleOf(ref.approachLeadS, 0.50f);
-    gauge(i18n::tr(i18n::PhaseApproach), 4, value, caption, strokeVs(now.approachLeadS, ref.approachLeadS, true, s.haveRef && ok),
-          ok ? now.approachLeadS / leadScale : 0, s.haveRef ? ref.approachLeadS / leadScale : 0);
-
-    if (s.crew > 1) {
-        uint16_t col = th->fg;
-        if (ok) {
-            uint16_t notches = th->fg;
-            if (s.haveRef && now.notches >= ref.notches + 0.8f) notches = th->warn;
-            else if (s.haveRef) notches = th->ok;
-            col = strokeWorse(strokeVs(now.catchWidthS, ref.catchWidthS, true, s.haveRef), notches);
-            snprintf(value, sizeof(value), "%d ms", (int)lroundf(now.catchWidthS * 1000));
-            if (now.notches < 1.5f) snprintf(caption, sizeof(caption), "%s", i18n::tr(i18n::CapNotch));
-            else snprintf(caption, sizeof(caption), i18n::tr(i18n::CapNotches), now.notches);
-        } else {
-            snprintf(value, sizeof(value), "--");
-            caption[0] = 0;
-        }
-        gauge(i18n::tr(i18n::PhaseTogether), -1, value, caption, col, ok ? now.catchWidthS / catchScale : 0,
-              s.haveRef ? ref.catchWidthS / catchScale : 0);
-    }
-    fb::push(c, EFF_CHART_W, BAR_H);
-}
-
-void drawStroke(const metrics::View& v) {
-    uint32_t ver = anatomy::version();
-    if (!forceRedraw && ver == strokeVersion && millis() - lastStroke < 1000) return;
-    strokeVersion = ver;
-    lastStroke = millis();
-    const anatomy::Summary& s = anatomy::summary(v.rate);
-    drawStrokeChart(s);
-    drawStrokePanel(s);
-    char right[32];
-    snprintf(right, sizeof(right), i18n::tr(s.samples == 1 ? i18n::StrokeOne : i18n::StrokeMany), s.samples);
-    drawRow(0, BTN_Y - ROW_H, s.hint, right, s.hintWarn ? th->caution : th->fg, true);
 }
 
 // ---- live plot screen ------------------------------------------------------
@@ -4309,8 +3754,8 @@ void onSegmentsTap(int x, int y) {
 }
 
 bool rowingScreen() {
-    return screen == Screen::Home || screen == Screen::Map || screen == Screen::Efficiency ||
-           screen == Screen::Stroke || screen == Screen::Crew || screen == Screen::Plot;
+    return screen == Screen::Home || screen == Screen::Map || screen == Screen::Connection ||
+            screen == Screen::Crew || screen == Screen::Plot;
 }
 
 void updateRaceOffer(bool touching) {
@@ -4614,7 +4059,7 @@ uint16_t offsetColor(float ms) { return spreadColor(fabsf(ms)); }
 //
 // Both fill the whole tile (640 x 232 big, 320 x 100 small) with as little text as possible.
 
-// The stroke graph of the Stroke screen. Big: acceleration over the stroke with the phase bands, the boat's speed
+// Stroke graph. Big: acceleration over the stroke with the phase bands, the boat's speed
 // below it and a time scale. Small: the acceleration only. The header has the drive and recovery time.
 void drawStrokeTile(M5Canvas& c, bool big, float rate) {
     const anatomy::Summary& s = anatomy::summary(rate);
@@ -4691,7 +4136,7 @@ void drawStrokeTile(M5Canvas& c, bool big, float rate) {
     }
     auto Yv = [&](float v) { return (int)lroundf(sB - (v - vLo) / (vHi - vLo) * (sB - sT)); };
 
-    // Phase bands, as on the Stroke screen; named when they are wide enough.
+    // Phase bands; named when they are wide enough.
     if (s.now.valid) {
         const float edge[7] = {fminf(s.bounds.catch0, 0.0f), 0.0f, s.bounds.catch1, s.bounds.finish,
                                 s.bounds.finishEnd, s.bounds.approach, s.bounds.interval};
@@ -5089,6 +4534,18 @@ void drawCrewControls(M5Canvas& c, const crewlive::Layout& rig, bool align, uint
             if (left + bw > 1272) left = 1272 - bw;
         }
         c.fillSmoothRoundRect(left, 4, bw, 78, 14, oarsetup::sideColor(side, ink));
+        if (side == oars::Side::Port && live.response != feedback::Response::Hidden) {
+            int mx = x < CX ? left + bw + 36 : left - 36;
+            if (live.response == feedback::Response::Steady) {
+                c.fillSmoothRoundRect(mx - 23, 37, 46, 12, 6, th->fg);
+            } else {
+                bool faster = live.response == feedback::Response::Faster;
+                int dy = faster ? -1 : 1;
+                uint16_t color = faster ? th->ok : th->caution;
+                c.fillTriangle(mx, 43 + dy*29, mx-26, 43 - dy*2, mx+26, 43 - dy*2, color);
+                c.fillRect(mx-9, faster ? 44 : 15, 18, 28, color);
+            }
+        }
         int textLeft = left + (bw - vw - 8 - uw) / 2;
         c.setTextColor(TFT_WHITE);
         c.setFont(&fonts::FreeSansBold18pt7b);
@@ -5252,6 +4709,110 @@ void drawCrewShell(M5Canvas& c, const crewlive::Layout& rig, const oars::View& v
     }
 }
 
+void drawConnection(const metrics::View& v) {
+    using feedback::State;
+    const auto& f = v.connection;
+    const auto o = oars::view();
+    const bool online = o.sensors && o.sensorsOnline >= (o.sensors == 8 ? 7 : o.sensors);
+    const bool ready = online && f.state == State::Ready && v.state != metrics::State::Stopped;
+    static Cache cache{};
+    char key[120];
+    snprintf(key, sizeof(key), "%d/%d/%d/%d/%d/%d/%d/%.1f/%.0f/%.1f/%.1f/%.1f/%.1f",
+             (int)v.state, o.sensors, o.sensorsOnline, (int)f.state, f.references, f.cue,
+             connectionDetails, v.split, v.rate, f.run, f.square, f.usualRun, f.usualSquare);
+    if (!changed(cache, key)) return;
+
+    M5Canvas& c = wifiC;
+    c.fillSprite(th->bg);
+    c.setTextDatum(middle_center);
+    c.setFont(&fonts::FreeSansBold18pt7b);
+    const uint16_t ink = th->bg == TFT_BLACK ? press::AQUA : press::INK;
+    auto label = [&](const char* text, int x, int y, uint16_t color, float size, int width) {
+        c.setTextSize(size);
+        int pixels = c.textWidth(text);
+        if (pixels > width) c.setTextSize(size * width / pixels);
+        c.setTextColor(color);
+        c.drawString(text, x, y);
+    };
+    char value[24];
+    for (auto side : {oars::Side::Port, oars::Side::Starboard}) {
+        bool split = side == oars::Side::Port;
+        int x = split ? 135 : W - 135;
+        c.fillSmoothRoundRect(x-122, 8, 244, 82, 15, oarsetup::sideColor(side, ink));
+        if (split) fmtSplit(value, sizeof(value), v.split);
+        else if (v.rate > 0) snprintf(value, sizeof(value), "%.0f spm", v.rate);
+        else strcpy(value, "-- spm");
+        label(value, x, 49, TFT_WHITE, 1.8f, 222);
+    }
+
+    if (!ready) {
+        label(i18n::pick("CATCH & CONNECTION", "INPIK & VERBINDING"), 640, 49, th->fg, 1.5f, 720);
+        const char* status = i18n::pick("ROW TO BEGIN", "BEGIN MET ROEIEN");
+        if (!o.sensors) status = i18n::pick("PAIR OARS", "KOPPEL RIEMEN");
+        else if (!online) status = i18n::pick("CHECK SENSORS", "CONTROLEER SENSOREN");
+        else if (v.state != metrics::State::Stopped) {
+            if (f.state == State::Learning) status = i18n::pick("LEARNING RHYTHM", "RITME LEREN");
+            if (f.state == State::Settle) status = i18n::pick("STEADY RATE", "HOUD TEMPO VAST");
+            if (f.state == State::NoTiming) status = i18n::pick("NO TIMING", "GEEN TIMING");
+        }
+        label(status, 640, 300, th->label, 2.2f, 1160);
+        if (online && f.state == State::Learning && v.state != metrics::State::Stopped) {
+            snprintf(value, sizeof(value), "%d / 12", f.references);
+            label(value, 640, 400, ink, 1.4f, 600);
+        }
+    } else {
+        const uint16_t blade = f.cue ? th->caution : th->fg;
+        if (f.cue) {
+            c.fillTriangle(276, 49, 314, 16, 314, 82, blade);
+            c.fillRect(313, 40, 35, 18, blade);
+            label(i18n::pick("SQUARE EARLIER", "EERDER DRAAIEN"), 680, 49, blade, 2, 620);
+        } else {
+            label(i18n::pick("HOLD RHYTHM", "HOUD RITME"), 640, 49, th->fg, 2, 728);
+        }
+        const char* usual = i18n::pick("USUAL", "GEWOON");
+        constexpr int mid = 785;
+        if (connectionDetails) {
+            label(i18n::pick("NOW", "NU"), 455, 152, th->label, 1, 260);
+            label(usual, 785, 152, th->label, 1, 260);
+            label("LATER +", 1115, 152, th->label, 1, 260);
+        } else {
+            c.fillSmoothRoundRect(mid-85, 111, 170, 423, 20, th->bg == TFT_BLACK ? 0x01A6 : 0xD7BE);
+            label(i18n::pick("EARLIER", "EERDER"), 423, 152, th->label, 1, 225);
+            label(usual, mid, 152, th->fg, 0.9f, 150);
+            label("LATER", 1147, 152, th->label, 1, 225);
+            c.fillRect(mid-2, 192, 4, 319, ink);
+        }
+        for (int row = 0; row < 2; ++row) {
+            int y = row ? 444 : 268;
+            uint16_t color = row ? blade : ink;
+            float current = row ? f.square : f.run;
+            float base = row ? f.usualSquare : f.usualRun;
+            // Square is measured BEFORE reversal, hull acceleration AFTER it.
+            float later = row ? base-current : current-base;
+            label(row ? i18n::pick("SQUARE", "DRAAIEN") : i18n::pick("BOAT RUN", "BOOTLOOP"),
+                  151, y, color, 1.4f, 269);
+            if (connectionDetails) {
+                snprintf(value, sizeof(value), "%.0f ms", current);
+                label(value, 455, y, color, 1.7f, 282);
+                snprintf(value, sizeof(value), "%.0f ms", base);
+                label(value, 785, y, th->label, 1.7f, 282);
+                snprintf(value, sizeof(value), "%+.0f ms", later);
+                label(value, 1115, y, color, 1.7f, 282);
+                continue;
+            }
+            c.fillSmoothRoundRect(315, y-6, 940, 12, 6, th->dim);
+            int x = mid + lroundf(8.5f * fmaxf(-48, fminf(48, later)));
+            if (!row) c.fillCircle(x, y, 49, color);
+            else {
+                c.fillTriangle(x-49, y, x, y-49, x+49, y, color);
+                c.fillTriangle(x-49, y, x, y+49, x+49, y, color);
+            }
+        }
+    }
+    c.setTextSize(1);
+    fb::push(c, 0, BAR_H);
+}
+
 void drawCrew() {
     using namespace crewlive;
     const auto v = oars::view();
@@ -5261,6 +4822,7 @@ void drawCrew() {
     h = h * 16777619u ^ (uint32_t)live.state;
     h = h * 16777619u ^ (uint32_t)lroundf(live.split * 10);
     h = h * 16777619u ^ (uint32_t)lroundf(live.rate);
+    h = h * 16777619u ^ (uint32_t)live.response;
     static uint32_t shown = 0;
     if (!forceRedraw && shown == h) return;
     shown = h;
@@ -5625,6 +5187,10 @@ bool backFromOverlay() {
         dismissRace();
         return true;
     }
+    if (screen == Screen::Connection) {
+        setScreen(screens().inCycle(connectionBack) ? connectionBack : Screen::Home);
+        return true;
+    }
     if (screen == Screen::OarSeats) {
         closeOarSeats();
         return true;
@@ -5676,6 +5242,10 @@ void goToScreen(Screen target) {
     if (race.open) dismissRace();
     for (int i = 0; i < 6 && screen == Screen::Targets; i++) closeTargets();
     for (int i = 0; i < 6 && screen == Screen::Segments; i++) closeSegments();
+    if (target == Screen::Connection && screen != target) {
+        connectionBack = screen;
+        connectionDetails = false;
+    }
     if (target == Screen::Settings && screen != Screen::Settings) settingsBack = screen;
     setScreen(target);
 }
@@ -5851,7 +5421,7 @@ void handleRemote(remote::Event e) {
             }
             break;
         case Event::DoubleLong: goToScreen(Screen::Home); break;
-        case Event::TripleLong: goToScreen(Screen::Stroke); break;
+        case Event::TripleLong: goToScreen(Screen::Crew); break;
         case Event::None: break;
     }
 }
@@ -5953,12 +5523,6 @@ void onTap(int x, int y) {
     if (y < BAR_H && x >= gpsX && x < gpsX + STATUS_W) {
         if (screen == Screen::Gps) closeGps();
         else openGps();
-        return;
-    }
-    // The language code in the top right of the coaching panel.
-    if ((screen == Screen::Efficiency || screen == Screen::Stroke) && y >= BAR_H && y < BAR_H + 56 &&
-        x >= EFF_CHART_W + EFF_PANEL_W - 100) {
-        cycleLang();
         return;
     }
     if (screen == Screen::Maps) {
@@ -6099,25 +5663,8 @@ void onTap(int x, int y) {
                     else sessionsui::reload();
                     forceRedraw = true;
                 }
-                else if (screen == Screen::Efficiency) {
-                    if (efficiency::strokeCount() > 0 && pending.confirm(previous, Action::ClearEfficiency, millis())) {
-                        efficiency::reset();
-                        showHint(i18n::tr(i18n::EfficiencyCleared));
-                        forceRedraw = true;
-                    }
-                } else if (screen == Screen::Stroke && x % BTN_W >= BTN_W / 2) {
-                    if (pending.confirm(previous, Action::ClearStroke, millis())) {
-                        anatomy::reset();
-                        showHint(i18n::tr(i18n::StrokeRefCleared));
-                        forceRedraw = true;
-                    }
-                } else if (screen == Screen::Stroke) {
-                    Settings& st = settings::get();
-                    st.crew = st.crew == 1 ? 2 : st.crew == 2 ? 4 : st.crew == 4 ? 8 : 1;
-                    settings::save();
-                    char msg[24];
-                    snprintf(msg, sizeof(msg), i18n::tr(i18n::CrewOf), st.crew);
-                    showHint(msg);
+                else if (screen == Screen::Connection) {
+                    connectionDetails = !connectionDetails;
                     forceRedraw = true;
                 } else if (screen == Screen::Crew) {
                     openCrewSensors();
@@ -6408,7 +5955,7 @@ void begin() {
     Serial.printf("[ui] display %d x %d\n", M5.Display.width(), M5.Display.height());
     M5.Touch.setHoldThresh(cfg::TOUCH_HOLD_MS);
 
-    for (M5Canvas* c : {&bigC, &smallC, &rowC, &plotC, &btnC, &setC, &setTabC, &mapC, &mapPipC, &effC, &effP}) {
+    for (M5Canvas* c : {&bigC, &smallC, &rowC, &plotC, &btnC, &setC, &setTabC, &mapC, &mapPipC}) {
         c->setColorDepth(16);
         c->setPsram(true);
     }
@@ -6424,8 +5971,6 @@ void begin() {
     wpHold = (uint8_t*)heap_caps_malloc(wpHoldBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!wpHold) wpHold = (uint8_t*)malloc(wpHoldBytes);
     mapPipC.createSprite(PIP_W, PIP_H);
-    effC.createSprite(EFF_CHART_W, EFF_H);
-    effP.createSprite(EFF_PANEL_W, EFF_H);
 
     camera::begin();
     mapview::begin();
@@ -6736,8 +6281,7 @@ void loop() {
         switch (screen) {
             case Screen::Home: drawMain(v); break;
             case Screen::Map: drawTopTiles(v); break;
-            case Screen::Efficiency: drawEfficiency(v); break;
-            case Screen::Stroke: drawStroke(v); break;
+            case Screen::Connection: drawConnection(v); break;
             case Screen::Crew: drawCrew(); break;
             case Screen::OarSeats: drawSeats(); break;
             case Screen::Plot: drawPlot(v); break;

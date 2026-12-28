@@ -169,7 +169,7 @@ EMSCRIPTEN_KEEPALIVE void demo_set_speed(int times) { speed = times < 1 ? 1 : ti
 
 EMSCRIPTEN_KEEPALIVE int demo_theme() { return settings::get().dayTheme ? 1 : 0; }
 
-// The language the tablet is showing: its Efficiency and Stroke screens have an EN/NL button of their own.
+// The current language of the tablet UI.
 EMSCRIPTEN_KEEPALIVE int demo_lang() { return settings::get().lang == (uint8_t)Lang::Nl ? 1 : 0; }
 
 // 1 once the tablet's menu asked to restart or power off; the page then starts a fresh tablet.

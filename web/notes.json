@@ -1,13 +1,15 @@
 {
   "version": "dev",
   "en": [
-    "Live Crew and Oars now draw the blades the right way at the catch and the finish.",
-    "Sculling with a sensor on one side only now mirrors that oar on the other side.",
-    "Training results appear by themselves when a training ends."
+    "Live Oars shows speed changes beside the split when rate and heading are steady.",
+    "In Advanced mode, open Experimental in the pull-down menu to try Catch & Connection.",
+    "The Efficiency and Stroke pages are gone. The optional Home stroke graph remains.",
+    "A triple long press on the remote opens Crew when available."
   ],
   "nl": [
-    "Live ploeg en Riemen tekenen de bladen nu goed bij de inpik en de uitpik.",
-    "Bij scullen met een sensor aan een kant wordt die riem aan de andere kant gespiegeld.",
-    "Trainingsresultaten verschijnen vanzelf als een training klaar is."
+    "Bij gelijk tempo en koers toont Live ploeg naast de split of je sneller of trager vaart.",
+    "Open in de uitgebreide modus Experimenteel via het uitklapmenu voor Inpik & verbinding.",
+    "De pagina's Efficientie en Slag vervallen. De optionele slaggrafiek op Home blijft.",
+    "Druk drie keer lang op de afstandsbediening om Ploeg te openen als die beschikbaar is."
   ]
 }

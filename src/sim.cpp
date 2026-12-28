@@ -12,7 +12,7 @@ constexpr float TILT_RAD = 35.0f * (float)M_PI / 180.0f;
 
 float noise(float amp) { return amp * ((rand() / (float)RAND_MAX) * 2.0f - 1.0f); }
 
-// Slow drifts, so a session contains both good strokes and ones the Stroke screen should flag.
+// Slow drifts, so a session contains both good strokes and ones with unusual timing.
 // +1 is the better end of each (sharper catch, stronger drive, later dip, cleaner release).
 float driveShape(double t) { return sinf((float)t / 17.0f); }
 float catchShape(double t) { return sinf((float)t / 23.0f); }
@@ -39,7 +39,7 @@ void accel(double t, float& ax, float& ay, float& az) {
     float tw = tau > period * 0.5f ? tau - period : tau;
 
     // Catch width, drive strength, release notch and the run-in to the next catch all drift,
-    // so the stroke screen has something to compare against the rower's own best.
+    // so stroke analysis can compare against the rower's own best.
     float catchSigma = 0.055f - 0.018f * catchShape(t);
     float driveGain = 1.0f + 0.22f * driveShape(t);
     float approachLead = 0.24f - 0.10f * approachShape(t);

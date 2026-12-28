@@ -102,14 +102,15 @@ Tap **START** to record, **LAP** to split, and **STOP** then **CONFIRM** to fini
 
 - **Home** — eight rearrangeable tiles (split, rate, distance, time, metres per stroke, heart rate, and more), with optional camera or map picture-in-picture.
 - **Map** — offline waterway maps, live track, targets, and segments you can race against.
-- **Efficiency** — metres per stroke against rate, recovery:drive rhythm, and a live coaching hint.
-- **Stroke** — your stroke broken into catch, drive, finish, run, and approach, compared with your best at that rate (English or Dutch).
-- **Crew** — live oar angles and catch/finish timing per seat with OpenRowCoach Oar Sensors.
+- **Crew (Live Oars)** — live oar angles and catch/finish timing per seat with OpenRowCoach Oar Sensors. During recording, the arrow beside split compares GPS speed over the last five strokes with the previous five. A green up arrow means at least 3% faster, an amber down arrow means at least 3% slower, and a dash means a smaller change. The indicator disappears when GPS data is missing, heading changes by more than 15°, or rate changes by more than 0.5 spm. Wind and current can also change your speed.
+- **Experimental** — in Advanced mode, pull down the menu and tap **Experimental** to open **Catch & Connection**. It stays outside the normal page cycle. **Back** returns to the previous rowing page.
 - **Training** — hands-free interval programs: build once, tap **ARM**, and row. OpenRowCoach counts you in, switches efforts, and stops the recording automatically.
 - **Sessions** — review, rename, upload, and clean up recordings on the card.
 - **Settings** — stroke detection, display, sensors, Wi-Fi, account, and system.
 
-A Shelly BLU button works as a handlebar remote (single click = next screen, long press = start/stop).
+On **Catch & Connection**, row at a steady rate with sensors that report blade rotation. The screen compares the last five strokes with 12–40 earlier strokes at a similar rate. The circle shows when the hull starts gaining speed after oar reversal. The diamond shows when the blades reach half-square before reversal. Right means later for both. **Details** shows milliseconds. **Square earlier** appears only when both events are at least 10 ms later than usual on four of five strokes each. Treat this as a prompt to experiment. The screen cannot measure blade force or tell whether the change improved efficiency.
+
+A Shelly BLU button works as a handlebar remote (single click = next screen, long press = start/stop, triple long press = Crew when available).
 
 <p align="center">
   <img src="shots/map_screen.png" alt="Map screen" width="49%">
