@@ -372,6 +372,19 @@ void begin() {
 #endif
 }
 
+#ifdef OPENROW_DEMO
+void demoFix(const DemoFix& f, bool jumped) {
+    if (!state.connected) setConnected(true, cfg::GPS_TARGET_BAUD);
+    if (jumped && haveAnchor) {
+        if (wasMoving) committed += TinyGPSPlus::distanceBetween(anchorLat, anchorLon, state.lat, state.lon);
+        anchorLat = f.lat;
+        anchorLon = f.lon;
+    }
+    publishFix(f.lat, f.lon, f.speed, f.course, f.hdop, f.sats, true, true, f.year, f.month, f.day, f.hour,
+               f.minute, f.second);
+}
+#endif
+
 Snapshot get() {
     portENTER_CRITICAL(&mux);
     Snapshot s = state;

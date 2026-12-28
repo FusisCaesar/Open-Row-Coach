@@ -12,6 +12,7 @@
 #include "map_data.h"
 #include "metrics.h"
 #include "oars.h"
+#include "replay.h"
 #include "rtclock.h"
 #include "settings.h"
 #include "startup_ui.h"
@@ -76,6 +77,7 @@ void tick() {
     }
     touchUs += TICK_MS * 1000ull / (uint32_t)speed;
     M5.Touch.feed((uint32_t)(touchUs / 1000), current.down, current.x, current.y);
+    demo::replayTick();
     rtclock::update();
     metrics::update();
     training::session::update();
@@ -102,7 +104,7 @@ EMSCRIPTEN_KEEPALIVE int demo_init() {
     settings::get().pipMode = 2;  // Home shows the map in its corner; PIP cycles it off
     applyPrefs();
     mapdata::begin();  // finds /map/tromp.rmap, which the build bundles in place of the SD card
-    oars::begin();
+    demo::replayBegin();
     ui::splash();
     ui::begin();
     bootMs = millis();

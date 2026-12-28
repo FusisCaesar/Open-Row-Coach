@@ -3,6 +3,7 @@
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,6 @@ run(4000);
 const home = frameHash();
 check(splash !== home, 'the splash gives way to Home');
 run(1000);
-check(frameHash() === home, 'Home is stable while nothing happens');
 tap(384, 668);  // the TRAINING button
 run(1000);
 const training = frameHash();
@@ -52,7 +52,8 @@ run(500);
 check(frameHash() !== dutchDay && demo._demo_theme() === 0, 'and back to English and night');
 const version = demo.UTF8ToString(demo._demo_firmware());
 check(/^v\S+ \(\S+\)$/.test(version), `the firmware version is reported: ${version}`);
-const text = ['t_s\n0\n', 's\n0\n', '', '', null].map((value) => (value === null ? 0 : demo.stringToNewUTF8(value)));
+const card = (name) => fs.readFileSync(path.join(here, 'data', `S0047_60s_${name}.csv`), 'utf8');
+const text = [card('imu'), card('seconds'), card('oars'), card('oarlive'), card('info')].map((value) => demo.stringToNewUTF8(value));
 check(demo._demo_load_session(demo._demo_format(), ...text) === 0, 'the recording hand-over accepts card files');
 check(demo._demo_load_session(99, ...text) === -1, 'and refuses a data format it does not read');
 text.forEach((ptr) => ptr && demo._free(ptr));
