@@ -1223,6 +1223,18 @@ firmware picks up the new map without a reboot. Uploads are refused while a
 session is recording. Map data is
 (c) OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
 
+If `overpass-api.de` is unreachable, pass another Overpass server with `--overpass-url`
+(or set `OVERPASS_URL`), for example `https://maps.mail.ru/osm/tools/overpass/api/interpreter`.
+`--meta maps\tromp.rmap.json` writes a sidecar with the extent, size and OpenStreetMap
+attribution for anything that bundles the map without the Map screen.
+
+`maps/tromp.rmap` covers the same area as the Tromp library entry (52.2157 to 52.2533 N,
+5.0324 to 5.1465 E, about 290 KB). It is the map for the web demo, which bundles it
+as `/map/tromp.rmap` together with `maps/tromp.rmap.json`. The Map screen draws
+"(c) OpenStreetMap" in its bottom-right corner next to the zoom buttons.
+`tests/host_render/build_map.sh maps/tromp.rmap track.csv out.png` draws that screen on a
+PC from a map and a `elapsed_s,utc,lat,lon` track CSV.
+
 ## On-water validation against an NK SpeedCoach
 
 1. Mount OpenRowCoach next to the SpeedCoach. Check **Raw IMU logging** is ON in Settings.
