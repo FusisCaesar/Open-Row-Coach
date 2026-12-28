@@ -30,6 +30,7 @@ void leaveStartup();
 bool startupOpen();
 bool startupScrollable();
 bool startupCleaning();
+void stepStartupCleanup();
 void drawStartup(bool force);
 void tapStartup(int x, int y);
 void dragStartupStart(int x, int y);

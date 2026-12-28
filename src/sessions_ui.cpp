@@ -1447,9 +1447,12 @@ bool startupOpen() { return startupHost && (bulkOpen || cleanupOpen || cleaning)
 bool startupScrollable() { return startupHost && bulkOpen; }
 bool startupCleaning() { return startupHost && cleaning; }
 
+void stepStartupCleanup() {
+    if (startupHost) stepCleanup();
+}
+
 void drawStartup(bool force) {
     if (!startupHost) return;
-    stepCleanup();
     uint32_t sig = signature();
     if (!force && !dirty && sig == lastSig) return;
     if (!force && millis() - lastDraw < FRAME_MS) return;

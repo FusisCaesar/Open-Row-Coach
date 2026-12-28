@@ -123,12 +123,13 @@ sensor updates. Do not distribute a development build as the USB bootstrap.
 
 ### Tablet status and firmware recovery
 
-The header shows GPS, Bluetooth, Wi-Fi, heart rate, the remote button and battery,
-including during setup. **Listen** means the tablet is listening for the saved
-button's broadcasts, not that it has a connection to the button. While Wi-Fi
-owns the radio, the tablet pauses scanning and disconnects heart rate without
-forgetting the sensor. Close the Wi-Fi or map download screen to resume BLE;
-background transfers release Wi-Fi automatically. Do downloads before rowing.
+The header shows heart rate, GPS, Bluetooth, Wi-Fi and battery, from left to
+right on the right side, including during setup. The heart-rate icon appears only
+while a sensor is connected. GPS stays gray until there is a fix, and Wi-Fi stays
+gray until it is connected; both turn black once they are active. While Wi-Fi owns the radio, the tablet pauses scanning
+and disconnects heart rate without forgetting the sensor. Close the Wi-Fi or map
+download screen to resume BLE; background transfers release Wi-Fi automatically.
+Do downloads before rowing.
 
 Under **Settings → System**, **Check** looks for newer firmware. When an update
 is available, the tablet lists what changed in that release before **INSTALL**.
@@ -250,11 +251,10 @@ Laps are stored in `_laps.csv` and become laps in the TCX export.
   simulation build.
 - **Centre:** a lap banner, a race notice, or a short hint (for example after
   pairing). Empty while idle with a GPS fix.
-- **Right:** GPS, Bluetooth, Wi-Fi, heart rate, Shelly button and battery icons.
-  GPS shows `Off` / `Uit`, `Search` / `Zoeken`, or the satellite count once satellites
-  are in view. Tap the GPS icon to open diagnostics. Settings → Sensors has the
-  same **OPEN** button. Battery shows the charge percentage, or `USB` when
-  OpenRowCoach is on USB power with no pack attached.
+- **Right:** icons, from the right: battery, Wi-Fi, Bluetooth, GPS, and heart
+  rate when a sensor is connected. GPS is gray until there is a fix. Wi-Fi is
+  gray until it is connected. Tap the GPS pin to open diagnostics. Settings →
+  Sensors has the same **OPEN** button. The battery icon shows the charge fill.
 
 Dates and times on screen are local (`cfg::TIMEZONE`, Amsterdam by default). Log
 files are UTC. The battery-backed clock is set from internet time whenever Wi-Fi
@@ -369,8 +369,8 @@ which you can pair another. A hint at the top confirms the name, or that none
 was found.
 
 Heart rate is a tile you can put anywhere (it starts in the bottom row). The
-heart-rate icon in the top bar shows the live bpm, or the pairing / scanning
-state. The lap banner and session review add average and maximum heart rate.
+heart-rate icon in the top bar appears only while the sensor is connected. The
+lap banner and session review add average and maximum heart rate.
 
 A chest strap reads much more reliably than a watch while rowing: grip tension
 and wrist flexion make optical wrist readings lag or drop out at high rates.
@@ -850,7 +850,8 @@ The saved network, or **No network saved**. **FORGET** drops it. Below that,
 the access points in range (2.4 GHz), strongest first, with signal level and
 `open` or `lock`. Tap a locked network and type the password on the on-screen
 keyboard (**SYM** for symbols). Tap the saved network to join it again without
-retyping. **RESCAN** looks again. The Wi-Fi icon in the top bar shows `OK` once it is connected.
+retyping. **RESCAN** looks again. The Wi-Fi icon in the top bar turns black once
+it is connected.
 Wi-Fi still turns off when you leave Settings, except while the Maps screen is
 open.
 
