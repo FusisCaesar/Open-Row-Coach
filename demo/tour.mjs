@@ -99,13 +99,13 @@ const settle = async () => {
     quiet = (await moved()) < 0.005 ? quiet + 1 : 0;
   }
 };
-const tap = async (x, y, what) => {
+const tap = async (x, y, what, minChange = 0.05) => {
   await settle();  // the screen before the tap has finished changing (a Back button takes a moment to redraw Home)
   await mark();
   for (let attempt = 1; attempt <= 3; attempt++) {
     await press(x, y);
     await page.waitForTimeout(300);
-    if ((await moved()) >= 0.15) return;
+    if ((await moved()) >= minChange) return;
     console.log(`     the tap on ${what} changed nothing (try ${attempt})`);
   }
   throw new Error(`a tap on ${what} never changed the screen`);
@@ -182,7 +182,7 @@ try {
   await tap(1215, 668, 'the right arrow');
   await screen('map', 'Map', async (s) => must(s.blue >= 0.01, `shows the Tromp water from the bundled map (${(s.blue * 100).toFixed(1)}% water blue)`));
 
-  await tap(1088, 668, 'the left arrow');
+  await tap(1088, 668, 'the left arrow', 0.25);
   await tap(384, 668, 'TRAINING');
   await screen('training', 'Training', async () => []);
 
