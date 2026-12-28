@@ -1,13 +1,13 @@
 {
   "version": "dev",
   "en": [
-    "Startup cleanup keeps going until the chosen sessions are removed.",
-    "The top bar uses plain icons and hides heart rate until a sensor connects.",
-    "GPS and Wi-Fi stay gray until there is a fix or a connection."
+    "Live Crew and Oars now draw the blades the right way at the catch and the finish.",
+    "Sculling with a sensor on one side only now mirrors that oar on the other side.",
+    "Training results appear by themselves when a training ends."
   ],
   "nl": [
-    "Opruimen bij opstarten gaat door tot de gekozen sessies weg zijn.",
-    "De bovenbalk toont eenvoudige pictogrammen en verbergt hartslag zonder sensor.",
-    "GPS en Wi-Fi blijven grijs tot er een fix of verbinding is."
+    "Live ploeg en Riemen tekenen de bladen nu goed bij de inpik en de uitpik.",
+    "Bij scullen met een sensor aan een kant wordt die riem aan de andere kant gespiegeld.",
+    "Trainingsresultaten verschijnen vanzelf als een training klaar is."
   ]
 }
