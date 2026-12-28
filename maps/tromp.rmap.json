@@ -1,0 +1,25 @@
+{
+  "name": "Tromp",
+  "file": "tromp.rmap",
+  "bytes": 292385,
+  "bbox": {
+    "south": 52.215739,
+    "west": 5.03235,
+    "north": 52.25327,
+    "east": 5.146505
+  },
+  "features": {
+    "water_area": 855,
+    "water_line": 552,
+    "bridge": 402,
+    "lock": 9,
+    "weir": 29,
+    "pier": 125,
+    "club": 14
+  },
+  "source": "OpenStreetMap via the Overpass API",
+  "attribution": "© OpenStreetMap contributors",
+  "license": "ODbL 1.0",
+  "license_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "copyright_url": "https://www.openstreetmap.org/copyright"
+}
