@@ -105,7 +105,7 @@ const tap = async (x, y, what) => {
   for (let attempt = 1; attempt <= 3; attempt++) {
     await press(x, y);
     await page.waitForTimeout(300);
-    if ((await moved()) >= 0.05) return;
+    if ((await moved()) >= 0.15) return;
     console.log(`     the tap on ${what} changed nothing (try ${attempt})`);
   }
   throw new Error(`a tap on ${what} never changed the screen`);
