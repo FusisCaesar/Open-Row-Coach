@@ -164,8 +164,8 @@ let crashed = null;
 try {
   await page.goto(url);
   await page.waitForSelector('#screen[data-ready="true"]', { timeout: 60000 });
-  // The splash gives way to Home after a few seconds of the tablet's own clock.
-  await page.waitForFunction('OpenRowCoachDemo.module && OpenRowCoachDemo.module._demo_millis() > 6000', null, { timeout: 60000 });
+  // The splash lasts 1.5 s of tablet time after boot (which already starts past 58 s from the settle pass).
+  await waitTablet(2500);
   const version = (await page.locator('#firmware').textContent()).trim();
   console.log(`player shows: ${version}`);
   if (args['expect-version']) {
