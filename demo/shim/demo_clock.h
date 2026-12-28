@@ -6,6 +6,11 @@
 namespace demo {
 uint64_t nowUs();
 void advanceUs(uint64_t us);
+
+// The page asks for a picture after a few passes of the firmware loop. Only the last pass is seen, and the
+// page's own time is up to one pass further: the oars are drawn there, so they move evenly.
+inline bool lastPass = true;
+inline int leadMs = 0;
 }  // namespace demo
 
 namespace demo {

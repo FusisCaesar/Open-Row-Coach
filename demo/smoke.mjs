@@ -52,7 +52,7 @@ run(500);
 check(frameHash() !== dutchDay && demo._demo_theme() === 0, 'and back to English and night');
 const version = demo.UTF8ToString(demo._demo_firmware());
 check(/^v\S+ \(\S+\)$/.test(version), `the firmware version is reported: ${version}`);
-const card = (name) => fs.readFileSync(path.join(here, 'data', `S0047_60s_${name}.csv`), 'utf8');
+const card = (name) => fs.readFileSync(path.join(here, 'data', `S0063_60s_${name}.csv`), 'utf8');
 const text = [card('imu'), card('seconds'), card('oars'), card('oarlive'), card('info')].map((value) => demo.stringToNewUTF8(value));
 check(demo._demo_load_session(demo._demo_format(), ...text) === 0, 'the recording hand-over accepts card files');
 check(demo._demo_load_session(99, ...text) === -1, 'and refuses a data format it does not read');

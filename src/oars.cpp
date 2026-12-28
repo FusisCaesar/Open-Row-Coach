@@ -1026,10 +1026,19 @@ void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* pa
 }
 
 #ifdef OPENROWCOACH_DEMO
-void demoPair(int seat, uint16_t id) {
+void demoCrew(const Assignments& crew) {
     Lock lock;
-    Assignments next = fleet.current();
-    if (next.assign(seat, Side::Single, id) >= 0) saveMapping(next, seat);
+    Fleet next;
+    next.importLegacy(crew);  // also picks the boat: eight sculls on four seats are a quad
+    saveFleet(next);
+}
+
+void demoShow(uint16_t id, float angleDeg, float featherDeg) {
+    Lock lock;
+    int k = fleet.current().find(id);
+    if (k < 0 || !online(sensors[k], millis())) return;
+    sensors[k].angle = angleDeg;
+    sensors[k].feather = featherDeg;
 }
 
 void demoIngest2(uint16_t id, const oarproto::Packet2& p, int rssi, int64_t recvUs) {

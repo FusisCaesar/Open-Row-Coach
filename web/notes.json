@@ -1,13 +1,13 @@
 {
   "version": "dev",
   "en": [
-    "The tablet shows what changed before an update and once after restart.",
-    "Startup upload uses the same session, team, boat and rower choices.",
-    "Startup cleanup can remove short sessions or sessions already uploaded."
+    "Startup cleanup keeps going until the chosen sessions are removed.",
+    "The top bar uses plain icons and hides heart rate until a sensor connects.",
+    "GPS and Wi-Fi stay gray until there is a fix or a connection."
   ],
   "nl": [
-    "De tablet toont wijzigingen voor een update en een keer na de herstart.",
-    "Upload bij opstarten gebruikt dezelfde sessie-, ploeg-, boot- en roeikeuze.",
-    "Opruimen bij opstarten verwijdert korte of al geuploade sessies."
+    "Opruimen bij opstarten gaat door tot de gekozen sessies weg zijn.",
+    "De bovenbalk toont eenvoudige pictogrammen en verbergt hartslag zonder sensor.",
+    "GPS en Wi-Fi blijven grijs tot er een fix of verbinding is."
   ]
 }

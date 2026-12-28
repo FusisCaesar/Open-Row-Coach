@@ -101,6 +101,7 @@ EMSCRIPTEN_KEEPALIVE int demo_init() {
     // Advanced tablet so the coaching and crew screens are there.
     settings::get().modeChosen = true;
     settings::get().advanced = true;
+    settings::get().crewBowUp = true;  // the crew as seen from above, rowing up the screen
     settings::get().pipMode = 2;  // Home shows the map in its corner; PIP cycles it off
     applyPrefs();
     mapdata::begin();  // finds /map/tromp.rmap, which the build bundles in place of the SD card
@@ -127,6 +128,8 @@ EMSCRIPTEN_KEEPALIVE void demo_step(int ms) {
     carry += ms;
     while (carry >= (int)TICK_MS) {
         carry -= TICK_MS;
+        demo::lastPass = carry < (int)TICK_MS;
+        demo::leadMs = demo::lastPass ? carry : 0;
         demo::advanceUs(TICK_MS * 1000ull);
         tick();
     }

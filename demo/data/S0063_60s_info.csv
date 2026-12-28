@@ -1,8 +1,9 @@
 key,value
 build,hardware
-session,47
+compiled,Dec 18 2026 18:02:26
+session,63
 start_t_s,0.000
-start_utc,2026-12-12T08:15:52Z
+start_utc,2026-12-19T10:44:05Z
 time_source,GPS
 imu_rate_hz,100
 threshold_k,1.80
@@ -19,5 +20,8 @@ bandpass_hz,0.10-3.00
 min_stroke_interval_s,1.00
 max_dip_duration_s,0.80
 finish_fraction,0.35
-gps_speed_delay_s,0.35
+gps_speed_delay_s,0.49
 gps_lag_auto,1
+hr_sensor,Venu 3
+heap_free_b_start,106720
+heap_largest_b_start,36852
