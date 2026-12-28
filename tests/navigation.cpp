@@ -25,10 +25,23 @@ constexpr Screen solo[] = {Screen::Home, Screen::Map, Screen::Efficiency, Screen
                            Screen::Plot, Screen::Sessions};
 constexpr Screen crew[] = {Screen::Home, Screen::Map, Screen::Efficiency, Screen::Stroke,
                            Screen::Crew, Screen::Plot, Screen::Sessions};
+#ifdef OPENROWCOACH_DEMO
+// The browser demo (demo/) leaves Sessions and Settings out of the overview and the arrows.
+constexpr bool demoMenu() {
+    Screen tiles[MAX_TILES]{};
+    int n = Screens{true, true}.menu(tiles);
+    for (int i = 0; i < n; ++i)
+        if (tiles[i] == Screen::Sessions || tiles[i] == Screen::Settings) return false;
+    return n == 7 && Screens{true, true}.step(Screen::Plot, 1) == Screen::Home;
+}
+static_assert(demoMenu());
+static_assert(!Screens{true, true}.enabled(Screen::Sessions) && !Screens{true, true}.enabled(Screen::Settings));
+#else
 static_assert(check({false, false}, standard, 3));
 static_assert(check({false, true}, standard, 3));
 static_assert(check({true, false}, solo, 6));
 static_assert(check({true, true}, crew, 7));
+#endif
 static_assert(!Screens{false, true}.enabled(Screen::Stroke));  // remote triple-long shortcut
 static_assert(Screens{true, false}.enabled(Screen::Stroke));
 

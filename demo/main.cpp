@@ -5,8 +5,11 @@
 #include <emscripten.h>
 
 #include <stdint.h>
+#include <stdio.h>
 
 #include "demo_clock.h"
+#include "i18n.h"
+#include "map_data.h"
 #include "metrics.h"
 #include "oars.h"
 #include "rtclock.h"
@@ -15,6 +18,13 @@
 #include "sysinfo.h"
 #include "training_session.h"
 #include "ui.h"
+
+#ifndef FW_VERSION
+#define FW_VERSION "0.0.0-dev"
+#endif
+#ifndef FW_BUILD
+#define FW_BUILD "nogit"
+#endif
 
 namespace {
 
@@ -34,6 +44,22 @@ Pointer current = {false, 0, 0};
 uint8_t* rgba = nullptr;
 bool ready = false;
 
+// Language and theme the page asks for; applied at start and whenever they change.
+int wantLang = 0;
+int wantDay = 0;
+
+void applyPrefs() {
+    Settings& s = settings::get();
+    s.lang = (uint8_t)(wantLang == 1 ? Lang::Nl : Lang::En);
+    s.dayTheme = wantDay != 0;
+    i18n::set((Lang)s.lang);
+}
+
+// Touch runs on the visitor's own time. At 4x a 100 ms click would last 400 ms of tablet time and count as a
+// long press, so the touch clock advances 1/speed as fast as the tablet's.
+int speed = 1;
+uint64_t touchUs = 0;
+
 uint32_t bootMs = 0;
 bool startupSkipped = false;
 
@@ -48,7 +74,8 @@ void tick() {
         current = queue[qTail];
         qTail = (qTail + 1) % QUEUE;
     }
-    M5.Touch.feed(millis(), current.down, current.x, current.y);
+    touchUs += TICK_MS * 1000ull / (uint32_t)speed;
+    M5.Touch.feed((uint32_t)(touchUs / 1000), current.down, current.x, current.y);
     rtclock::update();
     metrics::update();
     training::session::update();
@@ -72,6 +99,10 @@ EMSCRIPTEN_KEEPALIVE int demo_init() {
     // Advanced tablet so the coaching and crew screens are there.
     settings::get().modeChosen = true;
     settings::get().advanced = true;
+    settings::get().pipMode = 2;  // Home shows the map in its corner; PIP cycles it off
+    applyPrefs();
+    mapdata::begin();  // finds /map/tromp.rmap, which the build bundles in place of the SD card
+    oars::begin();
     ui::splash();
     ui::begin();
     bootMs = millis();
@@ -116,6 +147,33 @@ EMSCRIPTEN_KEEPALIVE const uint8_t* demo_frame() {
         dst += 4;
     }
     return rgba;
+}
+
+// Language (0 English, 1 Dutch) and theme (0 night, 1 day). May be called before demo_init.
+EMSCRIPTEN_KEEPALIVE void demo_prefs(int lang, int day) {
+    wantLang = lang;
+    wantDay = day;
+    if (!ready) return;
+    applyPrefs();
+    ui::refresh();
+}
+
+// The theme the tablet is showing: the menu's own theme button changes it too.
+// How many times faster than real time the page runs the tablet (1, 2 or 4).
+EMSCRIPTEN_KEEPALIVE void demo_set_speed(int times) { speed = times < 1 ? 1 : times > 8 ? 8 : times; }
+
+EMSCRIPTEN_KEEPALIVE int demo_theme() { return settings::get().dayTheme ? 1 : 0; }
+
+// The language the tablet is showing: its Efficiency and Stroke screens have an EN/NL button of their own.
+EMSCRIPTEN_KEEPALIVE int demo_lang() { return settings::get().lang == (uint8_t)Lang::Nl ? 1 : 0; }
+
+// 1 once the tablet's menu asked to restart or power off; the page then starts a fresh tablet.
+EMSCRIPTEN_KEEPALIVE int demo_restart_requested() { return demo::restartFlag ? 1 : 0; }
+
+EMSCRIPTEN_KEEPALIVE const char* demo_firmware() {
+    static char text[48];
+    snprintf(text, sizeof(text), "v%s (%s)", FW_VERSION, FW_BUILD);
+    return text;
 }
 
 EMSCRIPTEN_KEEPALIVE int demo_width() { return W; }

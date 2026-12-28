@@ -7,3 +7,9 @@ namespace demo {
 uint64_t nowUs();
 void advanceUs(uint64_t us);
 }  // namespace demo
+
+namespace demo {
+// "Restart" and "Power off" in the tablet's menu: the page starts a fresh tablet instead.
+inline bool restartFlag = false;
+inline void requestRestart() { restartFlag = true; }
+}  // namespace demo

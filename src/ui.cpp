@@ -6463,6 +6463,11 @@ void begin() {
     applySettings(false);
 }
 
+void refresh() {
+    applySettings(true);
+    forceRedraw = true;
+}
+
 void tap(int x, int y) {
     updateFeedback(x, y, false, true, false);
     onTap(x, y);
