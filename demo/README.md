@@ -94,10 +94,13 @@ It accepts messages only from `window.parent`, only when the embedding page's or
 or the referrer in Firefox) is `https://openrowcoach.com` or a local `http://localhost` / `http://127.0.0.1`
 server, and it posts only to that origin. Anywhere else the page just runs the tablet on its own.
 
-The recording's CSV files are written to `/session/` in the tablet's file system and `demo_load_session("/session")`
-is called. Until the recording input lands, `stubs/session_stub.cpp` accepts the call and does nothing; the real
-`demo_load_session` replaces it (the symbol is weak) and the stub file is then deleted.
+The page hands the recording's CSV files (`_imu`, `_seconds`, `_oars`, `_oarlive`, `_info`) to
+`demo_load_session(format, imu, seconds, oars, oarlive, info)`. Until the recording input lands,
+`stubs/session_stub.cpp` accepts format 1 and does nothing; the real `demo_load_session` replaces it (the symbol is
+weak) and the stub file is then deleted.
 
-Not done yet: feeding a recording through the IMU, GPS, heart rate and oar logic, scripted tours and CI. Until
-then the tablet has no strokes: Training can be chosen and armed but does not start rowing, and OARS stays off
-because no oar sensors are paired.
+Without a recording the tablet has no strokes: Training can be chosen and armed but does not start rowing, and OARS
+stays off because no oar sensors are paired. Not done yet: scripted tours and CI.
+
+`src/training_ui.cpp` redraws the Training screen when the view changes, so the results appear by themselves when
+a training ends; on the device that screen only redrew on a touch.
