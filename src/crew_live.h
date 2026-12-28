@@ -101,9 +101,11 @@ struct Layout {
     constexpr int bladeScale() const { return (length()+7)/14; }
     constexpr int hullHalf() const { return lock()/5 + 11; }
 
+    // From the lock to the blade. A positive angle is the handle towards the
+    // stern, as at the catch, so the blade is then towards the bow.
     Axis axis(oars::Side side, float degrees) const {
         const float a = sweepRadians(degrees);
-        return {direction(side)*cosf(a), stern*sinf(a)};
+        return {direction(side)*cosf(a), -stern*sinf(a)};
     }
 
     constexpr rowing::Shell hull() const {
@@ -126,8 +128,11 @@ struct Layout {
             for (int k = 0; k < (seat.sculling ? 2 : 1); ++k) {
                 auto side = seat.sculling ? (k ? oars::Side::Starboard : oars::Side::Port) : oars::Side::Single;
                 auto position = blade(i, side);
-                const auto& sensor = seat.sculling ? (k ? seat.starboard : seat.port)
-                                                   : static_cast<const oars::SensorView&>(seat);
+                const auto& own = seat.sculling ? (k ? seat.starboard : seat.port)
+                                                : static_cast<const oars::SensorView&>(seat);
+                const auto& sensor = (seat.sculling && !own.paired)
+                                         ? (k ? seat.port : seat.starboard)
+                                         : own;
                 if (!sensor.paired) continue;
                 int rel = x - (CX + direction(position)*lock());
                 if (!sensor.online) {

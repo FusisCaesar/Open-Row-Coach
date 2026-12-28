@@ -128,3 +128,19 @@ static_assert(distanceSq({1, 0}, 130, 0, 100) == 900);
 static_assert(hitButton(FLIP_X, FLIP_X, BUTTON_Y));
 static_assert(!hitButton(FLIP_X, FLIP_X + BUTTON_W, BUTTON_Y));
 static_assert(!hitButton(ALIGN_X, ALIGN_X, BUTTON_Y + BUTTON_H));
+
+// At the catch the hands are at the stern and the blade towards the bow, on both
+// sides and whichever end of the boat is up. At the finish it is the other way.
+int main() {
+    oars::View v{};
+    v.boat = 4;
+    for (bool bowUp : {false, true}) {
+        Layout rig(v, bowUp);
+        const int bow = rig.y(0) - rig.y(3);  // seat 1 is the bow
+        for (Side side : {Side::Port, Side::Starboard}) {
+            if (rig.axis(side, 50).y * bow <= 0 || rig.axis(side, -30).y * bow >= 0) return 1;
+            if (rig.axis(side, 50).x * rig.direction(side) <= 0) return 1;
+        }
+    }
+    return 0;
+}

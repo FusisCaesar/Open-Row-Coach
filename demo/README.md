@@ -30,7 +30,7 @@ file server will do: the build is single-threaded, so no COOP/COEP headers are n
 ```
 demo/
   main.cpp          WebAssembly entry: demo_init, demo_pointer, demo_step, demo_frame
-  data/             the bundled recording, S0047 (the files the tablet writes to its card), embedded in the wasm
+  data/             the bundled recording, S0063 (the files the tablet writes to its card), embedded in the wasm
   shim/             host versions of the platform headers (Arduino, M5Unified, FreeRTOS, Preferences, ...)
     m5_shim.cpp       virtual clock, touch, the single-threaded task stand-in
   stubs/            stand-ins for firmware modules that need hardware, a network or an SD card
@@ -38,7 +38,8 @@ demo/
   web/              the page: index.html (controls), demo.js (runs the tablet), embed.js (postMessage protocol)
   smoke.mjs         Node check used by `make test`: Home draws, takes a tap, language, theme, restart
   embed_test.mjs    Node check used by `make test`: the postMessage protocol
-  replay_check.mjs  Node check used by `make test`: the replay against the S0047 card files
+  replay_check.mjs  Node check used by `make test`: the replay against the S0063 card files
+  cut_recording.py  cuts a seamless loop for data/ out of a recording
   Makefile
 ```
 
@@ -116,21 +117,22 @@ rate), before the firmware modules read the sensors:
 | `_imu.csv` (accelerometer, gyroscope, GPS speed) | `imu::step()`, the body of the IMU task: stroke detector, speed fusion, live state |
 | `_imu.csv` GPS speed and `_seconds.csv` positions | `gps::demoFix()`, which calls `publishFix()`: a fix wherever the receiver's speed changed (10 Hz), the position interpolated between the seconds |
 | `_seconds.csv` heart rate | `hr::get()` of the demo |
-| `_oarlive.csv` and `_oars.csv` | `oars::demoIngest2()`, which calls `ingest2()`: version 2 packets of one stick per seat, with the strokes announced after each finish, as the sticks do |
+| `_oarlive.csv` and `_oars.csv` | `oars::demoIngest2()`, which calls `ingest2()`: version 2 packets of every stick, on the seat and side the files give (no `side` column: one single oar per seat), with the strokes announced after each finish, as the sticks do |
 | `_info.csv` | the start time of the recording (optional) |
 
-`_strokes.csv` and `_laps.csv` are not read; they are what the tablet computed from the rest, and
+`_strokes.csv` is not read; it is what the tablet computed from the rest, and
 `replay_check.mjs` compares the demo's own results with them.
 
 - **Before the first frame** the recording is played once with no screen, so the stroke detector has settled and
   the tiles and the oar screens have values. The recording itself starts at its beginning when the splash gives
   way to Home. `demo_set_settle(0)` (before `demo_init`) skips this and starts cold, as the tablet did.
-- **The loop.** The recording is 60 s. When it starts over the boat is put back at its start. The distance up to the
-  last fix is kept and the step back is not counted (`gps::demoFix(..., jumped)`), so the distance, the time and a
-  running Training go on. The detector sees the end of the recording followed by its start: one stroke interval
-  across the join is longer than the others (4.2 s against 3.1 s), so the rate reads about 17 spm for a few strokes.
-- **Seat 2.** Its raw angles are about -130 to -220 degrees where the other seats are around 0 to 90. The oar code
-  learns each stick's centre and the Crew screen draws it in line with the others; `replay_check.mjs` checks both.
+- **The loop.** S0063 is a race in a quad with a stick on all eight sculls. The bundled part is 57.93 s long and cut
+  by `cut_recording.py` in the recovery, where every oar is within 4 degrees of where it was at the start, so the
+  rowing goes on across the join. The boat is put back at its start. The distance up to the last fix is kept and the
+  step back is not counted (`gps::demoFix(..., jumped)`), so the distance, the time and a running Training go on.
+- **Even motion.** Packets arrive as recorded, about 20 a second with gaps. `showOars()` moves the drawn oars along
+  a curve through those readings, and the Crew screen is drawn once for every picture of the page. Strokes and
+  timing come from the packets only.
 
 ## C API (WebAssembly exports)
 
@@ -143,9 +145,9 @@ Strings are UTF-8 pointers in the wasm heap; `demo.ccall(name, "number", [...typ
 | `demo_error()` | the message of the last failure |
 | `demo_set_settle(passes)` | silent passes before a recording starts: 1 by default, 0 for a cold start |
 | `demo_metric(id)` | readings: 0 strokes, 1 average rate, 2 distance and 3 time of the Training or row, 4 heart rate, 5 position in the recording (s), 6 passes completed, 7 recording length (s), 8 and 9 boat latitude and longitude, 10 stroke rate now, 11 metres travelled since the start, 12 recording state (0 ready, 1 running, 2 stopped), 13 Training (0 none, 1 running, 2 finished), 14 what is left of its effort |
-| `demo_oar_metric(seat, id)` | 0 online, 1 strokes, 2 angle now, 3 angle drawn when the crew is lined up, 4 catch and 5 finish angle of the last stroke, 6 its arc, 7 its catch against the stroke seat (ms) |
+| `demo_oar_metric(seat, id)` | 0 online, 1 strokes, 2 angle now, 3 angle drawn when the crew is lined up, 4 catch and 5 finish angle of the last stroke, 6 its arc, 7 its catch against the stroke seat (ms), 8 a sculling seat, 9 and 10 port and starboard online, 11 and 12 their drawn angles |
 
-The bundled recording is `data/S0047_60s_*.csv` and is loaded by `demo_init()`, so the demo runs standalone. The
+The bundled recording is `data/S0063_60s_*.csv` and is loaded by `demo_init()`, so the demo runs standalone. The
 recording belongs to the analysis site; this is a copy for the standalone player.
 
 Not done yet: scripted tours and CI.

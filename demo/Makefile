@@ -100,7 +100,7 @@ test: all
 	$(NODE) replay_check.mjs $(OUT)/openrowcoach_demo.js
 
 serve: all
-	cd $(OUT) && python3 -m http.server 8000
+	python3 serve.py
 
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/dist

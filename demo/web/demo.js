@@ -117,12 +117,15 @@
   function run(mod, generation) {
     let last = performance.now();
     let restartAt = 0;
+    let owed = 0;  // tablet time not run yet: the tablet takes whole milliseconds
     const frame = (now) => {
       if (generation !== demo.generation) return;
       const dt = Math.min(now - last, MAX_STEP_MS);
       last = now;
-      const ms = demo.paused ? 0 : Math.round(dt * demo.speed);
-      mod._demo_step(ms > 0 ? ms : 0);
+      if (!demo.paused) owed += Math.max(0, dt) * demo.speed;
+      const ms = Math.floor(owed);
+      owed -= ms;
+      mod._demo_step(ms);
       draw(mod);
       if (mod._demo_restart_requested()) {
         if (!restartAt) restartAt = now + RESTART_DELAY_MS;

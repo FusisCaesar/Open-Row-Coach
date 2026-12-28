@@ -37,7 +37,7 @@ struct SensorView {
     int battery = -1;  // percent, -1 unknown
     bool zeroed = false;
     bool autoZero = false;  // zeroed by the stick itself rather than by hand
-    float angleDeg = 0;  // oar angle now, positive towards the stern
+    float angleDeg = 0;  // oar angle now, positive with the handle towards the stern (the catch)
     float fanDeg = 0;    // OpenRowCoach display only; raw when line-up is off
     float featherDeg = NAN;  // live roll of this blade: square 0, feathered 90
     bool aligned = false, localZero = false;
@@ -130,9 +130,11 @@ size_t describe(char* out, size_t n);
 void onAdvert(const uint8_t* addr, uint8_t addrType, int rssi, const uint8_t* payload, size_t len);
 
 #ifdef OPENROW_DEMO
-// The browser demo has no Bluetooth. It pairs one stick per seat as a sweep oar, then hands the packets of
-// its recording to the code that handles a received version 2 packet.
-void demoPair(int seat, uint16_t id);
+// The browser demo has no Bluetooth. It sets the sticks of its recording on their seats and sides, then hands
+// their packets to the code that handles a received version 2 packet. demoShow moves the drawn oar in between.
+struct Assignments;
+void demoCrew(const Assignments& crew);
+void demoShow(uint16_t id, float angleDeg, float featherDeg);
 void demoIngest2(uint16_t id, const oarproto::Packet2& p, int rssi, int64_t recvUs);
 #endif
 
