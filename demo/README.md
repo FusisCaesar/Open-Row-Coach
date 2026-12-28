@@ -16,7 +16,7 @@ PATH; built with 7.0.5) and Node 18+ for the smoke test.
 cd demo
 make deps     # once: clones M5GFX, M5Unified and TinyGPSPlus into build/deps
 make          # build/dist/{index.html,demo.js,openrowcoach_demo.js,openrowcoach_demo.wasm}
-make test     # runs the build in Node: Home draws, a tap on TRAINING changes the screen
+make test     # runs the build in Node: Home draws, a tap changes the screen, the recording matches its card files
 make serve    # http://localhost:8000/
 ```
 
@@ -30,11 +30,13 @@ file server will do: the build is single-threaded, so no COOP/COEP headers are n
 ```
 demo/
   main.cpp          WebAssembly entry: demo_init, demo_pointer, demo_step, demo_frame
+  data/             the bundled recording, S0047 (the files the tablet writes to its card), embedded in the wasm
   shim/             host versions of the platform headers (Arduino, M5Unified, FreeRTOS, Preferences, ...)
     m5_shim.cpp       virtual clock, touch, the single-threaded task stand-in
   stubs/            stand-ins for firmware modules that need hardware, a network or an SD card
   web/              index.html and demo.js: the page that runs it
-  smoke.mjs         Node check used by `make test`
+  smoke.mjs         Node check used by `make test`: Home draws and takes a tap
+  replay_check.mjs  Node check used by `make test`: the replay against the S0047 card files
   Makefile
 ```
 
@@ -59,7 +61,10 @@ demo/
 | FreeRTOS tasks, queues, mutexes, critical sections | `shim/freertos/`, single-threaded |
 | NVS (`Preferences`) | in memory, factory defaults on every load |
 | Display, PPA (`display_fb`) | canvas copy in `stubs/display_fb.cpp` |
-| IMU, GPS, heart rate, camera (`imu`, `gps`, `hr`, `camera`) | report nothing connected (`stubs/device.cpp`) |
+| IMU (`imu`) and GPS (`gps`) | the firmware's own `src/imu_stroke.cpp` and `src/gps_nav.cpp`, fed by `stubs/replay.cpp` |
+| Heart rate (`hr`) | always connected, reads the recording (`stubs/device.cpp`) |
+| Oar sticks (Bluetooth) | the firmware's own `src/oars.cpp`, fed packets by `stubs/replay.cpp` |
+| Camera (`camera`), I2C lock | report nothing connected (`stubs/device.cpp`) |
 | Real-time clock, system load | `stubs/device.cpp` |
 | Wi-Fi, account and Strava, OTA, map download and tiles, oar updater | offline (`stubs/network.cpp`) |
 | SD card: logger, recordings, review, maps, NVS backup | none; trainings are kept in memory (`stubs/storage.cpp`) |
@@ -72,4 +77,46 @@ When a firmware change adds a hardware or network dependency, the demo fails to 
 which symbol is missing. Add that call to the matching file in `stubs/`, or a header to `shim/`. A module
 that needs only portable code goes in `FIRMWARE`. Changes to `ui.cpp` itself should not be needed.
 
-Not done yet: feeding a recording through the IMU, GPS, heart rate and oar logic, a map, scripted tours and CI.
+## The recording
+
+`stubs/replay.cpp` plays a recording through the firmware's own code, one 10 ms loop pass at a time (the IMU
+rate), before the firmware modules read the sensors:
+
+| Recording file | Goes to |
+| --- | --- |
+| `_imu.csv` (accelerometer, gyroscope, GPS speed) | `imu::step()`, the body of the IMU task: stroke detector, speed fusion, live state |
+| `_imu.csv` GPS speed and `_seconds.csv` positions | `gps::demoFix()`, which calls `publishFix()`: a fix wherever the receiver's speed changed (10 Hz), the position interpolated between the seconds |
+| `_seconds.csv` heart rate | `hr::get()` of the demo |
+| `_oarlive.csv` and `_oars.csv` | `oars::demoIngest2()`, which calls `ingest2()`: version 2 packets of one stick per seat, with the strokes announced after each finish, as the sticks do |
+| `_info.csv` | the start time of the recording (optional) |
+
+`_strokes.csv` and `_laps.csv` are not read; they are what the tablet computed from the rest, and
+`replay_check.mjs` compares the demo's own results with them.
+
+- **Before the first frame** the recording is played once with no screen, so the stroke detector has settled and
+  the tiles and the oar screens have values. The recording itself starts at its beginning when the splash gives
+  way to Home. `demo_set_settle(0)` (before `demo_init`) skips this and starts cold, as the tablet did.
+- **The loop.** The recording is 60 s. When it starts over the boat is put back at its start. The distance up to the
+  last fix is kept and the step back is not counted (`gps::demoFix(..., jumped)`), so the distance, the time and a
+  running Training go on. The detector sees the end of the recording followed by its start: one stroke interval
+  across the join is longer than the others (4.2 s against 3.1 s), so the rate reads about 17 spm for a few strokes.
+- **Seat 2.** Its raw angles are about -130 to -220 degrees where the other seats are around 0 to 90. The oar code
+  learns each stick's centre and the Crew screen draws it in line with the others; `replay_check.mjs` checks both.
+
+## C API (WebAssembly exports)
+
+Strings are UTF-8 pointers in the wasm heap; `demo.ccall(name, "number", [...types], [...args])` with type `"string"` copies them for you.
+
+| Function | |
+| --- | --- |
+| `demo_format()` | the data format of the recording files this build reads: 1 (`docs/tablet-demo-protocol.md` of the analysis site) |
+| `demo_load_session(format, imu, seconds, oars, oarlive, info)` | replaces the recording with card files given as text: `_imu.csv`, `_seconds.csv`, `_oars.csv`, `_oarlive.csv`, `_info.csv`. `oars` and `oarlive` may be empty for a recording without sticks, `info` may be null. Plays it once with no screen and leaves it at its start. Returns 0, -1 for a format this build does not read, -2 for a file it cannot read; `demo_error()` says why. The firmware's state is kept (a running Training, the distance since the start), so load before starting one |
+| `demo_error()` | the message of the last failure |
+| `demo_set_settle(passes)` | silent passes before a recording starts: 1 by default, 0 for a cold start |
+| `demo_metric(id)` | readings: 0 strokes, 1 average rate, 2 distance and 3 time of the Training or row, 4 heart rate, 5 position in the recording (s), 6 passes completed, 7 recording length (s), 8 and 9 boat latitude and longitude, 10 stroke rate now, 11 metres travelled since the start, 12 recording state (0 ready, 1 running, 2 stopped), 13 Training (0 none, 1 running, 2 finished), 14 what is left of its effort |
+| `demo_oar_metric(seat, id)` | 0 online, 1 strokes, 2 angle now, 3 angle drawn when the crew is lined up, 4 catch and 5 finish angle of the last stroke, 6 its arc, 7 its catch against the stroke seat (ms) |
+
+The bundled recording is `data/S0047_60s_*.csv` and is loaded by `demo_init()`, so the demo runs standalone. The
+recording belongs to the analysis site; this is a copy for the standalone player.
+
+Not done yet: a map, scripted tours and CI.

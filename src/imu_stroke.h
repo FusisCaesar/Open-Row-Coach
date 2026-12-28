@@ -40,6 +40,10 @@ struct PlotPoint {
 };
 
 void begin(const StrokeParams& p, bool fusionEnabled);
+// One IMU sample (time in seconds, accelerometer in g, gyroscope in deg/s) through the detector, the speed
+// fusion and the live state: everything the IMU task does every 10 ms. The browser demo calls it with the
+// samples of a recording instead of the sensor.
+void step(double t, float ax, float ay, float az, float gx, float gy, float gz);
 void setParams(const StrokeParams& p);
 void setFusionEnabled(bool on);
 void setGpsSpeed(float speedMps, bool valid);
