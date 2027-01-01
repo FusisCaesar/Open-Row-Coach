@@ -21,7 +21,7 @@ enum class TileMetric : uint8_t {
     Dtt,      // metres to the selected target, or remaining along the selected segment
     Ttt,      // that distance at the current speed
     Finish,   // that distance at the average split
-    StrokeGraph,  // the stroke analysis graph (acceleration, speed, phases), see the Stroke screen
+    StrokeGraph,  // the stroke analysis graph (acceleration, speed, phases)
     Oars,         // oar angles and how far apart the seats are (oar sensors)
     Count
 };
@@ -46,9 +46,9 @@ struct Settings {
     uint8_t mapZoom;         // index into cfg::MAP_ZOOM_M
     uint8_t mapOrientation;  // mapview::HeadUp / BowUp / NorthUp
     float ratioShift;   // added to the rate-based recovery:drive target
-    uint8_t crew;       // 1, 2, 4 or 8; the Stroke screen's togetherness wording
+    uint8_t crew;       // 1, 2, 4 or 8; crew size for stroke analysis
     bool crewBowUp;     // live oars only; rowers face the stern by default
-    uint8_t lang;       // i18n::Lang; coaching text on Efficiency and Stroke
+    uint8_t lang;       // i18n::Lang; display language
     uint8_t tiles[TILE_SLOTS];  // metric shown in each Main-screen slot
 
     StrokeParams strokeParams() const {

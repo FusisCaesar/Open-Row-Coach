@@ -52,6 +52,7 @@ bool popStroke(StrokeEvent& ev);
 // The cycle cut for the stroke most recently popped, if it had a finish.
 bool popCycle(anatomy::Cycle& cycle);
 Live live();
+int transitionMs(int64_t reversalUs);  // 0 if the IMU window is unavailable
 
 // Copies the newest `n` plot points (oldest first); returns how many were copied.
 int copyPlot(PlotPoint* dst, int n);

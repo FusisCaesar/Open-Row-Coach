@@ -44,6 +44,7 @@ constexpr Box card(const oars::Boat& boat, Position pos) {
 }
 
 void show(Step s) {
+    if (s == Step::Details && step != Step::Remove) oarcontrolui::beginSeat();
     step = s;
     drawn = failed = false;
     press::touch.cancel();
@@ -325,6 +326,7 @@ struct Screen {
     }
     void details(const Entry& e, const oars::View& v) const {
         const auto& s = *e.sensor;
+        if (step == Step::Details && !radioBusy()) oarcontrolui::refreshSeat(s, e.side);
         auto control = oarctl::view(s.id);
         char buf[100];
         snprintf(buf, sizeof(buf), "%s   /   Sensor %04X", s.lid, s.id);
@@ -354,9 +356,11 @@ struct Screen {
              !control.capable ? i18n::pick("Ready to row. Update the stick by USB to enable controls.", "Klaar om te roeien. Werk de stick bij via USB voor bediening.") :
              control.linked ? i18n::pick("Ready to row. This Tab5 can also control the stick.", "Klaar om te roeien. Deze Tab5 kan de stick ook bedienen.") :
              i18n::pick("Ready to row. Link controls only if you want to change settings from the Tab5.", "Klaar om te roeien. Koppel voor beheer als je instellingen via de Tab5 wilt wijzigen."), 640, 282, p.label);
+        snprintf(buf, sizeof(buf), "Firmware   %s", control.version);
         text(!s.online ? i18n::pick("It will reconnect automatically. No need to add it again.", "De stick maakt automatisch verbinding. Je hoeft hem niet opnieuw toe te voegen.") :
              control.capable && !control.linked ? i18n::pick("Compare the codes on both screens before approving.", "Vergelijk de codes op beide schermen voordat je bevestigt.") :
-             control.linked ? i18n::pick("Use Refresh in Manage to read the current settings.", "Tik in Beheer op Ververs om de instellingen op te halen.") : "", 640, 335, p.label);
+             control.linked ? (control.busy ? i18n::pick("Reading stick...", "Stick uitlezen...")
+                 : control.known ? buf : control.message) : "", 640, 335, p.label);
         if (radioBusy()) text(i18n::pick("Waiting for startup checks to finish...", "Wachten op de opstartcontrole..."), RIGHT.cx(), RIGHT.cy(), p.label);
         else if (s.online && control.capable) button(RIGHT, control.linked ? i18n::pick("Manage", "Beheer") : i18n::pick("Link controls", "Koppel voor beheer"), true);
     }
@@ -381,6 +385,7 @@ void chooseBoat() {
     show(Step::Boats);
 }
 
+bool showingOverview() { return step == Step::Overview; }
 bool choosingBoat() { return step == Step::Boats || step == Step::Arrange; }
 
 bool back() {

@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include "board.h"
+#include "boat_feedback.h"
 #include "config.h"
 #include "fusion.h"
 #include "logger.h"
@@ -29,6 +30,13 @@ struct Packed {
 };
 anatomy::Cycle pendingCycle;
 bool pendingHas = false;
+
+// The blade page arrives after the drive. Retain the raw linear surge for
+// matching against the oar clock when the next boat stroke is processed.
+struct Surge { uint32_t us; float g; };
+constexpr int SURGES = 512;
+Surge surge[SURGES];
+unsigned surgeHead = 0, surgeCount = 0;
 
 Live liveState;
 StrokeParams pendingParams;
@@ -135,6 +143,8 @@ void step(double t, float ax, float ay, float az, float gx, float gy, float gz) 
 
     dsp::Vec3 ax3 = detector.axis(), g3 = detector.gravity();
     portENTER_CRITICAL(&mux);
+    surge[surgeHead++ % SURGES] = {(uint32_t)llround(t * 1e6), out.surgeLinear};
+    if (surgeCount < SURGES) ++surgeCount;
     liveState.rate = detector.rate(t);
     liveState.strokes = detector.strokeCount();
     liveState.lastCatch = detector.lastCatchTime();
@@ -165,6 +175,7 @@ void step(double t, float ax, float ay, float az, float gx, float gy, float gz) 
 }
 
 void begin(const StrokeParams& p, bool fusionOn) {
+    surgeHead = surgeCount = 0;
     detector.setParams(p);
     windowStart = board::nowUs();
     fusion.setCrossoverHz(cfg::FUSION_CROSSOVER_HZ);
@@ -203,6 +214,36 @@ bool popCycle(anatomy::Cycle& cycle) {
     pendingHas = false;
     cycle = pendingCycle;
     return cycle.ok;
+}
+
+int transitionMs(int64_t reversalUs) {
+    // Snapshot only the relevant half second. Microsecond differences
+    // are signed so a wrapping device clock still orders nearby samples.
+    uint32_t start = (uint32_t)reversalUs - 20000;
+    Surge window[56];
+    int n = 0;
+    portENTER_CRITICAL(&mux);
+    for (unsigned i = 0; i < surgeCount && n < 56; ++i) {
+        const auto& sample = surge[(surgeHead - 1 - i) % SURGES];
+        int32_t us = (int32_t)(sample.us - start);
+        if (us > 490000) continue;
+        window[n++] = sample;
+        if (us <= 0) break;
+    }
+    portEXIT_CRITICAL(&mux);
+    if (n < 2 || (int32_t)(window[n-1].us - start) > 0) return 0;
+    float samples[47];
+    int j = n-1;
+    for (int i = 0; i < 47; ++i) {
+        uint32_t target = start + i * 10000;
+        while (j > 0 && (int32_t)(window[j-1].us - target) < 0) --j;
+        if (j == 0) return 0;
+        uint32_t dt = window[j-1].us - window[j].us;
+        if (!dt || dt > 30000) return 0;
+        float frac = (float)(target - window[j].us) / dt;
+        samples[i] = window[j].g + frac * (window[j-1].g - window[j].g);
+    }
+    return feedback::transitionMs(samples);
 }
 
 Live live() {

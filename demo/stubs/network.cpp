@@ -163,6 +163,7 @@ bool busy() { return false; }
 bool installing() { return false; }
 bool blocksRecording() { return false; }
 bool request(uint16_t, Action, uint8_t) { return false; }
+bool refresh(const uint16_t*, int) { return false; }
 bool update(const uint16_t*, int) { return false; }
 void cancel() {}
 int code(uint16_t) { return 0; }

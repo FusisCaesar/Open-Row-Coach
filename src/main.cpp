@@ -20,6 +20,7 @@
 #include "segments.h"
 #include "settings.h"
 #include "startup_ui.h"
+#include "startup_touch.h"
 #include "sysinfo.h"
 #include "targets.h"
 #include "track.h"
@@ -30,6 +31,42 @@
 // The screens are drawn from loop(). The picture tiles on the Main screen (stroke graph, oars) draw deeper than the
 // default 8 KB allows (stack protection fault).
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
+namespace {
+// Only the sampler calls M5.update during startup. The main loop takes over
+// under the same I2C lock before the first normal rowing frame.
+bool sampling = false;
+StartupTouch<m5::touch_detail_t> touches;
+uint32_t samples = 0, longestPoll = 0, contacts = 0;
+
+void sampleStartup(void*) {
+    uint32_t last = millis();
+    for (;;) {
+        {
+            board::I2CLock lock;
+            if (!sampling) break;
+            M5.update();
+            auto point = M5.Touch.getDetail();
+            touches.sample(point);
+            uint32_t now = millis();
+            if (now - last > longestPoll) longestPoll = now - last;
+            last = now;
+            ++samples;
+            if (point.wasPressed()) ++contacts;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    vTaskDelete(nullptr);
+}
+}  // namespace
+
+m5::touch_detail_t startup::readTouch() {
+    board::I2CLock lock;
+    if (!sampling) return M5.Touch.getDetail();
+    auto point = touches.take();
+    if (touches.latest.wasPressed()) touches.latest.state = m5::touch_state_t::touch;
+    return point;
+}
 
 void setup() {
     auto c = M5.config();
@@ -76,6 +113,9 @@ void setup() {
     metrics::begin();
     ui::begin();
     ota::begin();
+    sampling = true;
+    if (xTaskCreatePinnedToCore(sampleStartup, "boot-touch", 4096, nullptr, 3, nullptr, 1) != pdPASS)
+        sampling = false;  // fall back to polling in loop()
 }
 
 static void printStatus() {
@@ -269,9 +309,29 @@ static void serialCommands() {
 }
 
 void loop() {
+    static uint32_t lastLoop = 0, lastReport = 0, longestLoop = 0;
+    uint32_t polls = 0, gap = 0, presses = 0;
     {
         board::I2CLock lock;
-        M5.update();
+        if (sampling) {
+            uint32_t now = millis();
+            if (lastLoop && now - lastLoop > longestLoop) longestLoop = now - lastLoop;
+            lastLoop = now;
+            if (!startup::active() || now - lastReport >= 2000) {
+                polls = samples;
+                gap = longestPoll;
+                presses = contacts;
+                samples = longestPoll = contacts = 0;
+                lastReport = now;
+            }
+            if (!startup::active()) sampling = false;
+        }
+        if (!sampling) M5.update();
+    }
+    if (polls) {
+        Serial.printf("[boot-touch] samples=%lu contacts=%lu maxPoll=%lums maxLoop=%lums\n",
+                      (unsigned long)polls, (unsigned long)presses, (unsigned long)gap, (unsigned long)longestLoop);
+        longestLoop = 0;
     }
     rtclock::update();
     metrics::update();

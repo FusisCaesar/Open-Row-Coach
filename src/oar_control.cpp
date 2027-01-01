@@ -114,6 +114,8 @@ bool queue(const uint16_t* ids, int n, Action action, uint8_t hz) {
     job.count = n;
     for (int i = 0; i < n; ++i) {
         auto& state = job.targets[i]->state;
+        // A failed status read must not leave an old build eligible for installation.
+        if (action == Action::Status) state.known = false;
         state.busy = true;
         state.failed = false;
         state.percent = 0;
@@ -327,6 +329,7 @@ bool installing() { return busy() && job.action == Action::Update; }
 bool blocksRecording() { return installing() || (busy() && job.action == Action::Shutdown); }
 
 bool request(uint16_t id, Action action, uint8_t hz) { return queue(&id, 1, action, hz); }
+bool refresh(const uint16_t* ids, int n) { return queue(ids, n, Action::Status, 0); }
 bool update(const uint16_t* ids, int n) { return queue(ids, n, Action::Update, 0); }
 
 void cancel() {

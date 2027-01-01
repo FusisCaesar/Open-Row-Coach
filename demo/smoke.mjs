@@ -15,9 +15,9 @@ const check = (ok, what) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
   if (!ok) process.exitCode = 1;
 };
-const frameHash = () => {
-  const ptr = demo._demo_frame();
-  const size = demo._demo_width() * demo._demo_height() * 4;
+const frameHash = (top = 0, bottom = demo._demo_height()) => {
+  const ptr = demo._demo_frame() + top * demo._demo_width() * 4;
+  const size = demo._demo_width() * (bottom - top) * 4;
   return createHash('sha1').update(demo.HEAPU8.subarray(ptr, ptr + size)).digest('hex');
 };
 const run = (ms) => { for (let t = 0; t < ms; t += 50) demo._demo_step(50); };
@@ -58,3 +58,12 @@ check(demo._demo_load_session(demo._demo_format(), ...text) === 0, 'the recordin
 check(demo._demo_load_session(99, ...text) === -1, 'and refuses a data format it does not read');
 text.forEach((ptr) => ptr && demo._free(ptr));
 check(demo._demo_restart_requested() === 0, 'no restart is pending');
+
+// Compare only the content header so live telemetry and the clock cannot mask a missed tap.
+tap(640, 668);  // Home -> Oars
+tap(896, 668);  // Sensors
+const sensors = frameHash(56, 136);
+tap(896, 668);  // Update, without opening a seat
+check(frameHash(56, 136) !== sensors, 'Update opens firmware from the sensor overview');
+tap(1152, 668);
+check(frameHash(56, 136) === sensors, 'Back from firmware returns directly to the sensor overview');

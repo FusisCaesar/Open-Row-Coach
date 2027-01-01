@@ -1427,8 +1427,7 @@ void enterStartup(const Palette& colors, bool uploadFirst) {
     cleanAsk = CleanAsk::None;
     cleanupOpen = !uploadFirst;
     bulkOpen = uploadFirst;
-    if (uploadFirst) cloud::checkSessions();
-    else if (cloud::isSignedIn() && !cloud::busy() && (net::connected() || net::hasStoredNetwork())) cloud::checkSessions();
+    // Startup already checked these sessions. Refresh remains available on demand.
     dirty = true;
 }
 

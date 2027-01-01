@@ -10,9 +10,12 @@ namespace startup {
 
 void splash(M5Canvas& canvas, const Palette& colors);
 bool active();
+bool homeRequested();
 bool wifi();
 void update(bool pressed);
 void draw(bool feedbackChanged);
+m5::touch_detail_t readTouch();
+bool pressNavigation(int x, int y);
 void tap(int x, int y);
 void dismiss();
 bool scrollable();

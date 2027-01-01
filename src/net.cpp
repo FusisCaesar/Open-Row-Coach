@@ -472,6 +472,12 @@ Transfer::~Transfer() {
 bool Transfer::ensureConnected(const std::atomic<bool>* cancelled) {
     if (!acquired || (cancelled && *cancelled)) return false;
     if (connected()) return true;
+    // Cold start of the hosted Wi-Fi driver can take seconds. The worker
+    // owns the radio lease and BLE is paused. Warm the station here before
+    // asking the UI loop to start the asynchronous scan/join.
+    if (st == State::Off && savedN && WiFi.getMode() == WIFI_OFF) {
+        if (!WiFi.mode(WIFI_STA) || (cancelled && *cancelled)) return false;
+    }
     joinRequested = true;
     uint32_t start = millis();
     uint32_t limit = CONNECT_TIMEOUT_MS * max(1, savedN) + 12000;

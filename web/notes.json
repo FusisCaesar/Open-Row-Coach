@@ -1,13 +1,17 @@
 {
   "version": "dev",
   "en": [
-    "Live Crew and Oars now draw the blades the right way at the catch and the finish.",
-    "Sculling with a sensor on one side only now mirrors that oar on the other side.",
-    "Training results appear by themselves when a training ends."
+    "New startup screen shows tablet and oar sensor updates before your sessions.",
+    "Startup buttons and Home respond much faster, also while checks are running.",
+    "Oar sensors: new UPDATE button and Refresh All to read every stick's version.",
+    "The seat screen reads the oar sensor version by itself.",
+    "Update your oar sensors too: press B on a stick to check its battery and charging."
   ],
   "nl": [
-    "Live ploeg en Riemen tekenen de bladen nu goed bij de inpik en de uitpik.",
-    "Bij scullen met een sensor aan een kant wordt die riem aan de andere kant gespiegeld.",
-    "Trainingsresultaten verschijnen vanzelf als een training klaar is."
+    "Nieuw startscherm toont updates van tablet en riemsensoren voor je sessies.",
+    "Knoppen bij het opstarten en Home reageren veel sneller, ook tijdens controles.",
+    "Riemsensoren: nieuwe knop UPDATE en alles vernieuwen om elke versie te lezen.",
+    "Het stoelscherm leest de versie van de riemsensor nu zelf uit.",
+    "Werk ook je riemsensoren bij: druk op B voor accu- en laadinformatie."
   ]
 }

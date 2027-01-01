@@ -6,7 +6,11 @@
 #include "palette.h"
 
 namespace oarcontrolui {
+// Share the automatic status read between seat details and its Manage button.
+void beginSeat();
+void refreshSeat(const oars::SensorView& sensor, oars::Side side);
 void open(int seat, oars::Side side, uint16_t id, bool linkNow = false);
+void openUpdates();  // Whole boat, without a selected seat.
 bool visible();
 bool locked();  // keep approval, confirmation and transfer screens in the foreground
 bool canBack();

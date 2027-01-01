@@ -10,6 +10,7 @@
 
 #include "arc_alignment.h"
 #include "board.h"
+#include "boat_feedback.h"
 #include "logger.h"
 #include "oar_boats.h"
 #include "oar_control.h"
@@ -40,7 +41,10 @@ struct Rec {
     int64_t catchUs = 0, finishUs = 0;  // stick clock until addStroke, then OpenRowCoach clock
     float catchDeg = 0, finishDeg = 0, recoveryS = 0;
     // The blade (version 2 sticks), NAN when unknown. See oartrack::Stroke.
-    float featherDeg = NAN, featherS = NAN, squareS = NAN, driveTiltDeg = NAN, recoveryTiltDeg = NAN;
+    float featherDeg = NAN, featherS = NAN, driveTiltDeg = NAN, recoveryTiltDeg = NAN;
+    // Keep the original integer timing. A round trip through float seconds
+    // can move a measurement just outside the inclusive 10 ms cue threshold.
+    int16_t squareMs = oarproto::NONE16;
     uint32_t seenMs = 0;
 };
 
@@ -400,7 +404,7 @@ void ingest2(int k, const oarproto::Packet2& p, int rssi, int64_t recvUs) {
             q.r.featherDeg = deciOrNan(p.angles.featherDeci);
             break;
         default:
-            q.r.squareS = msOrNan(p.blade.squareMs);
+            q.r.squareMs = p.blade.squareMs;
             q.r.featherS = msOrNan(p.blade.featherMs);
             q.r.driveTiltDeg = halfOrNan(p.blade.driveTiltHalf);
             q.r.recoveryTiltDeg = halfOrNan(p.blade.recoveryTiltHalf);
@@ -438,7 +442,7 @@ void logStroke(int k, const Sensor& s, const Rec& r, const Hist& h) {
     char feather[12] = "", featherMs[12] = "", squareMs[12] = "", driveTilt[12] = "", recTilt[12] = "";
     if (!isnan(r.featherDeg)) snprintf(feather, sizeof(feather), "%.1f", r.featherDeg);
     if (!isnan(r.featherS)) snprintf(featherMs, sizeof(featherMs), "%.0f", r.featherS * 1000.0f);
-    if (!isnan(r.squareS)) snprintf(squareMs, sizeof(squareMs), "%.0f", r.squareS * 1000.0f);
+    if (r.squareMs != oarproto::NONE16) snprintf(squareMs, sizeof(squareMs), "%d", r.squareMs);
     if (!isnan(r.driveTiltDeg)) snprintf(driveTilt, sizeof(driveTilt), "%.1f", r.driveTiltDeg);
     if (!isnan(r.recoveryTiltDeg)) snprintf(recTilt, sizeof(recTilt), "%.1f", r.recoveryTiltDeg);
     char line[240];
@@ -696,6 +700,37 @@ void update() {
     int ref = refIndex(nowMs);
     resolveStrokes(nowMs, ref);
     takeSpread(nowMs, ref);
+}
+
+CatchTiming catchTiming(int64_t hullUs) {
+    Lock lock;
+    CatchTiming out;
+    float offsets[MAX_SENSORS], square[MAX_SENSORS];
+    int paired = 0, n = 0, ns = 0;
+    const auto& mapping = fleet.current();
+    uint32_t now = millis();
+    out.roster = fleet.selected + 1;
+    for (int k = 0; k < MAX_SENSORS; ++k) {
+        const auto& slot = mapping.slots[k];
+        if (!slot.id) continue;
+        out.roster = (out.roster * 16777619u) ^ (slot.id * 16u + slot.seat * 2 + slot.starboard);
+        ++paired;
+        if (!online(sensors[k], now)) continue;
+        const Rec* match = nullptr;
+        for (const auto& r : sensors[k].ring) {
+            if (!r.used || llabs(r.catchUs - hullUs) >= 350000) continue;
+            if (match) return out; // ambiguous
+            match = &r;
+        }
+        if (!match) continue;
+        offsets[n++] = (float)(match->catchUs - hullUs);
+        int ms = match->squareMs;
+        if (ms >= -300 && ms <= 1000 && ms < lroundf(match->recoveryS * 1000)) square[ns++] = ms;
+    }
+    int need = paired == 8 ? 7 : paired;
+    if (need && n >= need) out.reversalUs = hullUs + (int64_t)feedback::median(offsets, n);
+    if (need && ns >= need) out.squareMs = feedback::median(square, ns);
+    return out;
 }
 
 View view(const BoatPlan* preview) {

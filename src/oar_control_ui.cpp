@@ -34,6 +34,7 @@ constexpr Button RATE[] = {{540, 242, 228}, {784, 242, 228}, {1028, 242, 228}};
 constexpr Button START{720, 332, 260}, STOP{996, 332, 260}, POWER{996, 422, 260};
 // Keep each confirmation clear of the button that opened it, even on a double tap.
 constexpr Button ABORT{224, 348, 392, 68}, APPROVE{664, 348, 392, 68};
+constexpr Button REFRESH_ALL{720, 86, 260, 56};
 constexpr Button DOWNLOAD{996, 86, 260, 56}, REVIEW{948, 482, 308}, INSTALL{24, 482, 308};
 Button rowButton(int i) { return {24 + (i%2)*624, 154 + (i/2)*79, 608, 72}; }
 
@@ -45,6 +46,10 @@ uint16_t id;
 bool drawn = false, approved = false, confirmable = false;
 const char* notice = nullptr;
 uint16_t selected[oars::MAX_SENSORS]{}, batch[oars::MAX_SENSORS]{};
+// Sweep and port share the first slot. Starboard has its own read per visit.
+uint16_t checkedSticks[2]{};
+uint16_t& checkedStick(Side blade) { return checkedSticks[blade == Side::Starboard]; }
+uint32_t retryAt = 0;
 char reviewedVersion[24]{};
 
 void show(Page next) {
@@ -76,7 +81,7 @@ struct Sensor {
         if (!online) return "Offline";
         if (!status.capable) return i18n::pick("Telemetry only - upgrade via USB", "Alleen telemetrie - update via USB");
         if (!status.linked) return i18n::pick("Link in Management", "Koppel in Beheer");
-        if (!status.known) return i18n::pick("Refresh in Management", "Ververs in Beheer");
+        if (!status.known) return status.failed ? status.message : i18n::pick("Tap Refresh all", "Tik op Alles verversen");
         if (status.calibration) return i18n::pick("Calibration build - USB only", "Kalibratie-versie - alleen USB");
         if (!status.ota) return i18n::pick("Incompatible firmware", "Niet-compatibele firmware");
         if (!cache.ready) return i18n::pick("No verified update on SD", "Geen geverifieerde update op SD");
@@ -94,6 +99,7 @@ struct Snapshot {
     metrics::View tab = metrics::view();
     bool recording = tab.state == metrics::State::Running || logger::sessionOpen();
     bool installing = oarctl::installing();
+    bool refreshing = !installing && oarctl::busy() && page == Page::Updates;
     bool idle = !installing && !cache.busy && !oarctl::busy();
     Sensor rows[oars::MAX_SENSORS];
     int count = 0, current = -1;
@@ -125,6 +131,13 @@ struct Snapshot {
         if (tab.battery == -1) return i18n::pick("Checking Tab5 battery", "Tab5-accu controleren");
         if (tab.battery != -2 && tab.battery < 25) return i18n::pick("Charge Tab5 to at least 25%", "Laad Tab5 op tot minstens 25%");
         return nullptr;
+    }
+    int refreshTargets(uint16_t* ids) const {
+        if (!idle || recording || net::transferring() || net::scanning() || net::setupActive()) return 0;
+        int n = 0;
+        for (int i = 0; i < count; ++i)
+            if (rows[i].ready()) ids[n++] = rows[i].id;
+        return n;
     }
     bool canDownload() const {
         return idle && !recording && logger::sdReady() && !net::transferring();
@@ -170,8 +183,8 @@ void drawControls(M5Canvas& c, const Palette& p, const Snapshot& f, const Sensor
          !s.online ? i18n::pick("Wake the stick and bring it near the Tab5.", "Wek de stick en houd hem bij de Tab5.")
          : !v.capable ? i18n::pick("Telemetry only. Install control firmware once via USB.",
                                    "Alleen telemetrie. Installeer eenmalig beheerfirmware via USB.")
-         : v.linked ? i18n::pick("Refresh to read current settings from the stick.",
-                                 "Ververs om de huidige instellingen van de stick te lezen.")
+         : v.linked ? i18n::pick("Settings are read automatically when connected.",
+                                 "Instellingen worden automatisch opgehaald bij verbinding.")
                     : i18n::pick("Link once. Compare the code on both screens.",
                                  "Koppel eenmalig. Vergelijk de code op beide schermen."));
     REFRESH.draw(c, p, i18n::pick("REFRESH", "VERVERS"), ready);
@@ -267,7 +280,10 @@ void drawRow(M5Canvas& c, const Palette& p, const Snapshot& f, int i) {
     text(c, b.x+330, b.y+20, 265, p.label, buf);
     const char* detail = reason ? reason : i18n::pick("Ready", "Klaar");
     uint16_t color = reason ? p.label : p.ok;
-    if (queued && (f.installing || v.failed || v.message[0])) {
+    if (v.busy && !f.installing) {
+        detail = v.message;
+        color = p.accent;
+    } else if (queued && (f.installing || v.failed || v.message[0])) {
         snprintf(buf, sizeof(buf), "%s%d%%  %s%s", !f.installing && !s.online ? "Offline   " : "",
                  v.percent, v.failed ? i18n::pick("Failed: ", "Mislukt: ") : "",
                  v.message[0] ? v.message : v.busy ? i18n::pick("Installing", "Installeren")
@@ -289,18 +305,26 @@ void drawUpdates(M5Canvas& c, const Palette& p, const Snapshot& f) {
              cache.ready ? cache.cached : i18n::pick("No verified package", "Geen geverifieerd pakket"),
              cache.available ? i18n::pick("Available", "Beschikbaar") : i18n::pick("Latest", "Nieuwste"),
              cache.version[0] ? cache.version : "--");
-    text(c, 24, 97, 950, p.fg, buf, true);
-    text(c, 24, 131, 950, p.label,
+    text(c, 24, 97, 680, p.fg, buf, true);
+    text(c, 24, 131, 680, p.label,
          cache.message[0] ? cache.message
                           : i18n::pick("Download on Wi-Fi once. Install on standard sticks offline.",
                                        "Download eenmalig via Wi-Fi. Installeer offline op standaard sticks."));
     snprintf(buf, sizeof(buf), "%d%%", cache.percent);
+    uint16_t targets[oars::MAX_SENSORS];
+    REFRESH_ALL.draw(c, p, i18n::pick("REFRESH ALL", "ALLES VERVERSEN"),
+                     page == Page::Updates && f.refreshTargets(targets) > 0);
     DOWNLOAD.draw(c, p, cache.busy ? buf : "DOWNLOAD", page == Page::Updates && f.canDownload());
     for (int i = 0; i < f.count; ++i) drawRow(c, p, f, i);
     uint16_t ids[oars::MAX_SENSORS];
     int n = f.queue(ids);
     const char* reason = f.blocked();
-    if (f.installing) {
+    if (f.refreshing) {
+        text(c, 24, 514, 900, p.accent,
+             i18n::pick("Reading firmware versions from linked sticks...",
+                        "Firmwareversies van gekoppelde sticks ophalen..."), true);
+        REVIEW.draw(c, p, i18n::pick("CANCEL QUEUE", "STOP WACHTRIJ"), true);
+    } else if (f.installing) {
         text(c, 24, 514, 900, p.accent,
              i18n::pick("Installing one at a time. Keep the Tab5 and sticks powered on.",
                         "Installeert een voor een. Laat de Tab5 en sticks aan staan."), true);
@@ -334,13 +358,26 @@ void drawUpdates(M5Canvas& c, const Palette& p, const Snapshot& f) {
 }
 
 void tapUpdates(int x, int y, const Snapshot& f) {
-    if (f.installing) {
+    if (f.installing || f.refreshing) {
         if (REVIEW.hit(x,y)) oarctl::cancel();
         return;
     }
     if (page == Page::Review && REVIEW.hit(x,y)) return show(Page::Updates);
     if (!f.idle) return;
     if (page == Page::Updates) {
+        if (REFRESH_ALL.hit(x,y)) {
+            uint16_t targets[oars::MAX_SENSORS];
+            int count = f.refreshTargets(targets);
+            if (!count) return;
+            if (!oarctl::refresh(targets, count)) {
+                notice = i18n::pick("Cannot refresh. Check Bluetooth and retry.",
+                                    "Verversen mislukt. Controleer Bluetooth en probeer opnieuw.");
+                return;
+            }
+            memset(batch, 0, sizeof(batch));
+            memset(selected, 0, sizeof(selected));
+            return;
+        }
         if (DOWNLOAD.hit(x,y) && f.canDownload()) {
             memset(selected, 0, sizeof(selected));
             oarcache::download();
@@ -377,12 +414,47 @@ void send(Action action, uint8_t hz = 0) {
     else {
         // Subsequent requests reuse this stick's message and progress fields.
         for (auto& target : batch) if (target == id) target = 0;
+        if (action == Action::Status) checkedStick(side) = id;
         if (action == Action::Link) show(Page::Link);
     }
 }
 }  // namespace
 
-bool visible() { return seat >= 0; }
+void beginSeat() {
+    checkedSticks[0] = checkedSticks[1] = 0;
+    retryAt = 0;
+}
+
+void refreshSeat(const oars::SensorView& sensor, Side blade) {
+    // A control connection can briefly interrupt the stick's advertisements.
+    if (oarctl::busy()) return;
+    auto& checked = checkedStick(blade);
+    if (!sensor.online) {
+        checked = 0;
+        return;
+    }
+    if (!sensor.id || sensor.id == checked) return;
+    if (retryAt && (int32_t)(millis() - retryAt) < 0) return;
+    auto status = oarctl::view(sensor.id);
+    if (!status.capable || !status.linked || metrics::view().state == metrics::State::Running ||
+        logger::sessionOpen()) return;
+    if (!oarctl::request(sensor.id, Action::Status)) {
+        retryAt = millis() + 1500;
+        return;
+    }
+    checked = sensor.id;
+    for (auto& target : batch) if (target == sensor.id) target = 0;
+}
+
+bool visible() { return seat >= 0 || page == Page::Updates || page == Page::Review; }
+
+void openUpdates() {
+    seat = -1;
+    id = 0;
+    memset(selected, 0, sizeof(selected));
+    show(Page::Updates);
+}
+
 bool locked() {
     return visible() && ((page != Page::Controls && page != Page::Updates) ||
                          oarctl::busy() || oarctl::installing() || oarcache::view().busy);
@@ -403,6 +475,7 @@ void close() {
 }
 void back() {
     if (!canBack()) return;
+    if (seat < 0 && page == Page::Updates) return close();
     if (page == Page::Link) oarctl::cancel();
     if (page == Page::Controls) {
         if (oarctl::busy()) oarctl::cancel();
@@ -413,6 +486,10 @@ void back() {
 void tap(int x, int y, const oars::View& sensors) {
     if (!drawn) return;
     Snapshot f(sensors);
+    if (seat < 0) {
+        notice = nullptr;
+        return tapUpdates(x, y, f);
+    }
     if (f.current < 0) return;
     const auto& s = f.rows[f.current];
     const auto& v = s.status;
@@ -454,7 +531,7 @@ void draw(M5Canvas& c, const Palette& p, const oars::View& sensors, bool compact
     Snapshot f(sensors);
     c.fillSprite(p.bg);
     c.setTextSize(1);
-    if (f.current < 0) {
+    if (seat >= 0 && f.current < 0) {
         drawn = confirmable = false;
         text(c, 24, 110, 1232, p.warn,
              i18n::pick("Seat assignment changed. Go back and select the stick again.",
@@ -462,10 +539,18 @@ void draw(M5Canvas& c, const Palette& p, const oars::View& sensors, bool compact
         if (page == Page::Link) back();
         return;
     }
-    if (page == Page::Link && !oarctl::busy() && oarctl::code(id) < 0) show(Page::Controls);
+    if (page == Page::Link && !oarctl::busy() && oarctl::code(id) < 0) {
+        if (f.rows[f.current].status.linked) checkedStick(side) = id; // Link already reads status.
+        show(Page::Controls);
+    }
+    if (page == Page::Controls) {
+        const auto& row = sensors.seat[seat];
+        refreshSeat(side == Side::Port ? row.port : side == Side::Starboard ? row.starboard : row, side);
+    }
     bool updates = page == Page::Updates || page == Page::Review;
     char title[72];
-    if (compactTitle) snprintf(title, sizeof(title), i18n::pick("%s  /  Seat %d  /  %04X", "%s  /  Plek %d  /  %04X"),
+    if (seat < 0) snprintf(title, sizeof(title), "%s", i18n::pick("OARS SENSORS", "RIEMSENSOREN"));
+    else if (compactTitle) snprintf(title, sizeof(title), i18n::pick("%s  /  Seat %d  /  %04X", "%s  /  Plek %d  /  %04X"),
                                updates ? "Firmware" : i18n::pick("Controls", "Bediening"), seat+1, id);
     else snprintf(title, sizeof(title), i18n::pick("%s   /   SEAT %d  %s   /   %04X", "%s   /   PLEK %d  %s   /   %04X"),
              updates ? "FIRMWARE" : i18n::pick("MANAGEMENT", "BEHEER"), seat+1, name(side), id);
@@ -474,7 +559,7 @@ void draw(M5Canvas& c, const Palette& p, const oars::View& sensors, bool compact
     c.setTextColor(p.fg);
     c.drawString(title, 24, 40);
     c.drawFastHLine(0, 79, 1280, p.dim);
-    if (page == Page::Controls || page == Page::Updates)
+    if (seat >= 0 && (page == Page::Controls || page == Page::Updates))
         SWITCH.draw(c, p, updates ? i18n::pick("CONTROLS", "BEDIENING") : "FIRMWARE", f.idle);
     if (updates) drawUpdates(c, p, f);
     else if (page == Page::Controls) drawControls(c, p, f, f.rows[f.current]);

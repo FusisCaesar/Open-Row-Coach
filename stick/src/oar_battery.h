@@ -20,6 +20,8 @@
 
 #include <algorithm>
 
+#include "oar_trend.h"
+
 namespace oarbat {
 
 struct Sample {
@@ -82,6 +84,10 @@ struct State {
     uint32_t lastSample = 0, lastMedian = 0, lastLog = 0;
     int mv = 0;
     int pct = 255;
+    int rawPct = 255;
+    bool valid = false;
+    int usbMin = 0;
+    Trend trend;
     bool usb = false;
     uint32_t count = 0;  // samples ever written to the log
     Sample cur[PER_CHUNK];
@@ -104,7 +110,9 @@ inline void readOnce() {
     State& st = s();
     int mv = (int)M5.Power.getBatteryVoltage();
     int vbus = (int)M5.Power.getVBUSVoltage();
-    if (mv < 2500 || mv > 4600) return;  // a failed read
+    st.valid = mv >= 2500 && mv <= 4600;
+    if (!st.valid) return;
+    if (vbus >= 4000 && (!st.usbMin || vbus < st.usbMin)) st.usbMin = vbus;
     st.ring[st.head] = (uint16_t)mv;
     st.usbRing[st.head] = vbus >= 4000;
     st.head = (st.head + 1) % WINDOW;
@@ -123,6 +131,7 @@ inline void evaluate() {
     st.mv = median(tmp, st.n);
     bool usb = usbVotes * 2 > st.n;
     st.usb = usb;
+    if (!usb) st.usbMin = 0;
     // On USB the charging current lifts the terminal voltage, so it is taken back down before the curve.
     // The lift tapers off as the cell fills (the charger cuts the current, and a full cell would otherwise
     // never read 100%), so it is scaled down over the last CHARGING_TAPER_MV.
@@ -136,11 +145,11 @@ inline void evaluate() {
         }
         adjusted = st.mv - lift;
     }
-    int raw = percentFromMv(adjusted);
+    st.rawPct = percentFromMv(adjusted);
     // Charging: follow the voltage. On battery the level only goes down, so a noisy reading never
     // makes it jump back up.
-    if (st.pct == 255 || usb) st.pct = raw;
-    else st.pct = std::min(raw, st.pct);
+    if (st.pct == 255 || usb) st.pct = st.rawPct;
+    else st.pct = std::min(st.rawPct, st.pct);
 }
 
 inline void chunkKey(uint32_t chunk, char* key) { snprintf(key, 8, "c%u", (unsigned)(chunk % CHUNKS)); }
@@ -175,6 +184,9 @@ inline void begin() {
 
 inline int percent() { return detail::s().pct; }  // 0..100, 255 while unknown
 inline int millivolts() { return detail::s().mv; }
+inline const Trend& trend() { return detail::s().trend; }
+inline int usbMinimum() { return detail::s().usbMin; }
+inline bool valid() { return detail::s().valid; }
 inline bool usb() { return detail::s().usb; }
 
 inline void update(uint32_t nowMs, bool screenOn, bool chargeMode = false) {
@@ -186,6 +198,7 @@ inline void update(uint32_t nowMs, bool screenOn, bool chargeMode = false) {
     if (nowMs - st.lastMedian >= 2000) {
         st.lastMedian = nowMs;
         detail::evaluate();
+        st.trend.add(nowMs, st.usb, st.valid ? st.mv : 0, st.rawPct);
     }
     if (nowMs - st.lastLog >= 60000 || (st.lastLog == 0 && nowMs > 15000)) {
         st.lastLog = nowMs ? nowMs : 1;

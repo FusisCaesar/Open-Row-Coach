@@ -7,6 +7,9 @@
 #include "keyboard.h"
 #include "net.h"
 #include "oar_cache.h"
+#include "oar_control.h"
+#include "oar_control_ui.h"
+#include "oar_setup.h"
 #include "ota.h"
 #include "ota_notes_ui.h"
 #include "press_feedback.h"
@@ -21,7 +24,6 @@ namespace {
 
 constexpr int Y = 56, MID = 640, KEYS = 92;
 constexpr int LEFT = 174, RIGHT = 654, WIDTH = 452, BUTTON_Y = 438, HEIGHT = 88;
-constexpr int MODE_W = 540, MODE_H = 134, MODE_Y = 204, MODE_LEFT = MID - MODE_W - 16, MODE_RIGHT = MID + 16;
 constexpr int SENSOR_Y = 469;
 constexpr uint16_t NAVY = 0x09eb, AQUA = 0x4e9c;
 Flow flow;
@@ -95,29 +97,28 @@ bool offerSessions() { return shortCount || (candidates && cloud::isSignedIn());
 // Only ask on startup when the account is signed in and not already linked on this device.
 bool offerStrava() { return cloud::isSignedIn() && !settings::get().stravaIgnored && !cloud::stravaInfo().linked; }
 
-// Fractional setTextSize skips or repeats bitmap rows. Render a single line
-// at native resolution, then average its pixels down to the requested size.
-void label(const char* text, int x, int y, uint16_t color, int maxWidth, int px, int background = -1) {
-    M5Canvas line(cv);
-    line.setColorDepth(16);
-    line.setFont(&fonts::DejaVu72);
-    int w = line.textWidth(text) + 12;
-    int h = line.fontHeight() + 6;
-    if (!line.createSprite(w, h)) {
-        cv->setFont(&fonts::FreeSans12pt7b);
-        cv->setTextDatum(middle_center);
-        cv->setTextColor(color);
-        cv->drawString(text, x, y);
-        return;
+// Draw into the existing canvas. Allocating and resampling a 72px sprite
+// per line made a countdown redraw take longer than the refresh interval.
+// Every surface is filled before its text, so the glyphs are drawn without a
+// background and repeated one pixel apart for weight.
+void label(const char* text, int x, int y, uint16_t color, int maxWidth, int px, bool bold = false) {
+    cv->setTextDatum(middle_center);
+    cv->setTextSize(1);
+    cv->setTextColor(color);
+    const auto* font = px >= 50 ? &fonts::DejaVu56 : px >= 32 ? &fonts::DejaVu40 :
+                       px >= 22 ? &fonts::DejaVu24 : &fonts::DejaVu18;
+    cv->setFont(font);
+    while (cv->textWidth(text) > maxWidth && font != &fonts::DejaVu18) {
+        font = font == &fonts::DejaVu56 ? &fonts::DejaVu40 :
+               font == &fonts::DejaVu40 ? &fonts::DejaVu24 : &fonts::DejaVu18;
+        cv->setFont(font);
     }
-    line.fillSprite(background < 0 ? pal.bg : (uint16_t)background);
-    line.setTextDatum(middle_center);
-    line.setTextColor(color);
-    line.drawString(text, w / 2, h / 2);
-    // Add a little weight to headings and buttons, leaving the helper text regular.
-    if (px >= 32) line.drawString(text, w / 2 + 2, h / 2);
-    float scale = fminf(px / 72.0f, (float)maxWidth / w);
-    line.pushRotateZoomWithAA(cv, x, y, 0, scale, scale);
+    // Headings and buttons are bold; running text only gets a single extra pixel.
+    const int extra = bold || px >= 32 ? 2 : px >= 22 ? 1 : 0;
+    const int width = cv->textWidth(text) + extra;
+    if (width > maxWidth) cv->setTextSize(float(maxWidth) / width);
+    for (int i = 0; i <= extra; ++i) cv->drawString(text, x - extra / 2 + i, y);
+    cv->setTextSize(1);
 }
 
 void button(int x, const char* text, bool primary, int y = BUTTON_Y) {
@@ -128,7 +129,7 @@ void button(int x, const char* text, bool primary, int y = BUTTON_Y) {
         fg = press::touch.held ? TFT_WHITE : press::INK;
     }
     cv->fillSmoothRoundRect(x, y, WIDTH, HEIGHT, 22, bg);
-    label(text, x + WIDTH / 2, y + HEIGHT / 2, fg, WIDTH - 36, 32, bg);
+    label(text, x + WIDTH / 2, y + HEIGHT / 2, fg, WIDTH - 36, 32, true);
     press::outline(*cv, x, y, WIDTH, HEIGHT, 22);
 }
 
@@ -190,11 +191,27 @@ void show(Page page) {
     }
 }
 
-// Every path out of the sessions step goes through here, so Strava setup is offered once per startup.
+// Explicit Home skips optional setup. Network transfers release the radio asynchronously.
+void sessionsHome() {
+    if (task == Task::Cleaning || sessionsui::startupCleaning()) return;
+    cloud::cancelCheck();
+    task = Task::Idle;
+    sessionsui::leaveStartup();
+    press::touch.cancel();
+    flow.home();
+    net::disconnect();
+}
+
+// Only automatic completion offers Strava.
 void finishSessions() {
     sessionsui::leaveStartup();
     if (offerStrava()) show(Page::Strava);
-    else dismiss();
+    else {
+        // A background check must not strand Continue on the Updates page.
+        press::touch.cancel();
+        flow.page = Page::Done;
+        net::disconnect();
+    }
 }
 
 void openWifi(Page next) {
@@ -244,7 +261,7 @@ void drawEditor() {
           MID, 24, pal.fg, 740, 40);
     if (code && canResend()) {
         cv->fillSmoothRoundRect(1010, 0, 230, 64, 16, pal.btn);
-        label(i18n::pick("Resend code", "Code opnieuw"), 1125, 32, pal.btnText, 204, 26, pal.btn);
+        label(i18n::pick("Resend code", "Code opnieuw"), 1125, 32, pal.btnText, 204, 26, true);
         press::outline(*cv, 1010, 0, 230, 64, 16);
     }
     char help[160];
@@ -364,6 +381,141 @@ void drawWelcome() {
                  MID, 514, pal.label, 1140, 26);
 }
 
+// The Wi-Fi boot check reads the device manifest and signed sensor release.
+// Use the radio only after that transfer ends. Never start a download here.
+bool checkFirmware = false, queriedSticks = false, netAtBoot = false;
+void checkSticks() {
+    static uint32_t lastAttempt = 0;
+    if (queriedSticks || millis() - lastAttempt < 500 || checkFirmware || ota::busy() || oarctl::busy() || hr::pairing() ||
+        hr::wifiPaused() || net::transferring() || oarcontrolui::visible() || ota_notes_ui::visible()) return;
+    lastAttempt = millis();
+    auto cache = oarcache::view();
+    if (cache.busy || (!cache.version[0] && !cache.ready)) return;
+    const auto sensors = oars::view();
+    const oarsetup::List list(sensors);
+    uint16_t ids[oars::MAX_SENSORS];
+    int n = 0;
+    for (int i = 0; i < list.count; ++i) {
+        const auto& s = *list.rows[i].sensor;
+        if (!s.online) continue;
+        auto ctl = oarctl::view(s.id);
+        if (ctl.capable && ctl.linked) ids[n++] = s.id;
+    }
+    if (n) {
+        queriedSticks = oarctl::refresh(ids, n);
+        dirty = true;
+    }
+}
+
+void updateButton(int i, const char* title, bool highlight) {
+    int x = updateX(i);
+    uint16_t bg = highlight ? pal.accent : pal.btn;
+    cv->fillSmoothRoundRect(x, UPDATE_BUTTON_Y, UPDATE_BUTTON_W, UPDATE_BUTTON_H, 16, bg);
+    label(title, x + UPDATE_BUTTON_W/2, UPDATE_BUTTON_Y+38,
+          highlight ? pal.bg : pal.btnText, UPDATE_BUTTON_W-24, 29, true);
+    press::outline(*cv, x, UPDATE_BUTTON_Y, UPDATE_BUTTON_W, UPDATE_BUTTON_H, 16);
+}
+
+void drawUpdates() {
+    if (oarcontrolui::visible()) {
+        oarcontrolui::draw(*cv, pal, oars::view());
+        if (oarcontrolui::canBack()) {
+            cv->fillRoundRect(996, 8, 260, 64, 12, pal.btn);
+            label(i18n::pick("Back", "Terug"), 1126, 40, pal.btnText, 230, 28, true);
+        }
+        return;
+    }
+    char buf[160], remote[32], status[96];
+    bool error = false;
+    ota::status(status, sizeof(status), error);
+    if (ota::installing()) {
+        snprintf(buf, sizeof(buf), i18n::pick("Updating OpenRowCoach   %d%%", "OpenRowCoach bijwerken   %d%%"), ota::progressPct());
+        label(buf, MID, 220, pal.accent, 1180, 48);
+        label(i18n::pick("Keep the tablet powered on.", "Laat de tablet aan."), MID, 310, pal.fg, 1150, 32);
+        return;
+    }
+    const auto cache = oarcache::view();
+    const bool checking = checkFirmware || ota::busy();
+    const bool available = ota::updateAvailable();
+    ota::availableVersion(remote, sizeof(remote));
+    label(i18n::pick("Firmware updates", "Firmware-updates"), MID, 32, pal.fg, 1180, 40);
+    auto card = [&](int x, const char* title, const char* detail, bool highlight) {
+        cv->fillSmoothRoundRect(x, 65, 600, 94, 15, pal.btn);
+        label(title, x+300, 91, pal.btnText, 560, 29, true);
+        label(detail, x+300, 131, highlight ? pal.accent : pal.label, 566, 25);
+    };
+    const char* waiting = i18n::pick("Checking...", "Controleren...");
+    const char* offline = i18n::pick("Not checked", "Niet gecontroleerd");
+    if (available) snprintf(buf, sizeof(buf), i18n::pick("v%s available   (installed v%s)", "v%s beschikbaar   (nu v%s)"), remote, ota::currentVersion());
+    else if (remote[0]) snprintf(buf, sizeof(buf), i18n::pick("Up to date   v%s", "Actueel   v%s"), ota::currentVersion());
+    else snprintf(buf, sizeof(buf), "%s   (v%s)", offline, ota::currentVersion());
+    card(28, "OpenRowCoach", checking ? waiting : error && status[0] ? status : buf, available);
+
+    const auto sensors = oars::view();
+    const oarsetup::List list(sensors);
+    const char* version = cache.version[0] ? cache.version : cache.cached;
+    int known = 0, older = 0;
+    for (int i = 0; i < list.count; ++i) {
+        const auto& s = *list.rows[i].sensor;
+        auto ctl = oarctl::view(s.id);
+        if (!s.online || !ctl.capable || !ctl.known || !ctl.ota || ctl.calibration || !ctl.linked) continue;
+        ++known;
+        if (version[0] && oarpkg::newer(version, ctl.version)) ++older;
+    }
+    if (version[0]) {
+        const char* source = cache.version[0] ? i18n::pick("Latest", "Nieuwste") : "SD";
+        if (known) snprintf(buf, sizeof(buf), i18n::pick("%s v%s   /   %d of %d checked need an update",
+                                                         "%s v%s   /   %d van %d gecontroleerde verouderd"), source, version, older, known);
+        else snprintf(buf, sizeof(buf), "%s v%s   /   %s", source, version,
+                      !list.active ? i18n::pick("No sensors online", "Geen sensoren online") : offline);
+    } else snprintf(buf, sizeof(buf), "%s", cache.message[0] ? cache.message : offline);
+    card(652, i18n::pick("Oars Sensors", "Riemsensoren"),
+         checking || cache.busy || (!known && oarctl::busy()) ? waiting : buf, older || cache.available);
+
+    // The release manifest contains a single list shared by the tablet and sticks.
+    bool changes = available || ((older || cache.available) && remote[0] && !strcmp(version, remote));
+    int count = changes ? ota::noteCount() : 0;
+    if (count) {
+        cv->setTextDatum(middle_left);
+        cv->setTextSize(1);
+        for (int i = 0; i < count && i < 6; ++i) {
+            ota::note(i, buf, sizeof(buf));
+            cv->setFont(&fonts::FreeSans12pt7b);
+            if (cv->textWidth(buf) > 1160) cv->setFont(&fonts::FreeSans9pt7b);
+            cv->setTextColor(pal.fg);
+            cv->fillCircle(54, 185+i*31, 4, pal.accent);
+            cv->drawString(buf, 73, 185+i*31);
+        }
+    } else {
+        label(checking ? i18n::pick("Looking for new releases...", "Nieuwe versies zoeken...") :
+              changes ? i18n::pick("No release notes supplied.", "Geen toelichting beschikbaar.") :
+              i18n::pick("Review updates when you have time ashore.", "Bekijk updates als je aan de wal tijd hebt."),
+              MID, 246, pal.label, 1170, 29);
+    }
+    label(i18n::pick("Updates are important. About to row? Please update afterwards.",
+                     "Updates zijn belangrijk. Ga je zo roeien? Werk dan na de training bij."),
+          MID, 382, pal.accent, 1210, 29);
+    label(i18n::pick("If an update fails, you may be unable to use the device for this session.",
+                     "Als een update mislukt, kun je het apparaat deze training mogelijk niet gebruiken."),
+          MID, 417, pal.fg, 1210, 25);
+    const char* hint = flow.review == Review::Tablet
+        ? i18n::pick("Checking tablet update... Tap Continue to skip.", "Tabletupdate controleren... Tik op Verder om over te slaan.")
+        : flow.review == Review::Sensors
+        ? i18n::pick("Opening sensor updates after checks... Tap Continue to skip.", "Sensorupdates openen na controle... Tik op Verder om over te slaan.")
+        : notice[0] ? notice
+        : i18n::pick("Tap notes to pause. Choose an update below, then confirm to install.", "Tik op de uitleg om te pauzeren. Kies een update en bevestig de installatie.");
+    label(hint, MID, 450, pal.label, 1190, 21);
+    updateButton(0, flow.review == Review::Tablet ? waiting :
+                    available || checking ? i18n::pick("Update tablet", "Tablet bijwerken")
+                                         : i18n::pick("Check again", "Opnieuw controleren"), available || flow.review == Review::Tablet);
+    updateButton(1, flow.review == Review::Sensors ? i18n::pick("Opening...", "Openen...")
+                                                   : i18n::pick("Update sensors", "Sensoren bijwerken"),
+                 older || cache.available || flow.review == Review::Sensors);
+    if (flow.interacted) strcpy(buf, i18n::pick("Continue", "Verder"));
+    else snprintf(buf, sizeof(buf), i18n::pick("Continue in %lu s", "Verder over %lu s"), (unsigned long)flow.secondsLeft(millis()));
+    updateButton(2, buf, !available && !older && !cache.available);
+}
+
 void continueWelcome(bool automatic = false) {
     if (flow.offerOars(settings::get().advanced)) {
         oarsetup::begin(automatic);
@@ -371,6 +523,17 @@ void continueWelcome(bool automatic = false) {
         return;
     }
     if (flow.page == Page::Oars && !oarsetup::leave()) return;
+    // A first sign-in can save Wi-Fi after the splash check was scheduled.
+    if (!netAtBoot && net::hasStoredNetwork()) checkFirmware = true;
+    flow.updates(millis());
+    queriedSticks = false;
+    show(Page::Updates);
+}
+
+void continueUpdates() {
+    flow.leaveUpdates();
+    checkFirmware = false;
+    if (queriedSticks && oarctl::busy()) oarctl::cancel();
     if (!offerSessions()) {
         finishSessions();
         return;
@@ -387,7 +550,7 @@ void continueWelcome(bool automatic = false) {
 
 void updateSessions(bool pressed) {
     if (task == Task::Connecting) {
-        if (hr::pairing() || ota::busy()) return;
+        if (hr::pairing() || ota::busy() || oarctl::busy()) return;
         // The cloud worker's Transfer waits for BLE startup and pauses scans
         // before requesting Wi-Fi. Never bring up both C6 clients in parallel.
         if (cloud::checkSessions()) task = Task::Checking;
@@ -408,7 +571,7 @@ void updateSessions(bool pressed) {
         task = Task::Idle;
         if (initial && checked) {
             notice[0] = '\0';
-            if (!pending && !conflicts && !shortCount && !uploadedCount() && !ota::updateAvailable()) finishSessions();
+            if (!pending && !conflicts && !shortCount && !uploadedCount()) finishSessions();
         }
         syncSharedPage();
         dirty = true;
@@ -446,8 +609,7 @@ void drawSessions() {
     syncSharedPage();
     if (sessionsui::startupOpen()) {
         if (sessionsui::takeStartupHome()) {
-            sessionsui::leaveStartup();
-            finishSessions();
+            sessionsHome();
             return;
         }
         sessionsui::drawStartup(true);
@@ -677,8 +839,7 @@ void tapSessions(int x, int y) {
         }
         sessionsui::tapStartup(x, y);
         if (sessionsui::takeStartupHome()) {
-            sessionsui::leaveStartup();
-            finishSessions();
+            sessionsHome();
         }
         dirty = true;
         return;
@@ -705,12 +866,12 @@ void tapSessions(int x, int y) {
         bool row1 = y >= 444 && y < 444 + HEIGHT;
         bool row2 = shortCount && y >= 544 && y < 544 + HEIGHT;
         if (row2 && center) {
-            finishSessions();
+            sessionsHome();
             return;
         }
         if (row1 && left) {
             if (shortCount) show(Page::ConfirmCleanup);
-            else finishSessions();
+            else sessionsHome();
             return;
         }
         if (row1 && right) {
@@ -758,7 +919,7 @@ void tapSessions(int x, int y) {
         if (task == Task::Uploading) {
             stopping = true;
             cloud::stopAfterCurrent();
-        } else finishSessions();
+        } else sessionsHome();
         return;
     }
     if (task != Task::Idle || y < ACTION_Y || y >= ACTION_Y + HEIGHT) return;
@@ -916,6 +1077,7 @@ void splash(M5Canvas& canvas, const Palette& colors) {
     flow.since = millis();
 }
 
+bool homeRequested() { return flow.homeRequested; }
 bool active() { return flow.page != Page::Done; }
 bool wifi() { return flow.page == Page::Wifi; }
 void dismiss() {
@@ -923,6 +1085,11 @@ void dismiss() {
         ota::installing() || cloud::busy() || sessionsui::startupCleaning())
         return;
     if (flow.page == Page::Oars && !oarsetup::leave()) return;
+    if (flow.page == Page::Updates) {
+        if (oarcontrolui::locked() || ota_notes_ui::visible()) return;
+        if (oarcontrolui::visible()) oarcontrolui::close();
+        if (queriedSticks && oarctl::busy()) oarctl::cancel();
+    }
     if (wifi()) net::watchScan(false);
     sessionsui::leaveStartup();
     if (task == Task::Checking) cloud::cancelCheck();
@@ -931,15 +1098,15 @@ void dismiss() {
 }
 
 void update(bool pressed) {
-    static bool checkFirmware = false;
     uint32_t now = millis();
     if (flow.page == Page::Splash && now - flow.since >= 1200) {
         recordings::scan();
         countSessions();
         cloud::ownerName(owner, sizeof(owner));
         cloud::email(email, sizeof(email));
-        flow.begin(now, cloud::isSignedIn(), owner[0]);
-        checkFirmware = net::hasStoredNetwork();
+        flow.begin(millis(), cloud::isSignedIn(), owner[0]);
+        netAtBoot = net::hasStoredNetwork();
+        checkFirmware = netAtBoot;
         show(flow.page);
     } else if (wifi() && net::connected() && !pressed) {
         flow.connected();
@@ -966,6 +1133,22 @@ void update(bool pressed) {
         if (online) confirmPair = false;
     } else if (flow.page == Page::Oars) {
         if (oarsetup::update(pressed)) continueWelcome();
+    } else if (flow.page == Page::Updates) {
+        if (flow.advanceUpdates(now, pressed) && !ota::installing() &&
+            !ota_notes_ui::visible() && !oarcontrolui::visible()) continueUpdates();
+        else if (flow.review != Review::None) {
+            if (!checkFirmware && !ota::busy() && !oarcache::view().busy && !oarctl::busy() && !net::transferring()) {
+                if (flow.review == Review::Sensors) oarcontrolui::openUpdates();
+                else if (ota::updateAvailable()) ota_notes_ui::offer();
+                else {
+                    bool error = false;
+                    ota::status(notice, sizeof(notice), error);
+                    if (!notice[0]) strcpy(notice, i18n::pick("No tablet update found.", "Geen tabletupdate gevonden."));
+                }
+                flow.review = Review::None;
+                dirty = true;
+            }
+        } else checkSticks();
     } else if (flow.page == Page::Sessions) {
         updateSessions(pressed);
         // Cleanup used to advance only when the startup screen redrew. After the
@@ -978,8 +1161,8 @@ void update(bool pressed) {
     else if (flow.page == Page::Strava) updateStrava(pressed);
     // The asynchronous SD cache scan can outlast the splash. Don't lose
     // the boot check or interrupt the user if they have started pairing.
-    if (checkFirmware && !oarcache::view().busy && !hr::pairing() && !cloud::busy() &&
-        (flow.page == Page::Welcome || flow.page == Page::Intro)) {
+    if (checkFirmware && !oarcache::view().busy && !oarctl::busy() && !hr::pairing() && !cloud::busy() &&
+        (flow.page == Page::Welcome || flow.page == Page::Intro || flow.page == Page::Updates)) {
         checkFirmware = false;
         ota::check();
     }
@@ -990,13 +1173,13 @@ void draw(bool feedbackChanged) {
     static bool resendShown = false;
     static uint32_t lastWelcome = 0;
     if (flow.page == Page::Code && resendShown != canResend()) dirty = true;
-    bool refresh = flow.page == Page::Welcome || flow.page == Page::Oars || task == Task::Checking ||
+    bool refresh = flow.page == Page::Welcome || flow.page == Page::Oars || flow.page == Page::Updates || task == Task::Checking ||
                    task == Task::Uploading || task == Task::Cleaning || stravaTask != StravaTask::Idle ||
                    ota::busy() || (sessionsui::startupOpen() &&
                                    (cloud::busy() || sessionsui::startupScrollable() || sessionsui::startupCleaning()));
     if (refresh && millis() - lastWelcome >= 500) dirty = true;
     if (!dirty && !feedbackChanged) return;
-    // The keyboard owns the lower part of this canvas. Reuse the antialiased
+    // The keyboard owns the lower part of this canvas. Reuse the existing
     // header on press/release frames unless it contains a live Resend button.
     if (!dirty && !flow.waiting && (flow.page == Page::Email || flow.page == Page::Name ||
                                     (flow.page == Page::Code && !resendShown))) {
@@ -1025,6 +1208,7 @@ void draw(bool feedbackChanged) {
         button(LEFT, i18n::pick("Row offline", "Offline roeien"), false);
         button(RIGHT, i18n::pick("Sign up or sign in", "Aanmelden of inloggen"), true);
     } else if (flow.page == Page::Welcome) drawWelcome();
+    else if (flow.page == Page::Updates) drawUpdates();
     else if (flow.page == Page::Oars) oarsetup::draw(*cv, pal);
     else if (flow.page == Page::Sessions || flow.page == Page::ConfirmCleanup) drawSessions();
     else if (flow.page == Page::Strava) drawStrava();
@@ -1040,12 +1224,52 @@ void draw(bool feedbackChanged) {
     }
 }
 
+bool pressNavigation(int x, int y) {
+    if (flow.waiting || ota_notes_ui::visible() || ota::installing()) return false;
+    if (flow.page == Page::Updates && !oarcontrolui::visible()) {
+        const int button = updateButtonAt(x, y);
+        if (button < 0) return false;
+        dirty = true;
+        if (button == 2) continueUpdates();
+        else if (button == 1) flow.requestReview(Review::Sensors);
+        else {
+            flow.requestReview(Review::Tablet);
+            if (queriedSticks && oarctl::busy() && !oarctl::installing()) oarctl::cancel();
+            if (!ota::busy() && !ota::updateAvailable()) checkFirmware = true;
+        }
+        return true;
+    }
+    if (flow.page != Page::Welcome) return false;
+    const auto choice = modeAt(x, y);
+    if (choice == ModeChoice::None) return false;
+    const bool advanced = choice == ModeChoice::Advanced;
+    auto& s = settings::get();
+    if (!s.modeChosen || s.advanced != advanced) {
+        s.advanced = advanced;
+        s.modeChosen = true;
+        settings::save();
+    }
+    continueWelcome();
+    return true;
+}
+
 void tap(int x, int y) {
     if (flow.waiting || flow.page == Page::Splash || ota::installing()) return;
     dirty = true;
     if (ota_notes_ui::visible()) {
         auto action = ota_notes_ui::tap(x, y);
         if (action == ota_notes_ui::Action::Install) ota::install();
+        return;
+    }
+    if (flow.page == Page::Updates) {
+        if (oarcontrolui::visible()) {
+            if (x >= 996 && x < 1256 && y >= 8 && y < 72) oarcontrolui::back();
+            else oarcontrolui::tap(x, y, oars::view());
+            return;
+        }
+        // Tapping the notes pauses the countdown for reading.
+        if (y >= 160 && y < 370) flow.interacted = true;
+        pressNavigation(x, y);
         return;
     }
     if (flow.page == Page::Oars) {
@@ -1080,18 +1304,7 @@ void tap(int x, int y) {
     }
     if (flow.page == Page::Welcome) {
         flow.interacted = true;
-        if (y >= MODE_Y && y < MODE_Y + MODE_H) {
-            bool advanced = x >= MODE_RIGHT && x < MODE_RIGHT + MODE_W;
-            if (!advanced && (x < MODE_LEFT || x >= MODE_LEFT + MODE_W)) return;
-            auto& s = settings::get();
-            if (!s.modeChosen || s.advanced != advanced) {
-                s.advanced = advanced;
-                s.modeChosen = true;
-                settings::save();
-            }
-            continueWelcome();
-            return;
-        }
+        if (pressNavigation(x, y)) return;
         if (y < SENSOR_Y || y >= SENSOR_Y + HEIGHT || hr::pairing() || hr::wifiPaused() ||
             hr::get().state == hr::State::Connected) return;
         int pairX = confirmPair ? LEFT : MID - WIDTH / 2;

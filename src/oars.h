@@ -62,6 +62,14 @@ struct SeatView : SensorView {
     float avgArcDeg = 0, avgDriveS = 0, avgRecoveryS = 0;
 };
 
+// Match physical sticks once each, before the two sides of a seat are averaged.
+struct CatchTiming {
+    uint32_t roster = 0;
+    int64_t reversalUs = 0;
+    float squareMs = NAN;
+};
+CatchTiming catchTiming(int64_t hullUs);
+
 struct View {
     bool lineUp = true;
     uint8_t boat = 0;

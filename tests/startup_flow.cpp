@@ -169,3 +169,46 @@ static_assert(stravaReturn());
 static_assert(validEmail("alex+club@example.org"));
 static_assert(!validEmail("") && !validEmail("@example.org") && !validEmail("a@b"));
 static_assert(!validEmail("alex@@club.org") && !validEmail("alex@club.") && !validEmail("a b@club.org"));
+
+constexpr bool beforeSessions() {
+    Flow f;
+    f.begin(0, true, true);
+    f.interacted = true;
+    f.updates(0xfffffff0u);
+    return f.page == Page::Updates && !f.interacted && f.secondsLeft(0) == 5 &&
+           f.secondsLeft(4983) == 1 && !f.secondsLeft(4984) &&
+           f.autoCheck(true, false) && !f.autoCheck(true, true) && !f.offerOars(true);
+}
+static_assert(beforeSessions());
+
+constexpr bool startupNavigation() {
+    Flow f;
+    f.updates(100);
+    if (f.advanceUpdates(5099, false) || f.advanceUpdates(5100, true) ||
+        !f.advanceUpdates(5100, false)) return false;
+    f.requestReview(Review::Tablet);
+    if (f.advanceUpdates(5101, false) || f.review != Review::Tablet) return false;
+    f.requestReview(Review::Sensors);
+    if (f.review != Review::Sensors || f.advanceUpdates(9000, false)) return false;
+    f.leaveUpdates();
+    if (f.review != Review::None) return false;
+    f.page = Page::Sessions;
+    f.home();
+    return f.page == Page::Done && f.homeRequested;
+}
+static_assert(startupNavigation());
+
+// Coordinates below the 56 px header. Both full cards are actionable, including the subtitle.
+static_assert(modeAt(84, 204) == ModeChoice::Standard);
+static_assert(modeAt(623, 337) == ModeChoice::Standard);
+static_assert(modeAt(656, 204) == ModeChoice::Advanced);
+static_assert(modeAt(1195, 337) == ModeChoice::Advanced);
+static_assert(modeAt(640, 275) == ModeChoice::None);
+static_assert(modeAt(350, 203) == ModeChoice::None);
+static_assert(modeAt(920, 338) == ModeChoice::None);
+
+static_assert(updateButtonAt(28, 470) == 0 && updateButtonAt(419, 545) == 0);
+static_assert(updateButtonAt(444, 470) == 1 && updateButtonAt(835, 545) == 1);
+static_assert(updateButtonAt(860, 470) == 2 && updateButtonAt(1251, 545) == 2);
+static_assert(updateButtonAt(420, 500) == -1 && updateButtonAt(840, 500) == -1);
+static_assert(updateButtonAt(640, 469) == -1 && updateButtonAt(640, 546) == -1);

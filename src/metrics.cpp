@@ -30,6 +30,8 @@ struct SpeedSample {
 };
 
 View v;
+feedback::Pace pace;
+feedback::History history;
 session_sync::Intent recordingIntent;
 SpeedSample speeds[cfg::SPEED_HISTORY];
 int speedHead = 0;
@@ -80,7 +82,9 @@ void pushSpeed(int64_t t, float s, bool valid) {
 }
 
 // Mean GPS speed over [fromUs, toUs]; returns -1 if there aren't enough good samples.
-float meanSpeed(int64_t fromUs, int64_t toUs) {
+float meanSpeed(int64_t fromUs, int64_t toUs, bool& continuous) {
+    int64_t newer = toUs;
+    continuous = true;
     double sum = 0;
     int n = 0;
     for (int i = 0; i < speedCount; i++) {
@@ -88,9 +92,12 @@ float meanSpeed(int64_t fromUs, int64_t toUs) {
         if (s.tUs < fromUs) break;
         if (s.tUs > toUs) continue;
         if (!s.valid) return -1;
+        if (newer - s.tUs > 450000) continuous = false;
+        newer = s.tUs;
         sum += s.speed;
         n++;
     }
+    if (newer - fromUs > 450000) continuous = false;
     return n >= 3 ? (float)(sum / n) : -1;
 }
 
@@ -136,13 +143,14 @@ void onStroke(const StrokeEvent& ev) {
     bool haveCycle = imu::popCycle(cycle);
 
     int64_t catchUs = (int64_t)(ev.catchTime * 1e6);
+    bool continuous = false;
     float meanV = -1;
     float dps = 0;
     float rawSplit = 0;
     bool fused = false;
 
     if (ev.interval > 0 && prevCatch > 0) {
-        meanV = meanSpeed((int64_t)(prevCatch * 1e6), catchUs);
+        meanV = meanSpeed((int64_t)(prevCatch * 1e6), catchUs, continuous);
         rawSplit = meanV > 0 ? splitFromSpeed(meanV) : 0;
         if (meanV > 0) {
             paces[paceHead] = {ev.interval, meanV};
@@ -163,6 +171,23 @@ void onStroke(const StrokeEvent& ev) {
         strokeSplit = 0;
         clearPace();
     }
+    // A stroke event closes the cycle that began at prevCatch. Do not mix
+    // samples across pauses, the start of a recording or missed catches.
+    int64_t previousUs = (int64_t)(prevCatch * 1e6);
+    bool valid = prevCatch > 0 && ev.interval > 0 && !ev.rescued &&
+                 fabs(ev.catchTime - prevCatch - ev.interval) < .06 &&
+                 (v.state != State::Running || previousUs >= startUs);
+    v.response = pace.add(gpsNow.lat, gpsNow.lon, ev.interval,
+                          valid && continuous && gpsNow.fix && fabsf(ev.rateSpm - 60.f/ev.interval) < 2.5f ? meanV : 0);
+    if (valid && v.state != State::Stopped) {
+        const auto timing = oars::catchTiming(previousUs);
+        int run = timing.reversalUs ? imu::transitionMs(timing.reversalUs) : 0;
+        v.connection = history.add(timing.roster, timing.reversalUs, run, timing.squareMs);
+    } else {
+        history.gap();
+        v.connection = {};
+    }
+
     prevCatch = ev.catchTime;
     prevFused = ev.fusedDistanceM;
     v.dps = dps;
@@ -295,6 +320,10 @@ void clearSession() {
     hrSum = 0;
     hrCount = 0;
     lastLoggedSecond = -1;
+    pace.reset();
+    history.reset();
+    v.response = feedback::Response::Hidden;
+    v.connection = {};
     efficiency::reset();
     anatomy::reset();
     clearPace();
@@ -380,7 +409,15 @@ void update() {
     // strokes shows no split.
     v.split = rowing && strokeSplit > 0 ? strokeSplit : 0;
     if (!gpsNow.fix) v.split = 0;
-    if (!rowing) v.dps = 0;
+    if (!rowing || !gpsNow.fix || now - gpsNow.lastFixUs > 450000) {
+        pace.reset();
+        v.response = feedback::Response::Hidden;
+    }
+    if (!rowing) {
+        history.gap();
+        v.connection = {};
+        v.dps = 0;
+    }
 
     v.speed = gpsNow.speed;
     v.gpsConnected = gpsNow.connected;
