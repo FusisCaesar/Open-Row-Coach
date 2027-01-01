@@ -1,15 +1,17 @@
 {
   "version": "dev",
   "en": [
-    "Live Oars shows speed changes beside the split when rate and heading are steady.",
-    "In Advanced mode, open Experimental in the pull-down menu to try Catch & Connection.",
-    "The Efficiency and Stroke pages are gone. The optional Home stroke graph remains.",
-    "A triple long press on the remote opens Crew when available."
+    "New startup screen shows tablet and oar sensor updates before your sessions.",
+    "Startup buttons and Home respond much faster, also while checks are running.",
+    "Oar sensors: new UPDATE button and Refresh All to read every stick's version.",
+    "The seat screen reads the oar sensor version by itself.",
+    "Update your oar sensors too: press B on a stick to check its battery and charging."
   ],
   "nl": [
-    "Bij gelijk tempo en koers toont Live ploeg naast de split of je sneller of trager vaart.",
-    "Open in de uitgebreide modus Experimenteel via het uitklapmenu voor Inpik & verbinding.",
-    "De pagina's Efficientie en Slag vervallen. De optionele slaggrafiek op Home blijft.",
-    "Druk drie keer lang op de afstandsbediening om Ploeg te openen als die beschikbaar is."
+    "Nieuw startscherm toont updates van tablet en riemsensoren voor je sessies.",
+    "Knoppen bij het opstarten en Home reageren veel sneller, ook tijdens controles.",
+    "Riemsensoren: nieuwe knop UPDATE en alles vernieuwen om elke versie te lezen.",
+    "Het stoelscherm leest de versie van de riemsensor nu zelf uit.",
+    "Werk ook je riemsensoren bij: druk op B voor accu- en laadinformatie."
   ]
 }

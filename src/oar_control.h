@@ -17,6 +17,7 @@ bool busy();
 bool installing();
 bool blocksRecording();
 bool request(uint16_t id, Action action, uint8_t hz = 0);
+bool refresh(const uint16_t* ids, int count);
 bool update(const uint16_t* ids, int count);
 void cancel();
 int code(uint16_t id);

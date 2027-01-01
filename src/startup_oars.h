@@ -9,6 +9,7 @@ using OpenSeat = void (*)(int);
 void begin(bool automatic, OpenSeat editor = nullptr);
 void chooseBoat();  // open the boat picker from Crew
 bool choosingBoat();
+bool showingOverview();
 bool back();  // true when a nested setup page consumed Back
 bool leave();
 bool update(bool pressed);  // true when startup should continue

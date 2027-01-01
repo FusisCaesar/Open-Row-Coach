@@ -45,3 +45,31 @@ recovery images for both builds. Use a separate test key as described in
 
 Record build IDs, board revisions, transfer times, power source, per-device
 outcomes and any radio regressions. A successful build is not a bench result.
+
+## StickS3 battery check
+
+With the screen awake, press B twice from the angle page. The first press
+shows the large ID and the second opens battery diagnostics. Press B again
+to return. Double-tap A still opens the menu.
+
+- **Charging** comes from the charger status pin. **USB idle** means USB is
+  present but the pin is inactive. This alone cannot distinguish a full cell
+  from a stalled charger. **Charger** and **Boost** show the chip's enable
+  settings. Normally expect Charger ON and Boost OFF.
+- **USB** shows the input voltage and the lowest sample at or above 4000 mV
+  during this USB session. Disconnecting long enough for the filtered USB
+  indicator to clear resets the minimum.
+- **Cell** shows the voltage change between two 30-second averages. **Est. mA**
+  uses the change in estimated charge and the nominal 250 mAh capacity.
+  Positive means estimated net gain and negative means estimated net drain.
+  Allow about 5½ minutes on one power source. Dashes mean insufficient data,
+  less than two percentage points of change, or voltage recovery on battery.
+  Load changes, temperature and cell wear can distort this estimate.
+
+For a factory comparison, use the same stick, similar starting cell voltage,
+cable and supply. Use an inline USB meter for actual input current. Leave the
+stick still for ten minutes and let the display sleep. Sampling continues in
+charge mode. Wake it and check the trend. Send `h` at 115200 baud for the
+minute log. The flags `u`, `s` and `c` mark USB, screen on and low-power charge
+mode respectively. Check for falling cell voltage during sustained `uc`
+intervals. Waking the stick also wakes the radio, changing its load.

@@ -31,7 +31,7 @@ def github_body(version, sha, repository):
 
 {bullets}
 
-The tablet shows these changes before you install the update. Update from Settings → System, or use the [USB installer](https://fusiscaesar.github.io/Open-Row-Coach/) and leave **Erase device** unchecked to keep your settings. StickS3 sensors do not need an update.
+The tablet shows these changes before you install the update. Update from Settings → System, or use the [USB installer](https://fusiscaesar.github.io/Open-Row-Coach/) and leave **Erase device** unchecked to keep your settings. StickS3 oar sensors have an update too: install it from the tablet under Oar sensors, button **UPDATE**.
 
 **Calibration via USB:** Choose **Oar sensor (StickS3 Calibration)** in the [web installer](https://fusiscaesar.github.io/Open-Row-Coach/#calibration). Back up any recordings first. Leave **Erase device** unchecked to retain the stick's link and settings. If you see **CAL PREP**, follow the storage instructions on the installer page.
 

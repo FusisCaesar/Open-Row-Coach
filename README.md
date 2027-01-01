@@ -121,6 +121,8 @@ A Shelly BLU button works as a handlebar remote (single click = next screen, lon
 
 Fit one OpenRowCoach Oar Sensor per measured oar (port, starboard, or both when sculling). Each sensor measures oar angle, catch and finish, feathering, and shaft tilt, broadcasting over Bluetooth with no connection to maintain.
 
+On a StickS3 with the display awake, press **B** to cycle through angle, large ID and battery diagnostics. **Double-tap A** opens the menu as usual. The [battery check](docs/oar-bench.md#sticks3-battery-check) explains the readings.
+
 <a id="manage-sticks-from-the-tab5"></a>
 On the **Crew** screen you see every oar move, how early or late each seat catches and finishes against the stroke seat, and crew spread. Pairing, mounting, zeroing, and wireless sensor updates are handled in **Settings → Sensors → Oar sensors**. Try it without hardware via [`tab5_sim`](#build-it-yourself) or [`tools/oar_sim.py`](tools/oar_sim.py).
 

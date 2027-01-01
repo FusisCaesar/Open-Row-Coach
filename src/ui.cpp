@@ -119,6 +119,7 @@ void enterSeatSetup();
 void openSegments();
 void openCrewBoats();
 void openCrewSensors();
+bool sensorOverviewShown();
 
 Screen screen = Screen::Home;
 Screen oarBack = Screen::Settings;
@@ -785,6 +786,8 @@ void drawButtons(const metrics::View& v) {
                    s.mapOrientation != mapview::NorthUp);
     } else if (screen == Screen::Connection) {
         drawButton(3, connectionDetails ? "LIVE" : "DETAILS", true);
+    } else if (sensorOverviewShown()) {
+        drawButton(3, "UPDATE", true);
     } else if (screen == Screen::Crew) {
         drawButton(3, i18n::pick("SENSORS", "SENSOREN"), true);
     } else if (screen == Screen::Sessions) {
@@ -3935,6 +3938,11 @@ bool boatSetupShown() {
            !oartestui::visible() && !oarcontrolui::visible();
 }
 
+bool sensorOverviewShown() {
+    return screen == Screen::OarSeats && oarDetail < 0 && !oartestui::visible() &&
+           !oarcontrolui::visible() && (!boatSetupShown() || oarsetup::showingOverview());
+}
+
 void enterSeatSetup() {
     allSeats = false;
     oarDetail = -1;
@@ -4987,7 +4995,12 @@ void drawSeatDetail(M5Canvas& c, const oars::View& v, int armedRow) {
                                : s.aligned ? i18n::pick("aligned", "uitgelijnd") : i18n::pick("learning", "leren"));
             c.setFont(&fonts::FreeSans9pt7b);
             c.setTextColor(th->label);
-            c.drawString(info, 196, mid + 18);
+            c.drawString(info, 196, mid + 12);
+            const auto ctl = oarctl::view(s.id);
+            if (ctl.linked && ctl.capable) {
+                snprintf(info, sizeof(info), "Firmware   %s", ctl.busy ? "..." : ctl.known ? ctl.version : "--");
+                c.drawString(info, 196, mid + 37);
+            }
             if (!pairing) {
                 bool armed = k == armedRow;
                 OarButton{ZERO_X, by, ZERO_W}.draw(c, armed ? i18n::pick("CONFIRM", "BEVESTIG") : i18n::pick("ZERO", "NUL"),
@@ -5058,6 +5071,12 @@ void drawSeats() {
             mix(s.battery);
             if (oarDetail >= 0 || !seat.sculling) mix(s.rssi / 4);
             if (oarDetail < 0) continue;
+            if (v.pairingSeat < 0) oarcontrolui::refreshSeat(s, side);
+            if (s.online) {
+                auto ctl = oarctl::view(s.id);
+                mix(ctl.busy * 4 + ctl.known * 2 + ctl.failed);
+                for (char ch : ctl.version) mix(ch);
+            }
             mix(s.zeroed * 8 + s.autoZero * 4 + s.localZero * 2 + s.aligned);
             if (s.online && v.pairingSeat < 0 && pending.armed(Action::Zero, millis(), zeroTarget(i, side, s.id)))
                 armedRow = k;
@@ -5112,7 +5131,10 @@ void onSeatsTap(int x, int y, const TapConfirm& previous) {
     if (cy < SEATS_HEAD) return;
     if (oarDetail < 0) {
         int row = (cy - SEATS_HEAD) / SEATS_ROW;
-        if (row < oars::MAX_SEATS) oarDetail = row;
+        if (row < oars::MAX_SEATS) {
+            oarcontrolui::beginSeat();
+            oarDetail = row;
+        }
         return;
     }
     oars::View v = oars::view();
@@ -5666,6 +5688,9 @@ void onTap(int x, int y) {
                 else if (screen == Screen::Connection) {
                     connectionDetails = !connectionDetails;
                     forceRedraw = true;
+                } else if (sensorOverviewShown()) {
+                    oarcontrolui::openUpdates();
+                    forceRedraw = true;
                 } else if (screen == Screen::Crew) {
                     openCrewSensors();
                 } else if (screen == Screen::Sessions && (sessionsui::reviewing() || sessionsui::editing())) {
@@ -6137,12 +6162,24 @@ void loop() {
                     if (!startup::active()) handleRemote(event);
                 }
             }
+#ifdef OPENROWCOACH_DEMO
             auto touch = M5.Touch.getDetail();
+#else
+            auto touch = startup::readTouch();
+#endif
             if (startup::active()) {
-                handleDrag(touch);
-                touchFeedback(touch);
-                if (touch.wasClicked() && !dragging) onTap(touch.x, touch.y);
-                startup::update(touch.isPressed());
+                // Choose on contact, even if a long press or slight movement prevents a click.
+                // Consume the whole gesture so its release cannot activate a control on the next page.
+                static bool navigationPress = false;
+                if (touch.wasPressed()) navigationPress = startup::pressNavigation(touch.x, touch.y - BAR_H);
+                if (!navigationPress) {
+                    handleDrag(touch);
+                    touchFeedback(touch);
+                    if (touch.wasClicked() && !dragging) onTap(touch.x, touch.y);
+                }
+                startup::update(!navigationPress && touch.isPressed());
+                if (touch.isReleased()) navigationPress = false;
+                if (navigationPress && !startup::active()) swallowTap = true;
             }
         }
         if (pickingWifi != startup::wifi()) {
@@ -6165,7 +6202,7 @@ void loop() {
         starting = false;
         clearScreen();
         updateCamera();
-        ota_notes_ui::showInstalled();
+        if (!startup::homeRequested()) ota_notes_ui::showInstalled();
         return;  // don't replay the last setup tap on the rowing screen
     }
     static bool wasPairing = false;

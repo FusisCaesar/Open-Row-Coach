@@ -77,7 +77,7 @@ uint8_t seq = 0;
 uint8_t batteryPct = 255;
 uint32_t zeroFlashMs = 0;
 bool zeroDone = false;  // the long press of this hold has already been used
-int page = 0;           // 0 angle, 1 big id
+int page = 0;           // B cycles angle, large ID, battery
 
 bool recordingCalibration() {
 #ifdef OAR_CALIBRATION
@@ -459,6 +459,63 @@ void drawControl(const char* id) {
     codeDrawn = comparing;
 }
 
+void drawBattery(const char* idText) {
+    // M5PM1 PWR_CFG: CHG_EN bit 0, BOOST_EN bit 3. Read back the
+    // actual settings, including any changes since M5.begin().
+    uint8_t cfg = 0, vin[2] = {};
+    bool configOk = M5.In_I2C.readRegister(0x6E, 0x06, &cfg, 1, 100000);
+    bool vinOk = M5.In_I2C.readRegister(0x6E, 0x24, vin, 2, 100000);
+    int vbus = vin[0] | (vin[1] << 8);
+    auto state = M5.Power.getChargeState();
+    bool charging = state == m5::charge_state_t::charging;
+    const char* status = charging ? "Charging" :
+                         state != m5::charge_state_t::not_charging ? "Status unknown" :
+                         !vinOk ? "USB unknown" : vbus < 4000 ? "On battery" : "USB idle";
+
+    int w = canvas.width();
+    char line[48];
+    canvas.setTextSize(1);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextDatum(top_left);
+    canvas.drawString(idText, 4, 1);
+    canvas.setTextDatum(top_right);
+    if (oarbat::valid()) snprintf(line, sizeof(line), "%d mV   %u%%", oarbat::millivolts(), batteryPct);
+    else snprintf(line, sizeof(line), "Cell unknown");
+    canvas.drawString(line, w - 4, 1);
+    canvas.setTextDatum(top_center);
+    canvas.setFont(&fonts::Font4);
+    canvas.setTextColor(charging ? TFT_GREEN : TFT_ORANGE, TFT_BLACK);
+    canvas.drawString(status, w / 2, 19);
+
+    const auto& trend = oarbat::trend();
+    int ma = 0;
+    bool ready = oarbat::valid() && vinOk && (vbus >= 4000) == trend.usb;
+    canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+    if (ready && trend.estimate(ma)) {
+        snprintf(line, sizeof(line), "Est. %+d mA", ma);
+        canvas.setTextColor(ma < 0 ? TFT_ORANGE : TFT_CYAN, TFT_BLACK);
+    } else snprintf(line, sizeof(line), "Est. -- mA");
+    canvas.drawString(line, w / 2, 45);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+    if (ready && trend.seconds())
+        snprintf(line, sizeof(line), "Cell %+d mV in %u:%02u", trend.deltaMv(),
+                 (unsigned)trend.seconds() / 60, (unsigned)trend.seconds() % 60);
+    else snprintf(line, sizeof(line), "Waiting for cell trend");
+    canvas.drawString(line, w / 2, 73);
+    if (vinOk && vbus >= 4000 && oarbat::usbMinimum())
+        snprintf(line, sizeof(line), "USB %d mV   min %d", vbus, oarbat::usbMinimum());
+    else if (vinOk) snprintf(line, sizeof(line), "USB %d mV", vbus);
+    else snprintf(line, sizeof(line), "USB read error");
+    canvas.drawString(line, w / 2, 88);
+    snprintf(line, sizeof(line), "Charger %s    Boost %s", !configOk ? "?" : cfg & 1 ? "ON" : "OFF",
+             !configOk ? "?" : cfg & 8 ? "ON" : "OFF");
+    canvas.drawString(line, w / 2, 103);
+    canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+    canvas.drawString("B: angle     2x A: menu", w / 2, 119);
+    canvas.pushSprite(0, 0);
+}
+
 void draw(bool buttonDown) {
     const int W = canvas.width(), H = canvas.height();
     char idText[5];
@@ -473,6 +530,7 @@ void draw(bool buttonDown) {
         return;
     }
 
+    if (page == 2) return drawBattery(idText);
     if (page == 1) {
         canvas.setTextDatum(middle_center);
         canvas.setTextSize(1);
@@ -511,7 +569,7 @@ void draw(bool buttonDown) {
     snprintf(b, sizeof(b), "%u Hz", broadcastHz);
     canvas.drawString(b, 4, 26);
     canvas.setTextDatum(bottom_right);
-    canvas.drawString("2x A: menu", W - 6, H - 1);
+    canvas.drawString("B: ID / battery   2x A: menu", W - 6, H - 1);
 #ifdef OAR_CALIBRATION
     canvas.setTextDatum(top_center);
     canvas.setTextColor(oarcal::active() ? TFT_RED : TFT_ORANGE, TFT_BLACK);
@@ -644,7 +702,7 @@ void menuAction(oarmenu::Menu::Action action) {
     if (!guard.held) return;
     menuError = nullptr;
     if (action == oarmenu::Menu::TogglePage) {
-        page = 1 - page;
+        page = (page + 1) % 3;
     } else if (action == oarmenu::Menu::ApplyRate) {
         menuError = applyRate(oarmenu::rates[menu.selected]);
     } else if (action == oarmenu::Menu::ForgetTab) {
@@ -846,7 +904,10 @@ void loop() {
     }
     if (adv && !oarserver::busy() && broadcast.due(now, broadcastHz))
         buildAndAdvertise(down && !menu.open && !consumeRelease);
-    if (screenOn && now - lastDraw >= DRAW_PERIOD_MS) {
+    static bool drewBattery = false;
+    bool batteryPage = page == 2 && !menu.open && !oarserver::busy();
+    if (screenOn && (batteryPage != drewBattery || now - lastDraw >= (batteryPage ? 1000 : DRAW_PERIOD_MS))) {
+        drewBattery = batteryPage;
         lastDraw = now;
         draw(down);
     }
